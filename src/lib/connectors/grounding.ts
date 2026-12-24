@@ -163,6 +163,13 @@ export async function gatherLiveGrounding(
   const traces: LiveDataSourceTrace[] = [];
   const sections: string[] = [];
   const tasks: Array<Promise<void>> = [];
+  let settled = false;
+
+  const pushResult = (section: string | null, trace: LiveDataSourceTrace) => {
+    if (settled) return;
+    if (section) sections.push(section);
+    traces.push(trace);
+  };
 
   if (needs.needsWeather && needs.city) {
     const city = needs.city;
@@ -179,20 +186,20 @@ export async function gatherLiveGrounding(
           const forecastStr = w.daily
             .map((d) => `${d.date}: ${d.condition} ${d.minC}~${d.maxC}°C(降水${d.precipProbPct}%)`)
             .join(" | ");
-          sections.push(
+          pushResult(
             `- 【实时气象 · ${w.providerLabel}】城市=${w.resolvedName}（观测 ${w.observedAt}）：当前 ${w.tempC}°C（体感 ${w.feelsLikeC}°C）、${w.condition}、湿度 ${w.humidityPct}%、风速 ${w.windKmh}km/h、今日降水概率 ${w.precipProbPct}%。带伞建议：${w.umbrellaAdvice} 穿衣建议：${w.clothingAdvice} 未来3日：${forecastStr}`,
+            {
+              kind: "weather",
+              provider: w.provider,
+              providerLabel: w.providerLabel,
+              query: city,
+              latencyMs,
+              summary: `${w.resolvedName} ${w.tempC}°C ${w.condition}（降水 ${w.precipProbPct}%）`,
+              ok: true,
+            },
           );
-          traces.push({
-            kind: "weather",
-            provider: w.provider,
-            providerLabel: w.providerLabel,
-            query: city,
-            latencyMs,
-            summary: `${w.resolvedName} ${w.tempC}°C ${w.condition}（降水 ${w.precipProbPct}%）`,
-            ok: true,
-          });
         } catch (err) {
-          traces.push({
+          pushResult(null, {
             kind: "weather",
             provider: "open_meteo",
             providerLabel: "实时气象 API",
@@ -230,21 +237,21 @@ export async function gatherLiveGrounding(
                   }${p.cost ? `, ${p.cost}` : ""}${p.address ? `, ${p.address.slice(0, 28)}` : ""})`,
               )
               .join("；");
-            sections.push(
+            pushResult(
               `- 【真实地点/商户 · ${res.providerLabel}】关键词「${city} ${keyword}」返回 ${res.places.length} 条真实结果：${listStr}`,
+              {
+                kind: "places",
+                provider: res.provider,
+                providerLabel: res.providerLabel,
+                query: `${city} ${keyword}`,
+                latencyMs,
+                summary: `命中 ${res.places.length} 个真实点位（如 ${res.places[0].name}）`,
+                ok: true,
+              },
             );
-            traces.push({
-              kind: "places",
-              provider: res.provider,
-              providerLabel: res.providerLabel,
-              query: `${city} ${keyword}`,
-              latencyMs,
-              summary: `命中 ${res.places.length} 个真实点位（如 ${res.places[0].name}）`,
-              ok: true,
-            });
           }
         } catch (err) {
-          traces.push({
+          pushResult(null, {
             kind: "places",
             provider: "osm",
             providerLabel: "真实 POI API",
@@ -267,21 +274,21 @@ export async function gatherLiveGrounding(
           const fx = await fetchLiveFx({ base: "CNY", fetchImpl: options?.fetchImpl });
           const rate = fx.rates[targetCur];
           if (rate) {
-            sections.push(
+            pushResult(
               `- 【实时汇率 · ${fx.providerLabel}】1 CNY ≈ ${rate} ${targetCur}（更新 ${fx.updatedAt}）`,
+              {
+                kind: "fx",
+                provider: fx.provider,
+                providerLabel: fx.providerLabel,
+                query: `CNY→${targetCur}`,
+                latencyMs: Date.now() - started,
+                summary: `1 CNY ≈ ${rate} ${targetCur}`,
+                ok: true,
+              },
             );
-            traces.push({
-              kind: "fx",
-              provider: fx.provider,
-              providerLabel: fx.providerLabel,
-              query: `CNY→${targetCur}`,
-              latencyMs: Date.now() - started,
-              summary: `1 CNY ≈ ${rate} ${targetCur}`,
-              ok: true,
-            });
           }
         } catch (err) {
-          traces.push({
+          pushResult(null, {
             kind: "fx",
             provider: "open_er_api",
             providerLabel: "实时汇率 API",
@@ -296,17 +303,27 @@ export async function gatherLiveGrounding(
   }
 
   const budgetMs = options?.timeoutMs ?? 2800;
-  await Promise.race([
-    Promise.allSettled(tasks),
-    new Promise<void>((resolve) => setTimeout(resolve, budgetMs)),
-  ]);
-
-  if (sections.length === 0) {
-    return { promptSnippet: "", traces };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.allSettled(tasks),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, budgetMs);
+      }),
+    ]);
+  } finally {
+    settled = true;
+    if (timer !== undefined) clearTimeout(timer);
   }
 
-  const promptSnippet = `\n\n【真实外部 API 实时返回数据（请优先采用以下实测数值、经纬度、天气与汇率填入控件，不要编造冲突数字）】\n${sections.join(
+  const traceSnapshot = [...traces];
+  const sectionSnapshot = [...sections];
+  if (sectionSnapshot.length === 0) {
+    return { promptSnippet: "", traces: traceSnapshot };
+  }
+
+  const promptSnippet = `\n\n【真实外部 API 实时返回数据（请优先采用以下实测数值、经纬度、天气与汇率填入控件，不要编造冲突数字）】\n${sectionSnapshot.join(
     "\n",
   )}`;
-  return { promptSnippet, traces };
+  return { promptSnippet, traces: traceSnapshot };
 }

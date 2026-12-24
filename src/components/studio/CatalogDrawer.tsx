@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { X, Blocks, Layers, Sparkles, Compass } from "lucide-react";
 import {
   APPLE_HIG_CATEGORY_LABELS,
@@ -26,6 +26,15 @@ type DrawerView = "catalog" | "hig_gaps";
 
 export function CatalogDrawer({ open, onClose }: CatalogDrawerProps) {
   const [view, setView] = useState<DrawerView>("catalog");
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 

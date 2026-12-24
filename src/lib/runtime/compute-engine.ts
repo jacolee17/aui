@@ -420,26 +420,33 @@ function computeMortgageData(
   state: Record<string, unknown>,
   base: Record<string, Record<string, unknown>>,
 ): Record<string, Record<string, unknown>> {
-  const principal = num(state.principalWan, 150) * 10000;
-  const annualRate = num(state.annualRate, 3.5) / 100;
-  const prepay = num(state.prepayWan, 30) * 10000;
+  const principal = Math.max(0, num(state.principalWan, 150)) * 10000;
+  const annualRate = Math.max(0, num(state.annualRate, 3.5)) / 100;
+  const prepay = Math.max(0, num(state.prepayWan, 30)) * 10000;
   const strategy = str(state.strategy, "shorten_term");
   const months = 25 * 12;
   const r = annualRate / 12;
 
   const pmt = (p: number, n: number) =>
-    r === 0 ? p / n : (p * r * Math.pow(1 + r, n)) / (Math.pow(1 + r, n) - 1);
+    r <= 0 ? p / Math.max(1, n) : (p * r * Math.pow(1 + r, n)) / (Math.pow(1 + r, n) - 1);
 
   const oldMonthly = pmt(principal, months);
-  const oldTotalInterest = oldMonthly * months - principal;
+  const oldTotalInterest = Math.max(0, oldMonthly * months - principal);
   const newPrincipal = Math.max(0, principal - prepay);
 
   let newMonthly = oldMonthly;
   let newMonths = months;
   if (strategy === "shorten_term" && newPrincipal > 0) {
-    newMonths = Math.ceil(
-      Math.log(oldMonthly / (oldMonthly - newPrincipal * r)) / Math.log(1 + r),
-    );
+    if (r <= 0) {
+      newMonths = Math.min(months, Math.ceil(newPrincipal / Math.max(1, oldMonthly)));
+    } else if (oldMonthly > newPrincipal * r) {
+      const calc = Math.ceil(
+        Math.log(oldMonthly / (oldMonthly - newPrincipal * r)) / Math.log(1 + r),
+      );
+      newMonths = Number.isFinite(calc) ? Math.min(months, Math.max(1, calc)) : months;
+    } else {
+      newMonths = months;
+    }
     newMonthly = oldMonthly;
   } else if (newPrincipal > 0) {
     newMonthly = pmt(newPrincipal, months);

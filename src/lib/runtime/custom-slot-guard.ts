@@ -2,11 +2,14 @@ import type { CustomSlotPayload } from "@/lib/schemas/runtime";
 
 const FORBIDDEN_HTML_PATTERNS: Array<{ re: RegExp; reason: string }> = [
   { re: /<\s*script\b/i, reason: "HTML 中禁止内联 <script> 标签，请将脚本写在 js 字段" },
+  { re: /<\s*style\b/i, reason: "HTML 中禁止内联 <style> 标签，请将样式写在 css 字段" },
   { re: /<\s*iframe\b/i, reason: "HTML 中禁止嵌套 <iframe>" },
   { re: /<\s*(object|embed|applet|meta|base|link)\b/i, reason: "HTML 中禁止高危外部标签" },
-  { re: /\bon[a-z]{2,}\s*=/i, reason: "HTML 中禁止内联事件属性（如 onclick=），请在 js 中使用 addEventListener" },
+  { re: /<[^>]*\s+on[a-z]{2,}\s*=/i, reason: "HTML 中禁止内联事件属性（如 onclick=），请在 js 中使用 addEventListener" },
+  { re: /\bsrcdoc\s*=/i, reason: "HTML 中禁止 srcdoc 属性" },
   { re: /javascript\s*:/i, reason: "禁止 javascript: 伪协议" },
-  { re: /https?:\/\//i, reason: "沙箱禁用外部网络资源链接，请使用纯 CSS/SVG 实现视觉" },
+  { re: /data\s*:\s*text\/html/i, reason: "禁止 data:text/html 嵌入" },
+  { re: /(?:https?:)?\/\/[^\s"'<>]+/i, reason: "沙箱禁用外部网络资源链接，请使用纯 CSS/SVG 实现视觉" },
 ];
 
 const FORBIDDEN_JS_PATTERNS: Array<{ re: RegExp; reason: string }> = [
@@ -16,10 +19,10 @@ const FORBIDDEN_JS_PATTERNS: Array<{ re: RegExp; reason: string }> = [
   { re: /\bnavigator\s*\.\s*sendBeacon\b/, reason: "沙箱脚本禁止 sendBeacon" },
   { re: /\bdocument\s*\.\s*cookie\b/, reason: "沙箱脚本禁止访问 cookie" },
   { re: /\b(localStorage|sessionStorage|indexedDB)\b/, reason: "沙箱脚本禁止访问持久化存储" },
-  { re: /\b(window\s*\.\s*top|top\s*\.\s*location|parent\s*\.\s*document|window\s*\.\s*open)\b/, reason: "沙箱脚本禁止越权访问宿主窗口" },
-  { re: /\beval\s*\(|\bnew\s+Function\b/, reason: "沙箱脚本禁止动态 eval / Function" },
+  { re: /\b(window\s*\.\s*top|top\s*\.\s*location|parent\s*\.\s*document|parent\s*\.\s*location|window\s*\.\s*open)\b/, reason: "沙箱脚本禁止越权访问宿主窗口" },
+  { re: /\beval\s*\(|\b(?:new\s+)?Function\s*\(/, reason: "沙箱脚本禁止动态 eval / Function" },
   { re: /\bimport\s*\(/, reason: "沙箱脚本禁止动态模块导入" },
-  { re: /\bwhile\s*\(\s*true\s*\)|\bfor\s*\(\s*;\s*;\s*\)/, reason: "禁止死循环" },
+  { re: /\bwhile\s*\(\s*(?:true|1)\s*\)|\bfor\s*\(\s*;\s*;\s*\)/, reason: "禁止死循环" },
 ];
 
 export interface CustomSlotGuardResult {
@@ -28,17 +31,92 @@ export interface CustomSlotGuardResult {
 }
 
 /**
- * Strips JS comments and string literals only for syntax/pattern checking without false positives
- * on Chinese UI labels inside strings, while still blocking dangerous tokens outside strings.
+ * Lexical single-pass comment stripper that respects string and template literals,
+ * preventing `const s = "//"; fetch(...)` from hiding forbidden calls behind `//`.
  */
-function stripComments(code: string): string {
-  return code
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
-    .replace(/\/\/[^\n]*/g, " ");
+function stripJsCommentsSafely(code: string): string {
+  let out = "";
+  let i = 0;
+  const n = code.length;
+  let quote: "'" | '"' | "`" | null = null;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  while (i < n) {
+    const ch = code[i];
+    const next = code[i + 1];
+
+    if (inLineComment) {
+      if (ch === "\n") {
+        inLineComment = false;
+        out += "\n";
+      }
+      i += 1;
+      continue;
+    }
+
+    if (inBlockComment) {
+      if (ch === "*" && next === "/") {
+        inBlockComment = false;
+        out += " ";
+        i += 2;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (quote) {
+      out += ch;
+      if (ch === "\\" && i + 1 < n) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === "/" && next === "/") {
+      inLineComment = true;
+      out += " ";
+      i += 2;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      inBlockComment = true;
+      out += " ";
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+const SAFE_CSS_COLOR_RE =
+  /^(?:#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla)\(\s*[0-9.,%\s/]+\)|[a-zA-Z]{3,24})$/;
+
+function sanitizeCssColor(raw: string | undefined, fallback: string): string {
+  const trimmed = (raw ?? "").trim();
+  return SAFE_CSS_COLOR_RE.test(trimmed) ? trimmed : fallback;
 }
 
 export function validateCustomSlotCode(
   slot: Pick<CustomSlotPayload, "html" | "css" | "js">,
+  options?: { skipSyntaxCompile?: boolean },
 ): CustomSlotGuardResult {
   const html = slot.html ?? "";
   const css = slot.css ?? "";
@@ -54,22 +132,36 @@ export function validateCustomSlotCode(
     }
   }
 
-  if (/url\(\s*['"]?https?:/i.test(css) || /@import\b/i.test(css)) {
+  if (/<\/\s*(?:style|script)\b/i.test(css)) {
+    return { valid: false, error: "CSS 中禁止包含 </style> 或 </script> 闭合标签" };
+  }
+
+  if (
+    /url\(\s*['"]?(?:https?:|\/\/|data\s*:\s*text\/html)/i.test(css) ||
+    /@import\b/i.test(css)
+  ) {
     return { valid: false, error: "CSS 中禁止 @import 或外部 http(s) 资源" };
   }
 
-  const cleanJs = stripComments(js);
+  if (/<\/\s*script\b/i.test(js)) {
+    return { valid: false, error: "JS 中禁止包含 </script> 闭合标签" };
+  }
+
+  const cleanJs = stripJsCommentsSafely(js);
   for (const rule of FORBIDDEN_JS_PATTERNS) {
     if (rule.re.test(cleanJs)) {
       return { valid: false, error: rule.reason };
     }
   }
 
-  // Dry-compile JS to catch syntax errors before shipping to browser
-  if (js.trim()) {
+  // Dry-compile JS on server to catch syntax errors before shipping to browser
+  if (js.trim() && !options?.skipSyntaxCompile) {
     try {
       new Function(js);
     } catch (err) {
+      if (err instanceof EvalError) {
+        return { valid: true };
+      }
       return {
         valid: false,
         error: `自定义 JS 语法错误：${err instanceof Error ? err.message : String(err)}`,
@@ -102,9 +194,14 @@ export function buildCustomSlotSrcDoc(
   const inkSecondary = isDark ? "#a7f3d0" : "#52525b";
   const inkMuted = isDark ? "#6ee7b7" : "#71717a";
   const border = isDark ? "rgba(52,211,153,0.28)" : "#e4e2da";
+  const safeAccent = sanitizeCssColor(theme.accent, isDark ? "#34d399" : "#1d4ed8");
+  const safeAccentSoft = sanitizeCssColor(
+    theme.accentSoft,
+    isDark ? "rgba(52, 211, 153, 0.18)" : "#eef3ff",
+  );
   const safeSlotId = JSON.stringify(slotId);
-  const safeJs = (slot.js ?? "").replace(/<\/script>/gi, "<\\/script>");
-  const safeCss = (slot.css ?? "").replace(/<\/style>/gi, "<\\/style>");
+  const safeJs = (slot.js ?? "").replace(/<\/\s*script\b/gi, "<\\/script");
+  const safeCss = (slot.css ?? "").replace(/<\/\s*style\b/gi, "<\\/style");
 
   return `<!doctype html>
 <html lang="zh-CN">
@@ -114,8 +211,8 @@ export function buildCustomSlotSrcDoc(
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;" />
 <style>
   :root {
-    --aui-accent: ${theme.accent};
-    --aui-accent-soft: ${theme.accentSoft};
+    --aui-accent: ${safeAccent};
+    --aui-accent-soft: ${safeAccentSoft};
     --aui-bg: ${bg};
     --aui-surface: ${surface};
     --aui-ink: ${ink};

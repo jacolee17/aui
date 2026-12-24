@@ -78,18 +78,24 @@ export function haversineKm(
 ): number {
   const dLat = toRad(lat2 - lat1);
   const dLng = toRad(lng2 - lng1);
-  const a =
+  const rawA =
     Math.sin(dLat / 2) * Math.sin(dLat / 2) +
     Math.cos(toRad(lat1)) *
       Math.cos(toRad(lat2)) *
       Math.sin(dLng / 2) *
       Math.sin(dLng / 2);
+  const a = Math.min(1, Math.max(0, rawA));
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   return EARTH_RADIUS_KM * c;
 }
 
-function isFiniteCoord(v: unknown): v is number {
-  return typeof v === "number" && Number.isFinite(v);
+function parseFiniteCoord(v: unknown): number | undefined {
+  if (typeof v === "number") return Number.isFinite(v) ? v : undefined;
+  if (typeof v === "string" && v.trim() !== "") {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : undefined;
+  }
+  return undefined;
 }
 
 /**
@@ -122,16 +128,22 @@ export function projectMapStops(
   const usableW = Math.max(40, width - paddingX * 2);
   const usableH = Math.max(40, height - paddingY * 2);
 
-  const stops = rawStops.map((s, idx) => ({
-    order: typeof s.order === "number" && Number.isFinite(s.order) ? s.order : idx + 1,
-    name: String(s.name ?? `站点 ${idx + 1}`),
-    area: String(s.area ?? ""),
-    note: s.note ? String(s.note) : undefined,
-    lat: isFiniteCoord(s.lat) ? s.lat : undefined,
-    lng: isFiniteCoord(s.lng) ? s.lng : undefined,
-    x: isFiniteCoord(s.x) ? s.x : undefined,
-    y: isFiniteCoord(s.y) ? s.y : undefined,
-  }));
+  const safeRawStops = Array.isArray(rawStops) ? rawStops : [];
+  const stops = safeRawStops
+    .filter((s): s is MapStopInput => Boolean(s) && typeof s === "object")
+    .map((s, idx) => {
+      const orderNum = parseFiniteCoord(s.order);
+      return {
+        order: orderNum !== undefined ? orderNum : idx + 1,
+        name: String(s.name ?? `站点 ${idx + 1}`),
+        area: String(s.area ?? ""),
+        note: s.note ? String(s.note) : undefined,
+        lat: parseFiniteCoord(s.lat),
+        lng: parseFiniteCoord(s.lng),
+        x: parseFiniteCoord(s.x),
+        y: parseFiniteCoord(s.y),
+      };
+    });
 
   if (stops.length === 0) {
     return {
@@ -214,10 +226,16 @@ export function projectMapStops(
       };
     });
 
-    const projectedWater: ProjectedWaterFeature[] = (options?.waterFeatures ?? [])
-      .filter((wf) => Array.isArray(wf.points) && wf.points.length >= 3)
-      .map((wf) => {
-        const pts = wf.points.map((p) => projectLatLng(p.lat, p.lng));
+    const projectedWater: ProjectedWaterFeature[] = (
+      Array.isArray(options?.waterFeatures) ? options.waterFeatures : []
+    )
+      .filter((wf) => wf && Array.isArray(wf.points) && wf.points.length >= 3)
+      .map((wf): ProjectedWaterFeature | null => {
+        const validPts = wf.points
+          .map((p) => ({ lat: parseFiniteCoord(p?.lat), lng: parseFiniteCoord(p?.lng) }))
+          .filter((p): p is { lat: number; lng: number } => p.lat !== undefined && p.lng !== undefined);
+        if (validPts.length < 3) return null;
+        const pts = validPts.map((p) => projectLatLng(p.lat, p.lng));
         const cx = pts.reduce((acc, p) => acc + p.px, 0) / pts.length;
         const cy = pts.reduce((acc, p) => acc + p.py, 0) / pts.length;
         return {
@@ -225,14 +243,32 @@ export function projectMapStops(
           points: pts,
           centroid: { px: Number(cx.toFixed(1)), py: Number(cy.toFixed(1)) },
         };
-      });
+      })
+      .filter((wf): wf is ProjectedWaterFeature => wf !== null);
 
-    const projectedRoadPolyline = (options?.roadPolyline ?? [])
-      .filter((p) => isFiniteCoord(p.lat) && isFiniteCoord(p.lng))
+    const projectedRoadPolyline = (
+      Array.isArray(options?.roadPolyline) ? options.roadPolyline : []
+    )
+      .map((p) => ({ lat: parseFiniteCoord(p?.lat), lng: parseFiniteCoord(p?.lng) }))
+      .filter((p): p is { lat: number; lng: number } => p.lat !== undefined && p.lng !== undefined)
       .map((p) => projectLatLng(p.lat, p.lng));
 
-    const projectedExtraPois: ProjectedExtraPoi[] = (options?.extraPois ?? [])
-      .filter((p) => isFiniteCoord(p.lat) && isFiniteCoord(p.lng))
+    const projectedExtraPois: ProjectedExtraPoi[] = (
+      Array.isArray(options?.extraPois) ? options.extraPois : []
+    )
+      .map((p) => ({
+        id: p?.id,
+        name: p?.name,
+        lat: parseFiniteCoord(p?.lat),
+        lng: parseFiniteCoord(p?.lng),
+      }))
+      .filter(
+        (p): p is { id: string; name: string; lat: number; lng: number } =>
+          typeof p.id === "string" &&
+          typeof p.name === "string" &&
+          p.lat !== undefined &&
+          p.lng !== undefined,
+      )
       .map((p) => {
         const { px, py } = projectLatLng(p.lat, p.lng);
         return { id: p.id, name: p.name, lat: p.lat, lng: p.lng, px, py };

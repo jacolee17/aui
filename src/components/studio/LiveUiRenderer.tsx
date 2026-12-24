@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { Component, type ReactNode, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -74,6 +74,71 @@ const ACCENT_SOFT: Record<string, string> = {
   amber: "#fffbeb",
   slate: "#f1f5f9",
 };
+
+const DONUT_FALLBACK_COLORS = [
+  "#1d4ed8",
+  "#3b82f6",
+  "#10b981",
+  "#f59e0b",
+  "#8b5cf6",
+  "#ec4899",
+];
+
+function asArray<T>(val: unknown): T[] {
+  return Array.isArray(val) ? (val as T[]) : [];
+}
+
+function asRecordArray(val: unknown): Array<Record<string, unknown>> {
+  return Array.isArray(val)
+    ? val.filter(
+        (item): item is Record<string, unknown> =>
+          Boolean(item) && typeof item === "object" && !Array.isArray(item),
+      )
+    : [];
+}
+
+function asFiniteNum(val: unknown, fallback: number): number {
+  if (typeof val === "number") return Number.isFinite(val) ? val : fallback;
+  if (typeof val === "string" && val.trim() !== "") {
+    const cleaned = val.trim().replace(/,/g, "");
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : fallback;
+  }
+  return fallback;
+}
+
+class WidgetErrorBoundary extends Component<
+  { widgetTitle: string; children: ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { widgetTitle: string; children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: "" };
+  }
+
+  static getDerivedStateFromError(err: Error) {
+    return {
+      hasError: true,
+      message: err?.message || "组件数据格式异常",
+    };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11.5px] text-amber-900">
+          <div className="font-semibold">
+            「{this.props.widgetTitle}」渲染降级保护
+          </div>
+          <div className="mt-0.5 font-mono text-[10.5px] text-amber-800">
+            {this.state.message}
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 interface SliderItem {
   key: string;
@@ -166,8 +231,21 @@ export function LiveUiRenderer({
 
   const isWeatherBlueprint = useMemo(() => {
     const combined = `${blueprint.prompt} ${blueprint.intent.taskTitle} ${blueprint.intent.taskDomain}`;
-    return /天气|气温|降雨|带伞|穿衣|气象|weather|forecast/i.test(combined);
-  }, [blueprint.prompt, blueprint.intent.taskTitle, blueprint.intent.taskDomain]);
+    const mentionsWeather = /天气|气温|降雨|带伞|穿衣|气象|weather|forecast/i.test(combined);
+    if (!mentionsWeather) return false;
+    // Avoid clobbering multi-day itinerary/budget workbenches that only mention weather in passing
+    const hasMapOrTimeline = blueprint.widgetPlan.widgets.some(
+      (w) =>
+        w.componentType === "map_route_placeholder" ||
+        w.componentType === "timeline_schedule",
+    );
+    return !hasMapOrTimeline;
+  }, [
+    blueprint.prompt,
+    blueprint.intent.taskTitle,
+    blueprint.intent.taskDomain,
+    blueprint.widgetPlan.widgets,
+  ]);
 
   const fxCurrency = useMemo(() => {
     const combined = `${blueprint.prompt} ${blueprint.intent.taskTitle}`;
@@ -183,11 +261,12 @@ export function LiveUiRenderer({
     detectedCity ?? "台北",
   );
   const [liveWeather, setLiveWeather] = useState<{
+    fetchedCity: string | null;
     data: LiveWeatherResponse | null;
     loading: boolean;
     error: string | null;
     latencyMs: number;
-  }>({ data: null, loading: false, error: null, latencyMs: 0 });
+  }>({ fetchedCity: null, data: null, loading: false, error: null, latencyMs: 0 });
 
   const [liveFx, setLiveFx] = useState<{
     data: LiveFxResponse | null;
@@ -196,12 +275,19 @@ export function LiveUiRenderer({
   }>({ data: null, loading: false, error: null });
 
   const handleFetchLiveWeather = async (cityOverride?: string) => {
+    if (liveWeather.loading) return;
     const target = (cityOverride ?? weatherCityInput).trim() || "台北";
     if (cityOverride !== undefined) setWeatherCityInput(cityOverride);
     setLiveWeather((prev) => ({ ...prev, loading: true, error: null }));
     try {
       const { data, latencyMs } = await fetchClientWeather(target);
-      setLiveWeather({ data, loading: false, error: null, latencyMs });
+      setLiveWeather({
+        fetchedCity: target,
+        data,
+        loading: false,
+        error: null,
+        latencyMs,
+      });
     } catch (err) {
       setLiveWeather((prev) => ({
         ...prev,
@@ -212,6 +298,7 @@ export function LiveUiRenderer({
   };
 
   const handleFetchLiveFx = async () => {
+    if (liveFx.loading) return;
     setLiveFx((prev) => ({ ...prev, loading: true, error: null }));
     try {
       const { data } = await fetchClientFx("CNY");
@@ -225,7 +312,7 @@ export function LiveUiRenderer({
     }
   };
 
-  // Overlay live weather API response directly onto weather blueprint widgets
+  // Overlay live weather API response directly onto weather-focused blueprint widgets (at most 1 per type)
   const liveData = useMemo(() => {
     const base = computeOutcome.data;
     if (!isWeatherBlueprint || !liveWeather.data) return base;
@@ -235,9 +322,15 @@ export function LiveUiRenderer({
       (d) =>
         `${d.date}：${d.condition}，${d.minC}~${d.maxC}°C（降水概率 ${d.precipProbPct}%）`,
     );
+    const latHem = w.lat >= 0 ? "N" : "S";
+    const lngHem = w.lng >= 0 ? "E" : "W";
+    const coordLabel = `${Math.abs(w.lat).toFixed(2)}°${latHem}, ${Math.abs(w.lng).toFixed(2)}°${lngHem}`;
+    const patchedTypes = new Set<string>();
 
     for (const widget of blueprint.widgetPlan.widgets) {
+      if (patchedTypes.has(widget.componentType)) continue;
       if (widget.componentType === "header_summary") {
+        patchedTypes.add(widget.componentType);
         patched[widget.id] = {
           ...(patched[widget.id] ?? {}),
           title: `${w.resolvedName} 实时天气与穿衣建议`,
@@ -249,6 +342,7 @@ export function LiveUiRenderer({
           ],
         };
       } else if (widget.componentType === "kpi_metric_row") {
+        patchedTypes.add(widget.componentType);
         patched[widget.id] = {
           metrics: [
             {
@@ -280,6 +374,7 @@ export function LiveUiRenderer({
           ],
         };
       } else if (widget.componentType === "alert_callout") {
+        patchedTypes.add(widget.componentType);
         patched[widget.id] = {
           severity: w.rainWarning ? "warning" : "info",
           title: w.rainWarning
@@ -288,12 +383,14 @@ export function LiveUiRenderer({
           message: w.umbrellaAdvice,
         };
       } else if (widget.componentType === "markdown_brief") {
+        patchedTypes.add(widget.componentType);
         patched[widget.id] = {
           heading: `${w.resolvedName} 实时穿衣与未来 3 日预报`,
           bullets: [w.clothingAdvice, ...forecastBullets],
-          conclusion: `实时来源：${w.providerLabel}（经纬度 ${w.lat.toFixed(2)}°N, ${w.lng.toFixed(2)}°E）`,
+          conclusion: `实时来源：${w.providerLabel}（经纬度 ${coordLabel}）`,
         };
       } else if (widget.componentType === "key_value_details") {
+        patchedTypes.add(widget.componentType);
         patched[widget.id] = {
           pairs: [
             { label: "实测城市", value: w.resolvedName, hint: w.providerLabel },
@@ -330,6 +427,15 @@ export function LiveUiRenderer({
   const resetAll = () => {
     setState(initialStateMap);
     setChecks({});
+    setLiveWeather({
+      fetchedCity: null,
+      data: null,
+      loading: false,
+      error: null,
+      latencyMs: 0,
+    });
+    setLiveFx({ data: null, loading: false, error: null });
+    setWeatherCityInput(detectedCity ?? "台北");
     setResetNotice(true);
     setTimeout(() => setResetNotice(false), 1200);
   };
@@ -349,7 +455,9 @@ export function LiveUiRenderer({
 
     switch (widget.componentType) {
       case "header_summary": {
-        const tags = (data.tags as string[] | undefined) ?? [];
+        const tags = asArray<unknown>(data.tags)
+          .map((t) => String(t ?? "").trim())
+          .filter(Boolean);
         return (
           <div className="flex flex-col gap-2">
             <h3
@@ -357,7 +465,9 @@ export function LiveUiRenderer({
                 isEditorial ? "text-[18px]" : "text-[15.5px]"
               }`}
             >
-              {(data.title as string) ?? widget.title}
+              {typeof data.title === "string" && data.title.trim()
+                ? data.title
+                : widget.title}
             </h3>
             {data.subtitle ? (
               <p className="text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
@@ -366,9 +476,9 @@ export function LiveUiRenderer({
             ) : null}
             {tags.length > 0 ? (
               <div className="flex flex-wrap gap-1.5 pt-0.5">
-                {tags.map((tag) => (
+                {tags.map((tag, idx) => (
                   <span
-                    key={tag}
+                    key={`${tag}-${idx}`}
                     className="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
                     style={{ backgroundColor: accentSoft, color: accent }}
                   >
@@ -382,21 +492,32 @@ export function LiveUiRenderer({
       }
 
       case "kpi_metric_row": {
-        const metrics =
-          (data.metrics as KpiMetric[] | undefined) ??
-          (data.items as KpiMetric[] | undefined) ??
-          [];
+        const rawMetrics = asRecordArray(data.metrics).length > 0
+          ? asRecordArray(data.metrics)
+          : asRecordArray(data.items);
+        const metrics: KpiMetric[] = rawMetrics.map((m, idx) => ({
+          label: String(m.label ?? `指标 ${idx + 1}`),
+          value: String(m.value ?? "-"),
+          delta: m.delta !== undefined && m.delta !== null ? String(m.delta) : undefined,
+          tone:
+            m.tone === "accent" ||
+            m.tone === "positive" ||
+            m.tone === "warning" ||
+            m.tone === "neutral"
+              ? m.tone
+              : "neutral",
+        }));
         const cols =
-          (device === "mobile" || device === "glasses")
+          device === "mobile" || device === "glasses"
             ? "grid-cols-2"
             : metrics.length <= 3
               ? "grid-cols-3"
               : "grid-cols-4";
         return (
           <div className={`grid gap-2.5 ${cols}`}>
-            {metrics.map((m) => (
+            {metrics.map((m, idx) => (
               <div
-                key={m.label}
+                key={`${m.label}-${idx}`}
                 className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-3 py-2.5"
               >
                 <div className="text-[10.5px] leading-snug text-[var(--ink-muted)]">
@@ -429,37 +550,63 @@ export function LiveUiRenderer({
       }
 
       case "parameter_slider": {
-        const sliders: SliderItem[] = Array.isArray(data.sliders)
-          ? (data.sliders as SliderItem[])
-          : typeof data.key === "string" || typeof data.stateKey === "string"
-            ? [
-                {
-                  key: String(data.key ?? data.stateKey),
-                  label: String(data.label ?? widget.title),
-                  min: Number(data.min ?? 0),
-                  max: Number(data.max ?? 100),
-                  step: Number(data.step ?? 1),
-                  unit: data.unit ? String(data.unit) : undefined,
-                },
-              ]
-            : [];
+        const rawSliders = asRecordArray(data.sliders);
+        const sliders: SliderItem[] =
+          rawSliders.length > 0
+            ? rawSliders.map((s, idx) => {
+                const rawMin = asFiniteNum(s.min, 0);
+                const rawMax = asFiniteNum(s.max, rawMin + 100);
+                const min = Math.min(rawMin, rawMax);
+                const max = rawMax > min ? rawMax : min + 1;
+                const rawStep = asFiniteNum(s.step, 1);
+                return {
+                  key: String(s.key ?? s.stateKey ?? `slider_${idx}`),
+                  label: String(s.label ?? `参数 ${idx + 1}`),
+                  min,
+                  max,
+                  step: rawStep > 0 ? rawStep : 1,
+                  unit: s.unit ? String(s.unit) : undefined,
+                };
+              })
+            : typeof data.key === "string" || typeof data.stateKey === "string"
+              ? (() => {
+                  const rawMin = asFiniteNum(data.min, 0);
+                  const rawMax = asFiniteNum(data.max, rawMin + 100);
+                  const min = Math.min(rawMin, rawMax);
+                  const max = rawMax > min ? rawMax : min + 1;
+                  const rawStep = asFiniteNum(data.step, 1);
+                  return [
+                    {
+                      key: String(data.key ?? data.stateKey),
+                      label: String(data.label ?? widget.title),
+                      min,
+                      max,
+                      step: rawStep > 0 ? rawStep : 1,
+                      unit: data.unit ? String(data.unit) : undefined,
+                    },
+                  ];
+                })()
+              : [];
         return (
           <div className="flex flex-col gap-3.5">
-            {sliders.map((s) => {
-              const current = Number(state[s.key] ?? s.min);
-              const pct = Math.min(
-                100,
-                Math.max(0, ((current - s.min) / Math.max(1, s.max - s.min)) * 100),
-              );
+            {sliders.map((s, idx) => {
+              const current = asFiniteNum(state[s.key], s.min);
+              const span = s.max - s.min;
+              const pct =
+                span > 0
+                  ? Math.min(100, Math.max(0, ((current - s.min) / span) * 100))
+                  : 0;
               const displayValue =
                 s.unit === "元" && current >= 10000
                   ? `${(current / 10000).toFixed(current % 10000 === 0 ? 0 : 1)} 万`
                   : `${current}${s.unit ? ` ${s.unit}` : ""}`;
+              const sliderDomId = `live-slider-${s.key}`;
               return (
-                <div key={s.key} className="flex flex-col gap-1.5">
+                <div key={`${s.key}-${idx}`} className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between text-[12px]">
                     <label
-                      htmlFor={`live-slider-${s.key}`}
+                      htmlFor={sliderDomId}
+                      onClick={(e) => e.stopPropagation()}
                       className="font-medium text-[var(--ink-secondary)]"
                     >
                       {s.label}
@@ -472,7 +619,7 @@ export function LiveUiRenderer({
                     </span>
                   </div>
                   <input
-                    id={`live-slider-${s.key}`}
+                    id={sliderDomId}
                     type="range"
                     min={s.min}
                     max={s.max}
@@ -498,17 +645,19 @@ export function LiveUiRenderer({
       }
 
       case "tab_switcher": {
-        const stateKey = (data.stateKey as string) ?? "activeDay";
-        const tabs =
-          (data.tabs as Array<{ id: string; label: string }> | undefined) ?? [];
+        const stateKey = typeof data.stateKey === "string" && data.stateKey ? data.stateKey : "activeDay";
+        const tabs = asRecordArray(data.tabs).map((t, idx) => ({
+          id: String(t.id ?? t.value ?? `tab_${idx}`),
+          label: String(t.label ?? t.title ?? `标签 ${idx + 1}`),
+        }));
         const activeVal = String(state[stateKey] ?? tabs[0]?.id ?? "");
         return (
           <div className="flex flex-wrap gap-1.5 rounded-lg bg-[var(--surface-muted)] p-1">
-            {tabs.map((tab) => {
+            {tabs.map((tab, idx) => {
               const active = activeVal === tab.id;
               return (
                 <button
-                  key={tab.id}
+                  key={`${tab.id}-${idx}`}
                   id={`live-tab-${tab.id}`}
                   type="button"
                   onClick={(e) => {
@@ -531,9 +680,11 @@ export function LiveUiRenderer({
       }
 
       case "segmented_toggle": {
-        const stateKey = (data.stateKey as string) ?? "strategy";
-        const options =
-          (data.options as Array<{ value: string; label: string }> | undefined) ?? [];
+        const stateKey = typeof data.stateKey === "string" && data.stateKey ? data.stateKey : "strategy";
+        const options = asRecordArray(data.options).map((o, idx) => ({
+          value: String(o.value ?? o.id ?? `opt_${idx}`),
+          label: String(o.label ?? o.value ?? `选项 ${idx + 1}`),
+        }));
         const activeVal = String(state[stateKey] ?? options[0]?.value ?? "");
         return (
           <div
@@ -542,11 +693,11 @@ export function LiveUiRenderer({
               gridTemplateColumns: `repeat(${Math.max(1, options.length)}, minmax(0, 1fr))`,
             }}
           >
-            {options.map((opt) => {
+            {options.map((opt, idx) => {
               const active = activeVal === opt.value;
               return (
                 <button
-                  key={opt.value}
+                  key={`${opt.value}-${idx}`}
                   id={`live-toggle-${stateKey}-${opt.value}`}
                   type="button"
                   onClick={(e) => {
@@ -569,29 +720,32 @@ export function LiveUiRenderer({
       }
 
       case "filter_bar": {
-        const facets =
-          (data.facets as
-            | Array<{
-                key: string;
-                label: string;
-                options: Array<{ value: string; label: string }>;
-              }>
-            | undefined) ?? [];
+        const facets = asRecordArray(data.facets).map((f, idx) => ({
+          key: String(f.key ?? `facet_${idx}`),
+          label: String(f.label ?? `筛选 ${idx + 1}`),
+          options: asRecordArray(f.options).map((o, oIdx) => ({
+            value: String(o.value ?? `opt_${oIdx}`),
+            label: String(o.label ?? o.value ?? `选项 ${oIdx + 1}`),
+          })),
+        }));
         return (
-          <div className="flex flex-wrap items-center gap-3">
-            {facets.map((f) => (
-              <div key={f.key} className="flex items-center gap-1.5">
+          <div
+            className="flex flex-wrap items-center gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {facets.map((f, idx) => (
+              <div key={`${f.key}-${idx}`} className="flex items-center gap-1.5">
                 <span className="text-[11.5px] text-[var(--ink-muted)]">
                   {f.label}:
                 </span>
                 <select
-                  value={String(state[f.key] ?? "all")}
+                  value={String(state[f.key] ?? f.options[0]?.value ?? "all")}
                   onClick={(e) => e.stopPropagation()}
                   onChange={(e) => updateState(f.key, e.target.value)}
                   className="rounded-md border border-[var(--border-strong)] bg-white px-2 py-1 text-[12px] text-[var(--ink-primary)]"
                 >
-                  {f.options.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
+                  {f.options.map((opt, oIdx) => (
+                    <option key={`${opt.value}-${oIdx}`} value={opt.value}>
                       {opt.label}
                     </option>
                   ))}
@@ -603,11 +757,19 @@ export function LiveUiRenderer({
       }
 
       case "bar_line_chart": {
-        const series = (data.series as ChartPoint[] | undefined) ?? [];
-        const legend = (data.legend as string[] | undefined) ?? ["主指标", "对照"];
+        const series: ChartPoint[] = asRecordArray(data.series).map((s, idx) => ({
+          label: String(s.label ?? `#${idx + 1}`),
+          value: asFiniteNum(s.value, 0),
+          secondary:
+            s.secondary !== undefined && s.secondary !== null
+              ? asFiniteNum(s.secondary, 0)
+              : undefined,
+        }));
+        const rawLegend = asArray<unknown>(data.legend).map((l) => String(l ?? ""));
+        const legend = rawLegend.length > 0 ? rawLegend : ["主指标", "对照"];
         const maxVal = Math.max(
           1,
-          ...series.flatMap((s) => [s.value, s.secondary ?? 0]),
+          ...series.flatMap((s) => [Math.max(0, s.value), Math.max(0, s.secondary ?? 0)]),
         );
         const hasSecondary = series.some((s) => (s.secondary ?? 0) > 0);
         const svgW = 420;
@@ -638,10 +800,11 @@ export function LiveUiRenderer({
               {series.map((pt, i) => {
                 const cx = padL + i * groupW + groupW / 2;
                 const barW = hasSecondary ? Math.min(28, groupW * 0.3) : Math.min(40, groupW * 0.45);
-                const h1 = (pt.value / maxVal) * plotH;
-                const h2 = ((pt.secondary ?? 0) / maxVal) * plotH;
+                const h1 = (Math.max(0, pt.value) / maxVal) * plotH;
+                const secVal = pt.secondary ?? 0;
+                const h2 = (Math.max(0, secVal) / maxVal) * plotH;
                 return (
-                  <g key={pt.label}>
+                  <g key={`${pt.label}-${i}`}>
                     <rect
                       x={hasSecondary ? cx - barW - 2 : cx - barW / 2}
                       y={padT + plotH - h1}
@@ -657,7 +820,9 @@ export function LiveUiRenderer({
                       fontSize="9"
                       fill="#4e4c46"
                     >
-                      {pt.value >= 10000 ? `${(pt.value / 10000).toFixed(1)}w` : pt.value}
+                      {Math.abs(pt.value) >= 10000
+                        ? `${(pt.value / 10000).toFixed(1)}w`
+                        : pt.value}
                     </text>
                     {hasSecondary ? (
                       <>
@@ -676,9 +841,9 @@ export function LiveUiRenderer({
                           fontSize="8.5"
                           fill="#78746c"
                         >
-                          {(pt.secondary ?? 0) >= 10000
-                            ? `${((pt.secondary ?? 0) / 10000).toFixed(1)}w`
-                            : pt.secondary}
+                          {Math.abs(secVal) >= 10000
+                            ? `${(secVal / 10000).toFixed(1)}w`
+                            : secVal}
                         </text>
                       </>
                     ) : null}
@@ -712,11 +877,16 @@ export function LiveUiRenderer({
       }
 
       case "donut_breakdown_chart": {
-        const segments = (data.segments as DonutSegment[] | undefined) ?? [];
-        const total = Math.max(
-          1,
-          segments.reduce((s, seg) => s + seg.value, 0),
-        );
+        const segments: DonutSegment[] = asRecordArray(data.segments).map((seg, idx) => ({
+          label: String(seg.label ?? `项 ${idx + 1}`),
+          value: Math.max(0, asFiniteNum(seg.value, 0)),
+          color:
+            typeof seg.color === "string" && seg.color.trim()
+              ? seg.color.trim()
+              : DONUT_FALLBACK_COLORS[idx % DONUT_FALLBACK_COLORS.length],
+        }));
+        const rawSum = segments.reduce((s, seg) => s + seg.value, 0);
+        const total = rawSum > 0 ? rawSum : 1;
         const radius = 36;
         const circumference = 2 * Math.PI * radius;
         const arcs = segments.map((seg, idx) => {
@@ -734,9 +904,19 @@ export function LiveUiRenderer({
           <div className="flex flex-wrap items-center justify-center gap-5 py-1">
             <div className="relative h-[108px] w-[108px]">
               <svg viewBox="0 0 100 100" className="h-full w-full -rotate-90" aria-hidden="true">
-                {arcs.map(({ seg, dash, offset }) => (
+                {rawSum === 0 ? (
                   <circle
-                    key={seg.label}
+                    cx="50"
+                    cy="50"
+                    r={radius}
+                    fill="none"
+                    stroke="#e5e3dc"
+                    strokeWidth="12"
+                  />
+                ) : null}
+                {arcs.map(({ seg, dash, offset }, idx) => (
+                  <circle
+                    key={`${seg.label}-${idx}`}
                     cx="50"
                     cy="50"
                     r={radius}
@@ -760,8 +940,8 @@ export function LiveUiRenderer({
               ) : null}
             </div>
             <div className="flex flex-col gap-1.5 text-[11.5px]">
-              {segments.map((seg) => (
-                <div key={seg.label} className="flex items-center justify-between gap-4">
+              {segments.map((seg, idx) => (
+                <div key={`${seg.label}-${idx}`} className="flex items-center justify-between gap-4">
                   <span className="inline-flex items-center gap-1.5 text-[var(--ink-secondary)]">
                     <span
                       className="h-2.5 w-2.5 rounded-sm"
@@ -770,7 +950,7 @@ export function LiveUiRenderer({
                     {seg.label}
                   </span>
                   <span className="font-mono text-[11px] font-medium text-[var(--ink-primary)]">
-                    {seg.value} ({((seg.value / total) * 100).toFixed(0)}%)
+                    {seg.value} ({rawSum > 0 ? ((seg.value / rawSum) * 100).toFixed(0) : "0"}%)
                   </span>
                 </div>
               ))}
@@ -780,9 +960,11 @@ export function LiveUiRenderer({
       }
 
       case "comparison_table": {
-        const columns = (data.columns as string[] | undefined) ?? [];
-        const rows =
-          (data.rows as Array<{ dimension: string; values: string[] }> | undefined) ?? [];
+        const columns = asArray<unknown>(data.columns).map((c) => String(c ?? ""));
+        const rows = asRecordArray(data.rows).map((row, idx) => ({
+          dimension: String(row.dimension ?? row.label ?? `项 ${idx + 1}`),
+          values: asArray<unknown>(row.values).map((v) => String(v ?? "")),
+        }));
         const highlightCol = typeof data.highlightCol === "number" ? data.highlightCol : -1;
         return (
           <div className="overflow-x-auto rounded-lg border border-[var(--border-hairline)]">
@@ -791,7 +973,7 @@ export function LiveUiRenderer({
                 <tr className="bg-[var(--surface-muted)]">
                   {columns.map((col, idx) => (
                     <th
-                      key={col}
+                      key={`${col}-${idx}`}
                       className="whitespace-nowrap border-b border-[var(--border-hairline)] px-2 py-1.5 font-semibold text-[var(--ink-primary)]"
                       style={
                         idx === highlightCol
@@ -805,14 +987,14 @@ export function LiveUiRenderer({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-hairline)]">
-                {rows.map((row) => (
-                  <tr key={row.dimension} className="bg-white">
+                {rows.map((row, rIdx) => (
+                  <tr key={`${row.dimension}-${rIdx}`} className="bg-white">
                     <td className="whitespace-nowrap px-2 py-1.5 font-medium text-[var(--ink-secondary)]">
                       {row.dimension}
                     </td>
                     {row.values.map((val, vIdx) => (
                       <td
-                        key={`${row.dimension}-${vIdx}`}
+                        key={`${rIdx}-${vIdx}`}
                         className="px-2 py-1.5 text-[var(--ink-primary)]"
                         style={
                           vIdx + 1 === highlightCol
@@ -832,37 +1014,39 @@ export function LiveUiRenderer({
       }
 
       case "timeline_schedule": {
-        const stateKey = (data.stateKey as string) ?? "activeDay";
+        const stateKey = typeof data.stateKey === "string" && data.stateKey ? data.stateKey : "activeDay";
         const activeVal = String(state[stateKey] ?? data.activeDay ?? "");
-        const daysMap = data.days as
-          | Record<
-              string,
-              Array<{
-                time: string;
-                title: string;
-                location?: string;
-                duration?: string;
-                note?: string;
-              }>
-            >
-          | undefined;
-        const items =
-          (daysMap && activeVal ? daysMap[activeVal] : undefined) ??
-          (data.items as
-            | Array<{
-                time: string;
-                title: string;
-                location?: string;
-                duration?: string;
-                note?: string;
-              }>
-            | undefined) ??
-          (daysMap ? Object.values(daysMap)[0] : undefined) ??
-          [];
+        const daysMap =
+          data.days && typeof data.days === "object" && !Array.isArray(data.days)
+            ? (data.days as Record<string, unknown>)
+            : undefined;
+        const pickDayItems = (val: unknown) => {
+          const direct = asRecordArray(val);
+          if (direct.length > 0) return direct;
+          if (val && typeof val === "object" && !Array.isArray(val)) {
+            return asRecordArray((val as Record<string, unknown>).items);
+          }
+          return [];
+        };
+        const activeDayItems = daysMap && activeVal ? pickDayItems(daysMap[activeVal]) : [];
+        const fallbackDayItems = daysMap ? pickDayItems(Object.values(daysMap)[0]) : [];
+        const rawItems =
+          activeDayItems.length > 0
+            ? activeDayItems
+            : asRecordArray(data.items).length > 0
+              ? asRecordArray(data.items)
+              : fallbackDayItems;
+        const items = rawItems.map((it, idx) => ({
+          time: String(it.time ?? `#${idx + 1}`),
+          title: String(it.title ?? "行程节点"),
+          location: it.location ? String(it.location) : undefined,
+          duration: it.duration ? String(it.duration) : undefined,
+          note: it.note ? String(it.note) : undefined,
+        }));
         return (
           <div className="flex flex-col gap-2.5">
-            {items.map((item) => (
-              <div key={`${item.time}-${item.title}`} className="flex gap-3">
+            {items.map((item, idx) => (
+              <div key={`${item.time}-${item.title}-${idx}`} className="flex gap-3">
                 <div className="w-12 shrink-0 pt-1 font-mono text-[11px] font-semibold" style={{ color: accent }}>
                   {item.time}
                 </div>
@@ -889,19 +1073,23 @@ export function LiveUiRenderer({
       }
 
       case "map_route_placeholder": {
-        const stateKey = (data.stateKey as string) ?? "activeDay";
+        const stateKey = typeof data.stateKey === "string" && data.stateKey ? data.stateKey : "activeDay";
         const activeVal = String(state[stateKey] ?? data.activeDay ?? "");
-        const routesMap = data.routes as
-          | Record<string, MapStopInput[]>
-          | undefined;
+        const routesMap =
+          data.routes && typeof data.routes === "object" && !Array.isArray(data.routes)
+            ? (data.routes as Record<string, unknown>)
+            : undefined;
+        const activeStops = routesMap && activeVal ? asArray<MapStopInput>(routesMap[activeVal]) : [];
+        const fallbackStops = routesMap ? asArray<MapStopInput>(Object.values(routesMap)[0]) : [];
         const stops =
-          (routesMap && activeVal ? routesMap[activeVal] : undefined) ??
-          (data.stops as MapStopInput[] | undefined) ??
-          (routesMap ? Object.values(routesMap)[0] : undefined) ??
-          [];
-        const waterFeatures = data.waterFeatures as
-          | MapWaterFeatureInput[]
-          | undefined;
+          activeStops.length > 0
+            ? activeStops
+            : asArray<MapStopInput>(data.stops).length > 0
+              ? asArray<MapStopInput>(data.stops)
+              : fallbackStops;
+        const waterFeatures = Array.isArray(data.waterFeatures)
+          ? (data.waterFeatures as MapWaterFeatureInput[])
+          : undefined;
         return (
           <InteractiveMap2D
             centerLabel={String(data.centerLabel ?? "2D 空间动线")}
@@ -914,19 +1102,29 @@ export function LiveUiRenderer({
       }
 
       case "checklist_panel": {
-        const items =
-          (data.items as Array<{ id: string; label: string; checked?: boolean }> | undefined) ?? [];
+        const items = asRecordArray(data.items).map((item, idx) => ({
+          id:
+            typeof item.id === "string" && item.id.trim()
+              ? item.id.trim()
+              : `chk-${idx}`,
+          label: String(item.label ?? item.title ?? `清单项 ${idx + 1}`),
+          checked: Boolean(item.checked),
+        }));
         return (
           <div className="flex flex-col gap-2">
-            {items.map((item) => {
-              const checked = checks[item.id] ?? Boolean(item.checked);
+            {items.map((item, idx) => {
+              const checkKey = `${widget.id}:${item.id}:${idx}`;
+              const checked = checks[checkKey] ?? item.checked;
               return (
                 <button
-                  key={item.id}
+                  key={checkKey}
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    setChecks((prev) => ({ ...prev, [item.id]: !checked }));
+                    setChecks((prev) => ({
+                      ...prev,
+                      [checkKey]: !(prev[checkKey] ?? item.checked),
+                    }));
                   }}
                   className="flex items-center gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-left text-[12px] transition hover:border-[var(--border-strong)]"
                 >
@@ -952,21 +1150,19 @@ export function LiveUiRenderer({
       }
 
       case "item_card_grid": {
-        const items =
-          (data.items as
-            | Array<{
-                title: string;
-                subtitle: string;
-                badge?: string;
-                score?: string;
-                tags?: string[];
-              }>
-            | undefined) ?? [];
+        const items = asRecordArray(data.items).map((it, idx) => ({
+          title: String(it.title ?? `条目 ${idx + 1}`),
+          subtitle: String(it.subtitle ?? ""),
+          badge: it.badge ? String(it.badge) : undefined,
+          tags: asArray<unknown>(it.tags)
+            .map((t) => String(t ?? "").trim())
+            .filter(Boolean),
+        }));
         return (
-          <div className={`grid gap-2.5 ${(device === "mobile" || device === "glasses") ? "grid-cols-1" : "grid-cols-2"}`}>
-            {items.map((it) => (
+          <div className={`grid gap-2.5 ${device === "mobile" || device === "glasses" ? "grid-cols-1" : "grid-cols-2"}`}>
+            {items.map((it, idx) => (
               <div
-                key={it.title}
+                key={`${it.title}-${idx}`}
                 className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] p-3"
               >
                 <div className="flex items-start justify-between gap-2">
@@ -987,11 +1183,11 @@ export function LiveUiRenderer({
                     </span>
                   ) : null}
                 </div>
-                {it.tags ? (
+                {it.tags.length > 0 ? (
                   <div className="mt-2 flex flex-wrap gap-1">
-                    {it.tags.map((t) => (
+                    {it.tags.map((t, tIdx) => (
                       <span
-                        key={t}
+                        key={`${t}-${tIdx}`}
                         className="rounded bg-white px-1.5 py-0.5 text-[10px] text-[var(--ink-secondary)]"
                       >
                         {t}
@@ -1006,25 +1202,23 @@ export function LiveUiRenderer({
       }
 
       case "calendar_agenda": {
-        const days = (data.days as string[] | undefined) ?? ["周一", "周二", "周三", "周四", "周五"];
-        const events =
-          (data.events as
-            | Array<{
-                day: string;
-                timeRange: string;
-                title: string;
-                track: string;
-                owner: string;
-                conflict?: boolean;
-              }>
-            | undefined) ?? [];
+        const rawDays = asArray<unknown>(data.days).map((d) => String(d ?? "")).filter(Boolean);
+        const days = rawDays.length > 0 ? rawDays : ["周一", "周二", "周三", "周四", "周五"];
+        const events = asRecordArray(data.events).map((ev) => ({
+          day: String(ev.day ?? ""),
+          timeRange: String(ev.timeRange ?? ""),
+          title: String(ev.title ?? "日程"),
+          track: String(ev.track ?? ""),
+          owner: String(ev.owner ?? ""),
+          conflict: Boolean(ev.conflict),
+        }));
         return (
-          <div className={`grid gap-2 ${(device === "mobile" || device === "glasses") ? "grid-cols-1" : "grid-cols-5"}`}>
-            {days.map((day) => {
+          <div className={`grid gap-2 ${device === "mobile" || device === "glasses" ? "grid-cols-1" : "grid-cols-5"}`}>
+            {days.map((day, dIdx) => {
               const dayEvents = events.filter((ev) => ev.day === day);
               return (
                 <div
-                  key={day}
+                  key={`${day}-${dIdx}`}
                   className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] p-2"
                 >
                   <div className="mb-1.5 text-center text-[11px] font-semibold text-[var(--ink-secondary)]">
@@ -1036,9 +1230,9 @@ export function LiveUiRenderer({
                         无日程
                       </div>
                     ) : (
-                      dayEvents.map((ev) => (
+                      dayEvents.map((ev, eIdx) => (
                         <div
-                          key={`${ev.day}-${ev.timeRange}-${ev.title}`}
+                          key={`${ev.day}-${ev.timeRange}-${ev.title}-${eIdx}`}
                           className={`rounded-md border p-1.5 text-[10.5px] ${
                             ev.conflict
                               ? "border-[#fca5a5] bg-[#fef2f2]"
@@ -1066,7 +1260,7 @@ export function LiveUiRenderer({
       }
 
       case "markdown_brief": {
-        const bullets = (data.bullets as string[] | undefined) ?? [];
+        const bullets = asArray<unknown>(data.bullets).map((b) => String(b ?? "")).filter(Boolean);
         return (
           <div className="flex flex-col gap-2">
             {data.heading ? (
@@ -1100,15 +1294,17 @@ export function LiveUiRenderer({
       }
 
       case "step_progress": {
-        const steps =
-          (data.steps as
-            | Array<{ id: string; title: string; status: string; desc?: string }>
-            | undefined) ?? [];
+        const steps = asRecordArray(data.steps).map((st, idx) => ({
+          id: String(st.id ?? `step-${idx}`),
+          title: String(st.title ?? `步骤 ${idx + 1}`),
+          status: String(st.status ?? "pending"),
+          desc: st.desc ? String(st.desc) : undefined,
+        }));
         return (
-          <div className={`grid gap-2.5 ${(device === "mobile" || device === "glasses") ? "grid-cols-1" : "grid-cols-3"}`}>
+          <div className={`grid gap-2.5 ${device === "mobile" || device === "glasses" ? "grid-cols-1" : "grid-cols-3"}`}>
             {steps.map((st, idx) => (
               <div
-                key={st.id}
+                key={`${st.id}-${idx}`}
                 className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] p-3"
               >
                 <div className="flex items-center gap-2">
@@ -1171,46 +1367,51 @@ export function LiveUiRenderer({
       }
 
       case "form_group": {
-        const fields =
-          (data.fields as
-            | Array<{
-                key: string;
-                label: string;
-                inputType: "text" | "number" | "select";
-                placeholder?: string;
-                options?: Array<{ value: string; label: string }>;
-              }>
-            | undefined) ?? [];
+        const fields = asRecordArray(data.fields).map((field, idx) => ({
+          key: String(field.key ?? `field_${idx}`),
+          label: String(field.label ?? `字段 ${idx + 1}`),
+          inputType:
+            field.inputType === "number" || field.inputType === "select"
+              ? field.inputType
+              : ("text" as const),
+          placeholder: field.placeholder ? String(field.placeholder) : undefined,
+          options: asRecordArray(field.options).map((o, oIdx) => ({
+            value: String(o.value ?? `opt_${oIdx}`),
+            label: String(o.label ?? o.value ?? `选项 ${oIdx + 1}`),
+          })),
+        }));
         return (
-          <div className={`grid gap-3 ${(device === "mobile" || device === "glasses") ? "grid-cols-1" : "grid-cols-2"}`}>
-            {fields.map((field) => {
+          <div className={`grid gap-3 ${device === "mobile" || device === "glasses" ? "grid-cols-1" : "grid-cols-2"}`}>
+            {fields.map((field, idx) => {
               const rawVal = state[field.key];
               const strVal = rawVal === undefined || rawVal === null ? "" : String(rawVal);
+              const fieldDomId = `live-form-${widget.id}-${field.key}`;
               return (
-                <div key={field.key} className="flex flex-col gap-1">
+                <div key={`${field.key}-${idx}`} className="flex flex-col gap-1">
                   <label
-                    htmlFor={`live-form-${field.key}`}
+                    htmlFor={fieldDomId}
+                    onClick={(e) => e.stopPropagation()}
                     className="text-[11.5px] font-medium text-[var(--ink-secondary)]"
                   >
                     {field.label}
                   </label>
                   {field.inputType === "select" ? (
                     <select
-                      id={`live-form-${field.key}`}
-                      value={strVal || field.options?.[0]?.value || ""}
+                      id={fieldDomId}
+                      value={strVal || field.options[0]?.value || ""}
                       onClick={(e) => e.stopPropagation()}
                       onChange={(e) => updateState(field.key, e.target.value)}
                       className="rounded-md border border-[var(--border-strong)] bg-white px-2.5 py-1.5 text-[12px] text-[var(--ink-primary)] focus:border-[var(--accent-cobalt)] focus:outline-none"
                     >
-                      {(field.options ?? []).map((opt) => (
-                        <option key={opt.value} value={opt.value}>
+                      {field.options.map((opt, oIdx) => (
+                        <option key={`${opt.value}-${oIdx}`} value={opt.value}>
                           {opt.label}
                         </option>
                       ))}
                     </select>
                   ) : (
                     <input
-                      id={`live-form-${field.key}`}
+                      id={fieldDomId}
                       type={field.inputType === "number" ? "number" : "text"}
                       value={strVal}
                       placeholder={field.placeholder}
@@ -1236,25 +1437,22 @@ export function LiveUiRenderer({
       }
 
       case "key_value_details": {
-        const pairs =
-          (data.pairs as
-            | Array<{
-                label: string;
-                value: string;
-                stateKey?: string;
-                hint?: string;
-              }>
-            | undefined) ?? [];
+        const pairs = asRecordArray(data.pairs).map((p, idx) => ({
+          label: String(p.label ?? `项 ${idx + 1}`),
+          value: String(p.value ?? "-"),
+          stateKey: typeof p.stateKey === "string" ? p.stateKey : undefined,
+          hint: p.hint ? String(p.hint) : undefined,
+        }));
         return (
           <dl className="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)]">
-            {pairs.map((pair) => {
+            {pairs.map((pair, idx) => {
               const liveVal =
                 pair.stateKey && state[pair.stateKey] !== undefined
                   ? String(state[pair.stateKey])
                   : pair.value;
               return (
                 <div
-                  key={pair.label}
+                  key={`${pair.label}-${idx}`}
                   className="flex flex-wrap items-baseline justify-between gap-2 px-3 py-2 text-[12px]"
                 >
                   <dt className="text-[var(--ink-muted)]">{pair.label}</dt>
@@ -1340,6 +1538,33 @@ export function LiveUiRenderer({
   const isGlassesViewport = device === "glasses";
   const isSingleColumn =
     device === "mobile" || isGlassesViewport || isInlineCard;
+
+  const sections = blueprint.layoutPlan.sections;
+  const hasLeadingHeader = sections[0]?.role === "header";
+  const primarySectionIdx = sections.findIndex(
+    (s) => s.role === "primary_workspace",
+  );
+  const customSlotAfterSectionIdx = !activeCustomSlot
+    ? -1
+    : activeCustomSlot.placement === "hero_top" && hasLeadingHeader
+      ? 0
+      : activeCustomSlot.placement === "after_primary"
+        ? primarySectionIdx >= 0
+          ? primarySectionIdx
+          : sections.length > 0
+            ? 0
+            : -1
+        : -1;
+  const renderCustomSlotBeforeSections = Boolean(
+    activeCustomSlot &&
+      activeCustomSlot.placement === "hero_top" &&
+      customSlotAfterSectionIdx === -1,
+  );
+  const renderCustomSlotAtBottom = Boolean(
+    activeCustomSlot &&
+      !renderCustomSlotBeforeSections &&
+      customSlotAfterSectionIdx === -1,
+  );
 
   return (
     <div className="flex flex-col gap-3">
@@ -1449,7 +1674,7 @@ export function LiveUiRenderer({
                 disabled={liveWeather.loading}
                 onClick={() => handleFetchLiveWeather(c)}
                 className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition ${
-                  weatherCityInput === c && liveWeather.data
+                  liveWeather.fetchedCity === c && liveWeather.data
                     ? "border-sky-600 bg-sky-600 text-white"
                     : "border-sky-200 bg-white text-sky-900 hover:border-sky-400"
                 }`}
@@ -1466,7 +1691,7 @@ export function LiveUiRenderer({
               data-weather-city-input="true"
               onChange={(e) => setWeatherCityInput(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") {
+                if (e.key === "Enter" && !liveWeather.loading) {
                   e.preventDefault();
                   handleFetchLiveWeather();
                 }
@@ -1558,6 +1783,10 @@ export function LiveUiRenderer({
                 {liveWeather.data.resolvedName} {liveWeather.data.tempC}°C ·{" "}
                 {liveWeather.data.condition} · 降水 {liveWeather.data.precipProbPct}%
               </span>
+            ) : liveWeather.error ? (
+              <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-amber-800">
+                天气：{liveWeather.error}
+              </span>
             ) : null}
             {liveFx.data && fxCurrency && liveFx.data.rates[fxCurrency] ? (
               <span
@@ -1565,6 +1794,10 @@ export function LiveUiRenderer({
                 className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-amber-800"
               >
                 1 CNY ≈ {liveFx.data.rates[fxCurrency]} {fxCurrency}
+              </span>
+            ) : liveFx.error ? (
+              <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-amber-800">
+                汇率：{liveFx.error}
               </span>
             ) : null}
           </div>
@@ -1623,9 +1856,7 @@ export function LiveUiRenderer({
           </div>
         ) : null}
 
-        {activeCustomSlot &&
-        activeCustomSlot.placement === "hero_top" &&
-        blueprint.layoutPlan.sections[0]?.role !== "header" ? (
+        {renderCustomSlotBeforeSections && activeCustomSlot ? (
           <CustomSlotSandbox
             slot={activeCustomSlot}
             state={state}
@@ -1639,19 +1870,12 @@ export function LiveUiRenderer({
           />
         ) : null}
 
-        {blueprint.layoutPlan.sections.map((section, sectionIdx) => {
-          const showSlotAfterHeader =
-            activeCustomSlot &&
-            activeCustomSlot.placement === "hero_top" &&
-            sectionIdx === 0 &&
-            section.role === "header";
-          const showSlotAfterPrimary =
-            activeCustomSlot &&
-            activeCustomSlot.placement === "after_primary" &&
-            section.role === "primary_workspace";
+        {sections.map((section, sectionIdx) => {
+          const showCustomSlotHere =
+            activeCustomSlot && customSlotAfterSectionIdx === sectionIdx;
 
           return (
-            <div key={section.id} className="flex flex-col gap-3">
+            <div key={`${section.id}-${sectionIdx}`} className="flex flex-col gap-3">
               <div
                 className={
                   isSingleColumn
@@ -1664,7 +1888,7 @@ export function LiveUiRenderer({
                     : undefined
                 }
               >
-                {section.slots.map((slot) => {
+                {section.slots.map((slot, slotIdx) => {
                   const widget = widgetMap.get(slot.widgetId);
                   if (!widget) return null;
                   const isSelected = selectedWidgetId === widget.id;
@@ -1672,7 +1896,7 @@ export function LiveUiRenderer({
 
                   return (
                     <div
-                      key={`${section.id}-${slot.widgetId}`}
+                      key={`${section.id}-${slot.widgetId}-${slotIdx}`}
                       id={`live-slot-${slot.widgetId}`}
                       onClick={() => onSelectWidget(slot.widgetId)}
                       style={
@@ -1719,13 +1943,18 @@ export function LiveUiRenderer({
                         </div>
                       ) : null}
 
-                      {renderWidget(widget)}
+                      <WidgetErrorBoundary
+                        key={widget.id}
+                        widgetTitle={widget.title}
+                      >
+                        {renderWidget(widget)}
+                      </WidgetErrorBoundary>
                     </div>
                   );
                 })}
               </div>
 
-              {showSlotAfterHeader || showSlotAfterPrimary ? (
+              {showCustomSlotHere ? (
                 <CustomSlotSandbox
                   slot={activeCustomSlot}
                   state={state}
@@ -1742,7 +1971,7 @@ export function LiveUiRenderer({
           );
         })}
 
-        {activeCustomSlot && activeCustomSlot.placement === "bottom_panel" ? (
+        {renderCustomSlotAtBottom && activeCustomSlot ? (
           <CustomSlotSandbox
             slot={activeCustomSlot}
             state={state}

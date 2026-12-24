@@ -136,7 +136,40 @@ export function validatePipelineIntegrity(
 
   let totalPlaced = 0;
   for (const section of layoutPlan.sections) {
-    let rowSum = 0;
+    // 12-column dense CSS Grid occupancy simulation (matches `gridAutoFlow: "row dense"`)
+    const occupiedRows: boolean[][] = [];
+    const ensureRow = (r: number) => {
+      while (occupiedRows.length <= r) {
+        occupiedRows.push(new Array<boolean>(12).fill(false));
+      }
+    };
+    const placeInGrid = (colSpan: number, rowSpan: number) => {
+      const w = Math.min(12, Math.max(1, colSpan));
+      const h = Math.min(4, Math.max(1, rowSpan));
+      for (let r = 0; ; r += 1) {
+        ensureRow(r + h - 1);
+        for (let c = 0; c <= 12 - w; c += 1) {
+          let fits = true;
+          for (let dr = 0; dr < h && fits; dr += 1) {
+            for (let dc = 0; dc < w; dc += 1) {
+              if (occupiedRows[r + dr][c + dc]) {
+                fits = false;
+                break;
+              }
+            }
+          }
+          if (fits) {
+            for (let dr = 0; dr < h; dr += 1) {
+              for (let dc = 0; dc < w; dc += 1) {
+                occupiedRows[r + dr][c + dc] = true;
+              }
+            }
+            return;
+          }
+        }
+      }
+    };
+
     for (const slot of section.slots) {
       totalPlaced += 1;
       if (slot.colSpan < 1 || slot.colSpan > 12) {
@@ -171,29 +204,25 @@ export function validatePipelineIntegrity(
         }
       }
 
-      if (section.layoutType === "grid") {
-        if (rowSum + slot.colSpan > 12) {
-          if (rowSum > 0 && rowSum < 12) {
-            warnings.push({
-              code: "ROW_OVERFLOW_GAP",
-              severity: "warning",
-              sectionId: section.id,
-              message: `区块「${section.title}」存在栅格换行留白（当前行仅占 ${rowSum}/12 列）。`,
-            });
-          }
-          rowSum = slot.colSpan;
-        } else {
-          rowSum += slot.colSpan;
-        }
+      if (section.layoutType === "grid" && slot.colSpan >= 1 && slot.colSpan <= 12) {
+        placeInGrid(slot.colSpan, slot.rowSpan);
       }
     }
 
-    if (section.layoutType === "grid" && rowSum > 0 && rowSum < 12) {
-      warnings.push({
-        code: "ROW_OVERFLOW_GAP",
-        severity: "warning",
-        sectionId: section.id,
-        message: `区块「${section.title}」末行仅占 ${rowSum}/12 列，可能出现右侧空白。`,
+    if (section.layoutType === "grid" && occupiedRows.length > 0) {
+      occupiedRows.forEach((row, rIdx) => {
+        const filled = row.filter(Boolean).length;
+        if (filled > 0 && filled < 12) {
+          const isLast = rIdx === occupiedRows.length - 1;
+          warnings.push({
+            code: "ROW_OVERFLOW_GAP",
+            severity: "warning",
+            sectionId: section.id,
+            message: isLast
+              ? `区块「${section.title}」末行仅占 ${filled}/12 列，可能出现右侧空白。`
+              : `区块「${section.title}」第 ${rIdx + 1} 行存在栅格留白（仅占 ${filled}/12 列）。`,
+          });
+        }
       });
     }
   }

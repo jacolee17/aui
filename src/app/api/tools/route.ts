@@ -5,35 +5,12 @@ import {
   fetchLiveRoute,
   fetchLiveWeather,
   resolveConnectorCredentials,
+  sanitizeProxyUrl,
 } from "@/lib/connectors/live-apis";
 import type {
   ConnectorCredentials,
   RouteTravelMode,
 } from "@/lib/connectors/types";
-
-function sanitizeProxyUrl(raw: string | null | undefined): string | undefined {
-  const trimmed = raw?.trim();
-  if (!trimmed) return undefined;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== "https:") return undefined;
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === "localhost" ||
-      host === "127.0.0.1" ||
-      host === "::1" ||
-      host.startsWith("10.") ||
-      host.startsWith("192.168.") ||
-      host.startsWith("169.254.") ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-    ) {
-      return undefined;
-    }
-    return parsed.toString();
-  } catch {
-    return undefined;
-  }
-}
 
 function readCredentials(request: Request): ConnectorCredentials {
   return resolveConnectorCredentials({
@@ -205,10 +182,9 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  await connection();
-  let body: Record<string, unknown>;
+  let raw: unknown;
   try {
-    body = (await request.json()) as Record<string, unknown>;
+    raw = await request.json();
   } catch {
     return NextResponse.json(
       { ok: false, code: "INVALID_JSON", message: "请求体不是合法 JSON" },
@@ -216,6 +192,14 @@ export async function POST(request: Request) {
     );
   }
 
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return NextResponse.json(
+      { ok: false, code: "INVALID_JSON", message: "请求体必须是 JSON 对象" },
+      { status: 400 },
+    );
+  }
+
+  const body = raw as Record<string, unknown>;
   const action = String(body.action ?? "status");
   try {
     return await handleToolAction(action, body, readCredentials(request));

@@ -373,12 +373,16 @@ export async function runPipelineStream(
         req.dataModel ?? serverCfg.defaultDataModel,
         Boolean(req.dataModel),
       );
+      const parallelParts = ["Data"];
+      if (fusionRoute === "route_b") parallelParts.push("Custom UI");
+      if (llmPolish) parallelParts.push("Polish");
       onEvent({
         type: "assembly_start",
         provider: "ark",
-        model: llmPolish
-          ? `${dataCfg.model} (Data + Polish 并行)`
-          : dataCfg.model,
+        model:
+          parallelParts.length > 1
+            ? `${dataCfg.model} (${parallelParts.join(" + ")} 并行)`
+            : dataCfg.model,
       });
 
       const requiredWidgetIds = wp.widgets.map((w) => w.id);
@@ -759,6 +763,8 @@ export async function runPipelineStream(
 
       // Self-healing: escalate to minimal thinking ONLY if hard integrity errors occurred
       if (!integrity.valid && adaptiveThinking) {
+        llmHops += 1;
+        const prevTel = turboRes.telemetry;
         const errSummary = integrity.errors.map((e) => e.message).join("; ");
         turboRes = await callArkStructured({
           schemaName: "aui_turbo_wire",
@@ -778,6 +784,17 @@ export async function runPipelineStream(
           apiKey: options.apiKey,
           fetchImpl: options.fetchImpl,
         });
+        turboRes = {
+          ...turboRes,
+          telemetry: {
+            ...turboRes.telemetry,
+            latencyMs: prevTel.latencyMs + turboRes.telemetry.latencyMs,
+            promptTokens: prevTel.promptTokens + turboRes.telemetry.promptTokens,
+            completionTokens: prevTel.completionTokens + turboRes.telemetry.completionTokens,
+            totalTokens: prevTel.totalTokens + turboRes.telemetry.totalTokens,
+            repairedByRetry: true,
+          },
+        };
         hydrated = hydrateTurboWire(turboRes.data, hardwareScenario);
         intent = hydrated.intent;
         widgetPlan = hydrated.widgetPlan;
@@ -967,6 +984,8 @@ export async function runPipelineStream(
 
         // Self-healing: escalate to minimal thinking ONLY if hard integrity errors occurred
         if (!integrity.valid && adaptiveThinking) {
+          llmHops += 1;
+          const prevTel = mergedRes.telemetry;
           const errSummary = integrity.errors.map((e) => e.message).join("; ");
           mergedRes = await callArkStructured({
             schemaName: "aui_merged_plan",
@@ -984,6 +1003,17 @@ export async function runPipelineStream(
             apiKey: options.apiKey,
             fetchImpl: options.fetchImpl,
           });
+          mergedRes = {
+            ...mergedRes,
+            telemetry: {
+              ...mergedRes.telemetry,
+              latencyMs: prevTel.latencyMs + mergedRes.telemetry.latencyMs,
+              promptTokens: prevTel.promptTokens + mergedRes.telemetry.promptTokens,
+              completionTokens: prevTel.completionTokens + mergedRes.telemetry.completionTokens,
+              totalTokens: prevTel.totalTokens + mergedRes.telemetry.totalTokens,
+              repairedByRetry: true,
+            },
+          };
           widgetPlan = mergedRes.data.widgetPlan;
           layoutPlan = mergedRes.data.layoutPlan;
           integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan);
@@ -1125,6 +1155,7 @@ export async function runPipelineStream(
 
       llmHops += 1;
       onEvent({ type: "stage_start", stage: "layout", provider, model: layoutCfg.model });
+      const stagedAssemblyStart = Date.now();
 
       const [layoutRes, dt, slotRes] = await Promise.all([
         provider === "ark"
@@ -1156,7 +1187,6 @@ export async function runPipelineStream(
       dataTrackTelemetry = dt.telemetry;
       customSlot = slotRes.slot;
       customSlotTelemetry = slotRes.telemetry;
-      assemblyLatencyMs = dt.latencyMs;
 
       onEvent({
         type: "stage_complete",
@@ -1171,6 +1201,7 @@ export async function runPipelineStream(
       const polishRes = await runPolishPass(intent, widgetPlan, layoutPlan, integrity);
       polish = polishRes.polish;
       polishTelemetry = polishRes.telemetry;
+      assemblyLatencyMs = Math.max(1, Date.now() - stagedAssemblyStart);
     }
   }
 

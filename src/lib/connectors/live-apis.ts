@@ -52,15 +52,93 @@ const CITY_GEO_ALIASES: Record<string, CityPreset> = {
   厦门: { name: "厦门", lat: 24.479, lng: 118.089, amapCity: "350200" },
 };
 
+function parseFiniteNumber(raw: unknown, fallback: number): number {
+  if (raw === null || raw === undefined || raw === "") return fallback;
+  const n = typeof raw === "number" ? raw : Number(raw);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function isPrivateOrReservedIpv4(ip: string): boolean {
+  const parts = ip.split(".");
+  if (parts.length !== 4) return false;
+  const nums = parts.map((p) => Number(p));
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const [a, b] = nums;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a >= 224) return true; // multicast / reserved
+  return false;
+}
+
+function isBlockedHostname(rawHost: string): boolean {
+  const host = rawHost.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return true;
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal")
+  ) {
+    return true;
+  }
+  if (isPrivateOrReservedIpv4(host)) return true;
+
+  // IPv6 loopback, unspecified, ULA (fc00::/7), link-local (fe80::/10), IPv4-mapped (::ffff:*)
+  if (host.includes(":")) {
+    if (host === "::" || host === "::1" || host === "0:0:0:0:0:0:0:1" || host === "0:0:0:0:0:0:0:0") {
+      return true;
+    }
+    if (/^(fc|fd|fe[89ab])[0-9a-f]{0,2}:/i.test(host)) {
+      return true;
+    }
+    const v4MappedDotted = host.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
+    if (v4MappedDotted && isPrivateOrReservedIpv4(v4MappedDotted[1])) {
+      return true;
+    }
+    const v4MappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+    if (v4MappedHex) {
+      const hi = parseInt(v4MappedHex[1], 16);
+      const lo = parseInt(v4MappedHex[2], 16);
+      const dotted = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      if (isPrivateOrReservedIpv4(dotted)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Validates that a user/env supplied enterprise proxy URL is a public HTTPS endpoint
+ * (blocks non-HTTPS schemes, loopback, RFC1918/CGNAT IPv4, link-local/ULA/mapped IPv6, and local domains).
+ */
+export function sanitizeProxyUrl(
+  raw: string | null | undefined,
+): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return undefined;
+    if (parsed.username || parsed.password) return undefined;
+    if (isBlockedHostname(parsed.hostname)) return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
 export function resolveConnectorCredentials(
   overrides?: ConnectorCredentials,
 ): ConnectorCredentials {
   return {
     amapKey: overrides?.amapKey?.trim() || process.env.AMAP_WEB_KEY?.trim() || undefined,
-    dianpingProxyUrl:
+    dianpingProxyUrl: sanitizeProxyUrl(
       overrides?.dianpingProxyUrl?.trim() ||
-      process.env.DIANPING_PROXY_URL?.trim() ||
-      undefined,
+        process.env.DIANPING_PROXY_URL?.trim() ||
+        undefined,
+    ),
     dianpingApiKey:
       overrides?.dianpingApiKey?.trim() ||
       process.env.DIANPING_API_KEY?.trim() ||
@@ -129,7 +207,10 @@ async function resolveCityGeo(
   city: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<CityPreset> {
-  const cleaned = city.trim().replace(/[市省区县]$/, "");
+  const cleaned = city.trim().replace(/[市省区县]$/, "").trim();
+  if (!cleaned) {
+    throw new Error(`未找到城市「${city}」的地理坐标`);
+  }
   const alias =
     CITY_GEO_ALIASES[cleaned] ?? CITY_GEO_ALIASES[cleaned.toLowerCase()];
   if (alias) return alias;
@@ -218,15 +299,15 @@ export async function fetchLiveWeather(
 
       const live = liveData.status === "1" ? liveData.lives?.[0] : undefined;
       if (live) {
-        const tempC = Number(live.temperature) || 20;
-        const humidityPct = Number(live.humidity) || 60;
+        const tempC = parseFiniteNumber(live.temperature, 20);
+        const humidityPct = parseFiniteNumber(live.humidity, 60);
         const rainWarning = /雨|雪|雷/.test(live.weather);
         const precipProbPct = rainWarning ? 75 : /阴|多云/.test(live.weather) ? 25 : 10;
         const casts = forecastData.forecasts?.[0]?.casts ?? [];
         const daily: LiveWeatherDay[] = casts.slice(0, 3).map((c) => ({
           date: c.date,
-          minC: Number(c.nighttemp) || tempC - 4,
-          maxC: Number(c.daytemp) || tempC + 4,
+          minC: parseFiniteNumber(c.nighttemp, tempC - 4),
+          maxC: parseFiniteNumber(c.daytemp, tempC + 4),
           condition: c.dayweather,
           precipProbPct: /雨|雪|雷/.test(c.dayweather) ? 70 : 15,
         }));
@@ -386,30 +467,40 @@ export async function fetchLivePlaces(params: {
       );
 
       if (Array.isArray(data.places) && data.places.length > 0) {
-        return {
-          query,
-          city: params.city,
-          provider: "dianping_proxy",
-          providerLabel: "大众点评/美团企业代理 API",
-          places: data.places.slice(0, limit).map((p, idx) => ({
-            id: p.id || `dp-${idx}`,
-            name: p.name,
+        const dpPlaces: LivePlaceResult[] = [];
+        for (const p of data.places.slice(0, limit)) {
+          const pLat = Number(p.lat);
+          const pLng = Number(p.lng);
+          if (!p.name || !Number.isFinite(pLat) || !Number.isFinite(pLng)) continue;
+          const costNum = p.cost !== undefined && p.cost !== "" ? Number(p.cost) : NaN;
+          dpPlaces.push({
+            id: p.id || `dp-${dpPlaces.length}`,
+            name: String(p.name),
             address: p.address || "",
             category: p.category || "商户",
-            lat: Number(p.lat),
-            lng: Number(p.lng),
-            rating: p.rating !== undefined ? String(p.rating) : undefined,
-            cost: p.cost !== undefined ? `¥${p.cost}/人` : undefined,
+            lat: pLat,
+            lng: pLng,
+            rating: p.rating !== undefined && String(p.rating).trim() ? String(p.rating) : undefined,
+            cost: Number.isFinite(costNum) && costNum > 0 ? `¥${Math.round(costNum)}/人` : undefined,
             tel: p.tel,
             distanceM:
               params.lat !== undefined && params.lng !== undefined
-                ? Math.round(haversineKm(params.lat, params.lng, p.lat, p.lng) * 1000)
+                ? Math.round(haversineKm(params.lat, params.lng, pLat, pLng) * 1000)
                 : undefined,
             source: "dianping_proxy",
             sourceLabel: "大众点评",
-          })),
-          fetchedAt,
-        };
+          });
+        }
+        if (dpPlaces.length > 0) {
+          return {
+            query,
+            city: params.city,
+            provider: "dianping_proxy",
+            providerLabel: "大众点评/美团企业代理 API",
+            places: dpPlaces,
+            fetchedAt,
+          };
+        }
       }
     } catch {
       // Fall through to AMap or OSM
@@ -466,6 +557,7 @@ export async function fetchLivePlaces(params: {
           const costRaw = Array.isArray(poi.biz_ext?.cost)
             ? poi.biz_ext?.cost[0]
             : poi.biz_ext?.cost;
+          const costNum = costRaw && costRaw !== "[]" ? Number(costRaw) : NaN;
           const addrRaw = Array.isArray(poi.address) ? poi.address[0] : poi.address;
           const telRaw = Array.isArray(poi.tel) ? poi.tel[0] : poi.tel;
           const distRaw = Array.isArray(poi.distance) ? poi.distance[0] : poi.distance;
@@ -478,7 +570,7 @@ export async function fetchLivePlaces(params: {
             lat: wgs.lat,
             lng: wgs.lng,
             rating: ratingRaw && ratingRaw !== "[]" ? `${ratingRaw}分` : undefined,
-            cost: costRaw && costRaw !== "[]" ? `人均 ¥${Math.round(Number(costRaw))}` : undefined,
+            cost: Number.isFinite(costNum) && costNum > 0 ? `人均 ¥${Math.round(costNum)}` : undefined,
             tel: telRaw && telRaw !== "[]" ? telRaw : undefined,
             distanceM:
               distRaw && Number.isFinite(Number(distRaw))
@@ -541,7 +633,8 @@ export async function fetchLivePlaces(params: {
         url.searchParams.set("bounded", "1");
       }
     }
-    return fetchJsonWithTimeout<NominatimItem[]>(url.toString(), {}, 6000, fetchImpl);
+    const raw = await fetchJsonWithTimeout<unknown>(url.toString(), {}, 6000, fetchImpl);
+    return Array.isArray(raw) ? (raw as NominatimItem[]) : [];
   };
 
   let items =
@@ -553,21 +646,24 @@ export async function fetchLivePlaces(params: {
     items = await runNominatim(false);
   }
 
-  const places: LivePlaceResult[] = items.slice(0, limit).map((item) => {
+  const places: LivePlaceResult[] = [];
+  for (const item of items.slice(0, limit)) {
     const lat = Number(item.lat);
     const lng = Number(item.lon);
-    const shortName = item.name?.trim() || item.display_name.split(",")[0].trim();
-    const shortAddr = item.display_name
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    const displayName = String(item.display_name ?? "");
+    const shortName = item.name?.trim() || displayName.split(",")[0].trim() || "地标";
+    const shortAddr = displayName
       .split(",")
       .slice(1, 4)
       .map((s) => s.trim())
       .filter(Boolean)
       .join(" · ");
 
-    return {
+    places.push({
       id: `osm-${item.place_id}`,
       name: shortName,
-      address: shortAddr || item.display_name,
+      address: shortAddr || displayName,
       category: item.type || item.category || "地标",
       lat: Number(lat.toFixed(6)),
       lng: Number(lng.toFixed(6)),
@@ -577,8 +673,8 @@ export async function fetchLivePlaces(params: {
           : undefined,
       source: "osm",
       sourceLabel: "OSM 真实地标",
-    };
-  });
+    });
+  }
 
   return {
     query,
@@ -650,7 +746,9 @@ export async function fetchLiveRoute(params: {
       }>(amapUrl, {}, 6000, fetchImpl);
 
       const path = data.status === "1" ? data.route?.paths?.[0] : undefined;
-      if (path) {
+      const distMeters = path ? Number(path.distance) : NaN;
+      const durSeconds = path ? Number(path.duration) : NaN;
+      if (path && Number.isFinite(distMeters) && Number.isFinite(durSeconds)) {
         const rawPolyline: Array<{ lat: number; lng: number }> = [];
         for (const step of path.steps ?? []) {
           for (const pair of (step.polyline || "").split(";")) {
@@ -662,8 +760,8 @@ export async function fetchLiveRoute(params: {
             }
           }
         }
-        const distanceKm = Number((Number(path.distance) / 1000).toFixed(1));
-        const durationMin = Math.max(1, Math.round(Number(path.duration) / 60));
+        const distanceKm = Number((distMeters / 1000).toFixed(1));
+        const durationMin = Math.max(1, Math.round(durSeconds / 60));
         return {
           mode,
           provider: "amap",
@@ -753,7 +851,7 @@ export async function fetchLiveFx(params?: {
   fetchImpl?: typeof fetch;
 }): Promise<LiveFxResponse> {
   const base = (params?.base ?? "CNY").toUpperCase().replace(/[^A-Z]/g, "") || "CNY";
-  const cached = fxCache.get(base);
+  const cached = !params?.fetchImpl ? fxCache.get(base) : undefined;
   if (cached && cached.expiresAt > Date.now()) {
     return cached.data;
   }
@@ -786,6 +884,8 @@ export async function fetchLiveFx(params?: {
     updatedAt: raw.time_last_update_utc || new Date().toISOString(),
   };
 
-  fxCache.set(base, { expiresAt: Date.now() + 15 * 60 * 1000, data });
+  if (!params?.fetchImpl) {
+    fxCache.set(base, { expiresAt: Date.now() + 15 * 60 * 1000, data });
+  }
   return data;
 }

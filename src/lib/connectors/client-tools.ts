@@ -35,12 +35,21 @@ async function callToolGet<T>(
       sp.set(k, String(v));
     }
   }
+  const mergedHeaders: Record<string, string> = {
+    ...readBrowserConnectorHeaders(),
+  };
+  if (overrideHeaders) {
+    for (const [k, v] of Object.entries(overrideHeaders)) {
+      if (v.trim()) {
+        mergedHeaders[k] = v.trim();
+      } else {
+        delete mergedHeaders[k];
+      }
+    }
+  }
   const res = await fetch(`/api/tools?${sp.toString()}`, {
     method: "GET",
-    headers: {
-      ...readBrowserConnectorHeaders(),
-      ...(overrideHeaders ?? {}),
-    },
+    headers: mergedHeaders,
   });
   const rawText = await res.text();
   let json: {

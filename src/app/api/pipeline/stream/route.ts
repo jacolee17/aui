@@ -1,3 +1,4 @@
+import { sanitizeProxyUrl } from "@/lib/connectors/live-apis";
 import { ArkApiError } from "@/lib/llm/ark-client";
 import { runPipelineStream } from "@/lib/pipeline/orchestrator";
 import {
@@ -32,8 +33,11 @@ export async function POST(request: Request) {
 
   const headerApiKey = request.headers.get("x-ark-api-key")?.trim() || undefined;
   const amapKey = request.headers.get("x-amap-key")?.trim() || undefined;
-  const dianpingProxyUrl =
-    request.headers.get("x-dianping-proxy-url")?.trim() || undefined;
+  const dianpingProxyUrl = sanitizeProxyUrl(
+    request.headers.get("x-dianping-proxy-url"),
+  );
+  const dianpingApiKey =
+    request.headers.get("x-dianping-api-key")?.trim() || undefined;
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream<Uint8Array>({
@@ -49,7 +53,7 @@ export async function POST(request: Request) {
       try {
         await runPipelineStream(parsed.data, writeEvent, {
           apiKey: headerApiKey,
-          connectorCredentials: { amapKey, dianpingProxyUrl },
+          connectorCredentials: { amapKey, dianpingProxyUrl, dianpingApiKey },
         });
       } catch (err) {
         if (err instanceof ArkApiError) {

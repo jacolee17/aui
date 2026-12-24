@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import {
   Bike,
   Car,
@@ -83,6 +83,12 @@ function buildPolylinePath(points: Array<{ px: number; py: number }>): string {
     .join(" ");
 }
 
+function computeStopListKey(list: MapStopInput[]): string {
+  return list
+    .map((s, idx) => `${typeof s.order === "number" && Number.isFinite(s.order) ? s.order : idx + 1}:${String(s.name ?? "")}`)
+    .join("|");
+}
+
 export function InteractiveMap2D({
   centerLabel = "2D 空间动线",
   stops,
@@ -90,13 +96,18 @@ export function InteractiveMap2D({
   accent = "#1d4ed8",
   device = "desktop",
 }: InteractiveMap2DProps) {
+  const svgUid = useId().replace(/:/g, "");
+  const gridPatternId = `map-grid-${svgUid}`;
+  const pinShadowId = `pin-shadow-${svgUid}`;
   const isGlasses = device === "glasses";
   const isMobile = device === "mobile";
 
-  const baseRouteKey = useMemo(
-    () => stops.map((s) => `${s.order}:${s.name}`).join("|"),
+  const safeStops = useMemo<MapStopInput[]>(
+    () => (Array.isArray(stops) ? stops.filter((s) => Boolean(s) && typeof s === "object") : []),
     [stops],
   );
+
+  const baseRouteKey = useMemo(() => computeStopListKey(safeStops), [safeStops]);
 
   // User-added real POI stops (scoped to current baseRouteKey so switching days resets cleanly)
   const [addedStopsState, setAddedStopsState] = useState<{
@@ -111,20 +122,20 @@ export function InteractiveMap2D({
   );
 
   const effectiveStops = useMemo<MapStopInput[]>(() => {
-    if (extraStops.length === 0) return stops;
+    if (extraStops.length === 0) return safeStops;
     return [
-      ...stops,
+      ...safeStops,
       ...extraStops.map((s, i) => ({
         ...s,
-        order: stops.length + i + 1,
+        order: safeStops.length + i + 1,
       })),
     ];
-  }, [stops, extraStops]);
+  }, [safeStops, extraStops]);
 
-  const routeKey = useMemo(
-    () => effectiveStops.map((s) => `${s.order}:${s.name}`).join("|"),
-    [effectiveStops],
-  );
+  const routeKey = useMemo(() => computeStopListKey(effectiveStops), [effectiveStops]);
+
+  const routeReqIdRef = useRef(0);
+  const poiReqIdRef = useRef(0);
 
   // Live Road Route state (AMap Direction / OSRM)
   const [routeModeState, setRouteModeState] = useState<{
@@ -177,6 +188,11 @@ export function InteractiveMap2D({
   const poiProviderLabel =
     poiState.routeKey === baseRouteKey ? poiState.providerLabel : null;
 
+  const addedStopNames = useMemo(
+    () => new Set(effectiveStops.map((s) => s.name)),
+    [effectiveStops],
+  );
+
   const projection = useMemo(
     () =>
       projectMapStops(effectiveStops, {
@@ -186,14 +202,16 @@ export function InteractiveMap2D({
         paddingY: 38,
         waterFeatures,
         roadPolyline: liveRoute?.polyline,
-        extraPois: poiResults.map((p) => ({
-          id: p.id,
-          name: p.name,
-          lat: p.lat,
-          lng: p.lng,
-        })),
+        extraPois: poiResults
+          .filter((p) => !addedStopNames.has(p.name))
+          .map((p) => ({
+            id: p.id,
+            name: p.name,
+            lat: p.lat,
+            lng: p.lng,
+          })),
       }),
-    [effectiveStops, waterFeatures, liveRoute, poiResults],
+    [effectiveStops, waterFeatures, liveRoute, poiResults, addedStopNames],
   );
 
   const [selection, setSelection] = useState<{
@@ -247,9 +265,11 @@ export function InteractiveMap2D({
   }, [projection.stops]);
 
   const handleSelectTravelMode = async (mode: MapRouteDisplayMode) => {
+    const reqId = ++routeReqIdRef.current;
+    const targetRouteKey = routeKey;
     if (mode === "direct") {
       setRouteModeState({
-        routeKey,
+        routeKey: targetRouteKey,
         mode: "direct",
         data: null,
         loading: false,
@@ -263,7 +283,7 @@ export function InteractiveMap2D({
     if (geoPoints.length < 2) return;
 
     setRouteModeState({
-      routeKey,
+      routeKey: targetRouteKey,
       mode,
       data: liveRoute,
       loading: true,
@@ -271,16 +291,18 @@ export function InteractiveMap2D({
     });
     try {
       const { data } = await fetchClientRoute({ points: geoPoints, mode });
+      if (routeReqIdRef.current !== reqId) return;
       setRouteModeState({
-        routeKey,
+        routeKey: targetRouteKey,
         mode,
         data,
         loading: false,
         error: null,
       });
     } catch (err) {
+      if (routeReqIdRef.current !== reqId) return;
       setRouteModeState({
-        routeKey,
+        routeKey: targetRouteKey,
         mode: "direct",
         data: null,
         loading: false,
@@ -290,14 +312,17 @@ export function InteractiveMap2D({
   };
 
   const handleSearchPois = async (keywordInput?: string) => {
+    if (poiLoading) return;
     const q = (keywordInput ?? poiQuery).trim();
     if (!q) return;
     if (keywordInput !== undefined) {
       setPoiQuery(keywordInput);
     }
+    const reqId = ++poiReqIdRef.current;
+    const targetBaseKey = baseRouteKey;
     const anchor = activeStop ?? projection.stops[0];
     setPoiState({
-      routeKey: baseRouteKey,
+      routeKey: targetBaseKey,
       loading: true,
       error: null,
       providerLabel: null,
@@ -312,8 +337,9 @@ export function InteractiveMap2D({
         lng: anchor?.lng,
         limit: 4,
       });
+      if (poiReqIdRef.current !== reqId) return;
       setPoiState({
-        routeKey: baseRouteKey,
+        routeKey: targetBaseKey,
         loading: false,
         error: data.places.length === 0 ? `附近暂未搜到「${q}」` : null,
         providerLabel: data.providerLabel,
@@ -321,8 +347,9 @@ export function InteractiveMap2D({
         results: data.places,
       });
     } catch (err) {
+      if (poiReqIdRef.current !== reqId) return;
       setPoiState({
-        routeKey: baseRouteKey,
+        routeKey: targetBaseKey,
         loading: false,
         error: err instanceof Error ? err.message : "周边搜索失败",
         providerLabel: null,
@@ -335,6 +362,12 @@ export function InteractiveMap2D({
   const handleAddPoiToRoute = (place: LivePlaceResult) => {
     const alreadyExists = effectiveStops.some((s) => s.name === place.name);
     if (alreadyExists) return;
+    if (
+      projection.mode === "geo" &&
+      (!Number.isFinite(place.lat) || !Number.isFinite(place.lng))
+    ) {
+      return;
+    }
     const nextItem: MapStopInput = {
       order: effectiveStops.length + 1,
       name: place.name,
@@ -345,10 +378,12 @@ export function InteractiveMap2D({
     };
     const nextExtras = [...extraStops, nextItem];
     setAddedStopsState({ routeKey: baseRouteKey, items: nextExtras });
-    const nextKey = [...effectiveStops, nextItem]
-      .map((s, idx) => `${idx + 1}:${s.name}`)
-      .join("|");
-    setSelection({ routeKey: nextKey, index: effectiveStops.length });
+    const nextEffective = [
+      ...safeStops,
+      ...nextExtras.map((s, i) => ({ ...s, order: safeStops.length + i + 1 })),
+    ];
+    const nextKey = computeStopListKey(nextEffective);
+    setSelection({ routeKey: nextKey, index: nextEffective.length - 1 });
   };
 
   const updateZoom = (delta: number) => {
@@ -444,6 +479,7 @@ export function InteractiveMap2D({
       className="flex flex-col gap-2"
       data-map-widget="interactive-2d"
       data-map-mode={projection.mode}
+      onClick={(e) => e.stopPropagation()}
     >
       {/* Top Meta Bar */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
@@ -584,7 +620,7 @@ export function InteractiveMap2D({
           >
             <defs>
               <pattern
-                id={`map-grid-${isGlasses ? "hud" : "light"}`}
+                id={gridPatternId}
                 width="32"
                 height="32"
                 patternUnits="userSpaceOnUse"
@@ -600,7 +636,7 @@ export function InteractiveMap2D({
                   strokeWidth="0.75"
                 />
               </pattern>
-              <filter id="pin-shadow" x="-30%" y="-30%" width="160%" height="160%">
+              <filter id={pinShadowId} x="-30%" y="-30%" width="160%" height="160%">
                 <feDropShadow
                   dx="0"
                   dy="1.5"
@@ -616,7 +652,7 @@ export function InteractiveMap2D({
               y="0"
               width={VIEW_W}
               height={VIEW_H}
-              fill={`url(#map-grid-${isGlasses ? "hud" : "light"})`}
+              fill={`url(#${gridPatternId})`}
             />
 
             <g transform={transformAttr}>
@@ -736,9 +772,9 @@ export function InteractiveMap2D({
               ) : null}
 
               {/* Live Searched Nearby POI Markers (amber) */}
-              {projection.extraPois.map((poi) => (
+              {projection.extraPois.map((poi, poiIdx) => (
                 <g
-                  key={poi.id}
+                  key={`${poi.id}-${poiIdx}`}
                   data-map-extra-poi="true"
                   transform={`translate(${poi.px}, ${poi.py})`}
                 >
@@ -847,7 +883,7 @@ export function InteractiveMap2D({
 
                 return (
                   <g
-                    key={`${stop.order}-${stop.name}`}
+                    key={`${stop.order}-${stop.name}-${idx}`}
                     data-map-pin="true"
                     data-pin-index={idx}
                     transform={`translate(${stop.px}, ${stop.py})`}
@@ -870,7 +906,7 @@ export function InteractiveMap2D({
                       fill={fill}
                       stroke="#ffffff"
                       strokeWidth={isSelected ? "2.4" : "1.8"}
-                      filter={isGlasses ? undefined : "url(#pin-shadow)"}
+                      filter={isGlasses ? undefined : `url(#${pinShadowId})`}
                     />
                     <text
                       y="3.3"
@@ -1078,7 +1114,7 @@ export function InteractiveMap2D({
             idx === projection.stops.length - 1 && projection.stops.length > 1;
           return (
             <button
-              key={`pill-${stop.order}-${stop.name}`}
+              key={`pill-${stop.order}-${stop.name}-${idx}`}
               type="button"
               data-map-stop-pill={idx}
               onClick={(e) => {

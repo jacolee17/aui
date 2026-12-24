@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { sanitizeProxyUrl } from "@/lib/connectors/live-apis";
 import { ArkApiError } from "@/lib/llm/ark-client";
 import { runPipeline } from "@/lib/pipeline/orchestrator";
 import { PipelineRunRequestSchema } from "@/lib/schemas/pipeline";
@@ -30,13 +31,16 @@ export async function POST(request: Request) {
 
   const headerApiKey = request.headers.get("x-ark-api-key")?.trim() || undefined;
   const amapKey = request.headers.get("x-amap-key")?.trim() || undefined;
-  const dianpingProxyUrl =
-    request.headers.get("x-dianping-proxy-url")?.trim() || undefined;
+  const dianpingProxyUrl = sanitizeProxyUrl(
+    request.headers.get("x-dianping-proxy-url"),
+  );
+  const dianpingApiKey =
+    request.headers.get("x-dianping-api-key")?.trim() || undefined;
 
   try {
     const blueprint = await runPipeline(parsed.data, {
       apiKey: headerApiKey,
-      connectorCredentials: { amapKey, dianpingProxyUrl },
+      connectorCredentials: { amapKey, dianpingProxyUrl, dianpingApiKey },
     });
     return NextResponse.json({ ok: true, blueprint });
   } catch (err) {

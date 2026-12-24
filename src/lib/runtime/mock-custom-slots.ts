@@ -59,19 +59,21 @@ const LAMB_BBQ_SLOT: CustomSlotPayload = {
 .preset-btn:hover { border-color:var(--aui-accent); color:var(--aui-accent); background:var(--aui-accent-soft); }`,
   js: `window.__AUI_RENDER__ = function(ctx) {
   var st = ctx.state || {};
-  var g = Math.max(2, Math.min(16, Number(st.guestCount || 6)));
+  var g = Math.max(2, Math.min(16, Math.round(Number(st.guestCount || 6))));
   var style = String(st.cookingStyle || "skewer");
   var app = String(st.appetiteLevel || "regular");
-  var sidePct = Math.max(20, Math.min(50, Number(st.sideDishRatio || 30)));
+  var sidePct = Math.max(20, Math.min(50, Math.round(Number(st.sideDishRatio || 30))));
   var basePerPerson = app === "light" ? 220 : app === "feast" ? 450 : 320;
-  var mult = style === "rack" ? 1.25 : 1.0;
-  var totalKg = ((g * basePerPerson * mult) / 1000).toFixed(2);
-  var fillRatio = Math.min(1, Number(totalKg) / 7.5);
+  var mult = style === "rack" ? 1.25 : style === "airfryer" ? 1.05 : 1.0;
+  var totalLambG = Math.round(g * basePerPerson * mult);
+  var totalKgNum = totalLambG / 1000;
+  var totalKg = totalKgNum.toFixed(2);
+  var fillRatio = Math.min(1, totalKgNum / 7.5);
   var ring = document.getElementById("meat-ring");
   if (ring) ring.setAttribute("stroke-dashoffset", String((276.46 * (1 - fillRatio)).toFixed(1)));
   var styleName = style === "rack" ? "烤羊排" : style === "airfryer" ? "空气炸锅" : "炭烤串";
-  var styleDetail = style === "rack" ? "带骨羊肋排 · 200°C 28分钟" : style === "airfryer" ? "去骨腿肉块 · 190°C 14分钟" : "炭火羊肉串 · 4:1 肥瘦";
-  var heat = style === "rack" ? "烤箱 200°C" : style === "airfryer" ? "炸锅 190°C" : "炭火 220°C";
+  var styleDetail = style === "rack" ? "带骨羊肋排 · 200°C 28分钟" : style === "airfryer" ? "去骨腿肉块 · 200°C 11分钟" : "炭火羊肉串 · 4:1 肥瘦";
+  var heat = style === "rack" ? "烤箱 190→210°C" : style === "airfryer" ? "炸锅 200°C" : "炭火 220°C";
   var mainEl = document.getElementById("ring-main");
   var subEl = document.getElementById("ring-sub");
   if (mainEl) mainEl.textContent = totalKg + " kg";
@@ -87,9 +89,13 @@ const LAMB_BBQ_SLOT: CustomSlotPayload = {
   var sb = document.getElementById("side-bar");
   if (mb) mb.style.width = meatPct + "%";
   if (sb) sb.style.width = sidePct + "%";
-  var skewers = Math.round((Number(totalKg) * 1000) / (style === "rack" ? 95 : 28));
+  var yieldTxt = style === "rack"
+    ? (Math.max(4, Math.round(totalLambG / 160)) + " 根肋排")
+    : style === "airfryer"
+      ? (g + " 份肉块")
+      : (Math.round(totalLambG / 35) + " 串肉");
   var dr = document.getElementById("skewer-dots");
-  if (dr) dr.textContent = "预计产出约 " + skewers + (style === "rack" ? " 根羊排" : " 串肉") + " · 盐 " + Math.round(Number(totalKg) * 12) + "g · 孜然 " + Math.round(Number(totalKg) * 18) + "g";
+  if (dr) dr.textContent = "预计产出约 " + yieldTxt + " · 盐 " + Math.round(totalKgNum * 12) + "g · 孜然 " + Math.round(totalKgNum * 18) + "g";
 
   if (!window.__auiLambBound) {
     window.__auiLambBound = true;
@@ -211,19 +217,23 @@ const DALI_TRIP_SLOT: CustomSlotPayload = {
   var day = String(st.activeDay || "day1");
   var tier = String(st.hotelTier || "seaview");
   var budget = Number(st.budgetPerPerson || 3500);
-  var estPerPerson = tier === "luxury" ? 4500 : tier === "cozy" ? 2750 : 3280;
-  var totalDiff = (budget - estPerPerson) * 5;
-  var ratio = Math.max(8, Math.min(100, Math.round((estPerPerson / Math.max(1, budget)) * 100)));
+  var tierFactor = tier === "luxury" ? 1.32 : tier === "cozy" ? 0.8 : 1.0;
+  var hotelTotal = Math.round(6200 * tierFactor);
+  var diningTotal = Math.round(4500 * (tier === "luxury" ? 1.18 : 1));
+  var estimatedTotal = hotelTotal + diningTotal + 3600 + 2200;
+  var totalBudget = budget * 5;
+  var totalDiff = totalBudget - estimatedTotal;
+  var ratio = Math.max(8, Math.min(100, Math.round((estimatedTotal / Math.max(1, totalBudget)) * 100)));
   var valEl = document.getElementById("dali-val");
   var fillEl = document.getElementById("dali-fill");
   var subEl = document.getElementById("dali-sub");
-  var tierZh = tier === "luxury" ? "奢享民宿" : tier === "cozy" ? "舒享客栈" : "海景精品";
-  if (valEl) valEl.textContent = totalDiff >= 0 ? "5人结余 ¥" + totalDiff : "超预算 ¥" + Math.abs(totalDiff);
+  var tierZh = tier === "luxury" ? "奢享设计民宿" : tier === "cozy" ? "舒享古城客栈" : "洱海海景精品";
+  if (valEl) valEl.textContent = totalDiff >= 0 ? "5人结余 ¥" + totalDiff.toLocaleString("zh-CN") : "超出预算 ¥" + Math.abs(totalDiff).toLocaleString("zh-CN");
   if (fillEl) {
     fillEl.style.width = ratio + "%";
     fillEl.style.background = totalDiff >= 0 ? "#10b981" : "#ef4444";
   }
-  if (subEl) subEl.textContent = tierZh + " · 已用预算占比 " + ratio + "%（人均上限 ¥" + budget + "）";
+  if (subEl) subEl.textContent = tierZh + " · 方案预估 ¥" + estimatedTotal.toLocaleString("zh-CN") + "（占预算 " + ratio + "%）";
   var cards = document.querySelectorAll(".day-card");
   for (var i = 0; i < cards.length; i++) {
     var d = cards[i].getAttribute("data-d");

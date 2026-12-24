@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   X,
   SlidersHorizontal,
@@ -76,6 +76,35 @@ ARK_MODEL_DATA=deepseek-v4-1-flash-261214
 # 可选：高德地图 Web服务 Key（解锁国内商户评分/人均消费与高德实况路网）
 AMAP_WEB_KEY=`;
 
+function isValidPublicHttpsUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal") ||
+      host === "::1" ||
+      host === "::" ||
+      host.startsWith("127.") ||
+      host.startsWith("10.") ||
+      host.startsWith("192.168.") ||
+      host.startsWith("169.254.") ||
+      host.startsWith("0.") ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function ArkSettingsModal({
   open,
   onClose,
@@ -110,11 +139,21 @@ export function ArkSettingsModal({
   const [draftAmapKey, setDraftAmapKey] = useState<string | null>(null);
   const [draftDianpingUrl, setDraftDianpingUrl] = useState<string | null>(null);
   const [connectorSaved, setConnectorSaved] = useState(false);
+  const [connectorError, setConnectorError] = useState<string | null>(null);
   const [probeState, setProbeState] = useState<{
     loading: boolean;
     message: string | null;
     ok: boolean;
   }>({ loading: false, message: null, ok: false });
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -125,8 +164,14 @@ export function ArkSettingsModal({
     dianpingConfigured || browserDianpingUrl.trim().length > 0;
 
   const handleSaveConnectors = () => {
+    const cleanDianping = dianpingInputVal.trim();
+    if (cleanDianping && !isValidPublicHttpsUrl(cleanDianping)) {
+      setConnectorError("大众点评代理 URL 必须是公网 HTTPS 地址（禁止 HTTP、localhost 或内网 IP）");
+      return;
+    }
+    setConnectorError(null);
     onSaveBrowserAmapKey(amapInputVal.trim());
-    onSaveBrowserDianpingUrl(dianpingInputVal.trim());
+    onSaveBrowserDianpingUrl(cleanDianping);
     setDraftAmapKey(null);
     setDraftDianpingUrl(null);
     setConnectorSaved(true);
@@ -136,9 +181,14 @@ export function ArkSettingsModal({
   const handleTestLiveApi = async () => {
     setProbeState({ loading: true, message: null, ok: false });
     try {
-      const overrideHeaders: Record<string, string> = {};
-      if (amapInputVal.trim()) overrideHeaders["x-amap-key"] = amapInputVal.trim();
-      const { data, latencyMs } = await fetchClientWeather("台北", {
+      const trimmedAmap = amapInputVal.trim();
+      // Pass explicit empty string when cleared so stale localStorage key is not sent
+      const overrideHeaders: Record<string, string> = {
+        "x-amap-key": trimmedAmap,
+      };
+      // Probe a mainland city ("北京") when AMap key is configured so AMap tier is actually exercised
+      const probeCity = trimmedAmap || amapConfigured ? "北京" : "台北";
+      const { data, latencyMs } = await fetchClientWeather(probeCity, {
         overrideHeaders,
       });
       setProbeState({
@@ -188,7 +238,7 @@ export function ArkSettingsModal({
 
   const handleClearKey = () => {
     onSaveBrowserApiKey("");
-    setDraftKey("");
+    setDraftKey(null);
     setShowKey(false);
   };
 
@@ -198,6 +248,9 @@ export function ArkSettingsModal({
       role="dialog"
       aria-modal="true"
       aria-label="火山方舟模型配置"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className="flex max-h-[90vh] w-full max-w-[690px] flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] shadow-2xl">
         <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-5 py-4">
@@ -719,7 +772,10 @@ export function ArkSettingsModal({
                   id="browser-dianping-url-input"
                   type="url"
                   value={dianpingInputVal}
-                  onChange={(e) => setDraftDianpingUrl(e.target.value)}
+                  onChange={(e) => {
+                    setDraftDianpingUrl(e.target.value);
+                    if (connectorError) setConnectorError(null);
+                  }}
                   placeholder="https://...（可选，大众点评个人免费接口已关停）"
                   className="w-full rounded-md border border-[var(--border-strong)] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[var(--ink-primary)] focus:border-[var(--accent-cobalt)] focus:outline-none"
                 />
@@ -739,6 +795,15 @@ export function ArkSettingsModal({
                 {connectorSaved ? "已保存 ✓" : "保存数据源配置"}
               </button>
             </div>
+
+            {connectorError ? (
+              <div
+                role="alert"
+                className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800"
+              >
+                {connectorError}
+              </div>
+            ) : null}
 
             {probeState.message ? (
               <div

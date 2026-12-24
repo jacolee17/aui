@@ -132,16 +132,102 @@ export const COMPUTE_HELPERS: DynamicComputeHelpers = Object.freeze({
 });
 
 /**
- * Strips JS comments and string literals so static identifier scanning does not
- * produce false positives on normal Chinese/English UI copy inside strings.
+ * Lexical single-pass stripper that removes comments and static string contents while
+ * PRESERVING executable `${...}` expressions inside template literals (and never letting
+ * `"//"` inside a string swallow code later on the same line).
  */
 function stripStringsAndComments(code: string): string {
-  return code
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
-    .replace(/\/\/[^\n]*/g, " ")
-    .replace(/'(?:\\.|[^'\\])*'/g, "''")
-    .replace(/"(?:\\.|[^"\\])*"/g, '""')
-    .replace(/`(?:\\.|[^`\\])*`/g, "``");
+  let out = "";
+  let i = 0;
+  const n = code.length;
+
+  const scanCodeUntil = (stopAtClosingBrace: boolean): void => {
+    let braceDepth = 0;
+    while (i < n) {
+      const ch = code[i];
+      const next = code[i + 1];
+
+      // Line comment
+      if (ch === "/" && next === "/") {
+        i += 2;
+        while (i < n && code[i] !== "\n") i += 1;
+        out += " ";
+        continue;
+      }
+
+      // Block comment
+      if (ch === "/" && next === "*") {
+        i += 2;
+        while (i < n && !(code[i] === "*" && code[i + 1] === "/")) i += 1;
+        i += 2;
+        out += " ";
+        continue;
+      }
+
+      // Single or double quoted string
+      if (ch === "'" || ch === '"') {
+        const q = ch;
+        i += 1;
+        while (i < n) {
+          if (code[i] === "\\" && i + 1 < n) {
+            i += 2;
+            continue;
+          }
+          if (code[i] === q) {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        out += q === "'" ? "''" : '""';
+        continue;
+      }
+
+      // Template literal: strip static text, keep `${ ... }` executable expressions
+      if (ch === "`") {
+        i += 1;
+        out += " ";
+        while (i < n) {
+          if (code[i] === "\\" && i + 1 < n) {
+            i += 2;
+            continue;
+          }
+          if (code[i] === "`") {
+            i += 1;
+            break;
+          }
+          if (code[i] === "$" && code[i + 1] === "{") {
+            i += 2;
+            out += " (";
+            scanCodeUntil(true);
+            out += ") ";
+            continue;
+          }
+          i += 1;
+        }
+        out += " ";
+        continue;
+      }
+
+      if (stopAtClosingBrace) {
+        if (ch === "{") {
+          braceDepth += 1;
+        } else if (ch === "}") {
+          if (braceDepth === 0) {
+            i += 1;
+            return;
+          }
+          braceDepth -= 1;
+        }
+      }
+
+      out += ch;
+      i += 1;
+    }
+  };
+
+  scanCodeUntil(false);
+  return out;
 }
 
 export function validateComputeScriptSafety(
@@ -271,7 +357,7 @@ export function executeDynamicCompute(
     const patchedWidgets: string[] = [];
 
     for (const [widgetId, patch] of Object.entries(result)) {
-      if (!(widgetId in baseData)) continue;
+      if (!Object.prototype.hasOwnProperty.call(baseData, widgetId)) continue;
       if (!isPlainRecord(patch)) continue;
       merged[widgetId] = {
         ...baseData[widgetId],

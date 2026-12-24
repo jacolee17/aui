@@ -244,12 +244,13 @@ export async function callArkStructured<T>(
         });
       } catch (err) {
         clearTimeout(timer);
-        if (transportRetries < 1) {
+        const isAbort = err instanceof Error && err.name === "AbortError";
+        if (!isAbort && transportRetries < 1) {
           transportRetries += 1;
           repairedByRetry = true;
           continue;
         }
-        if (err instanceof Error && err.name === "AbortError") {
+        if (isAbort) {
           throw new ArkApiError(
             `调用火山方舟超时（>${Math.round(timeoutMs / 1000)}s）。如模型开启了深度思考，可尝试调低 reasoning_effort 或关闭 thinking。`,
             504,

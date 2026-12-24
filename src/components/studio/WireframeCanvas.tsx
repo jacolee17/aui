@@ -1,15 +1,13 @@
 "use client";
 
-import { useState } from "react";
 import {
-  Monitor,
-  Smartphone,
   AlertTriangle,
   CheckCircle2,
   ArrowRight,
   Layers,
 } from "lucide-react";
 import { WIDGET_CATALOG_MAP } from "@/lib/catalog/components";
+import type { PreviewDeviceMode } from "@/lib/catalog/hardware";
 import type {
   IntegrityReport,
   UiBlueprint,
@@ -43,6 +41,7 @@ const PRIORITY_STYLES: Record<WidgetSpec["priority"], string> = {
 
 interface WireframeCanvasProps {
   blueprint: UiBlueprint | null;
+  device?: PreviewDeviceMode;
   isRunning: boolean;
   selectedWidgetId: string | null;
   onSelectWidget: (widgetId: string) => void;
@@ -51,12 +50,13 @@ interface WireframeCanvasProps {
 
 export function WireframeCanvas({
   blueprint,
+  device = "desktop",
   isRunning,
   selectedWidgetId,
   onSelectWidget,
   integrity,
 }: WireframeCanvasProps) {
-  const [device, setDevice] = useState<"desktop" | "mobile">("desktop");
+  const isSingleColumn = device === "mobile" || device === "glasses";
 
   if (!blueprint) {
     return (
@@ -124,34 +124,13 @@ export function WireframeCanvas({
             </span>
           ) : null}
 
-          <div className="flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--surface-muted)] p-0.5">
-            <button
-              id="viewport-desktop-btn"
-              type="button"
-              onClick={() => setDevice("desktop")}
-              className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
-                device === "desktop"
-                  ? "bg-white text-[var(--ink-primary)] shadow-xs"
-                  : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-              }`}
-            >
-              <Monitor className="h-3.5 w-3.5" />
-              桌面 12列
-            </button>
-            <button
-              id="viewport-mobile-btn"
-              type="button"
-              onClick={() => setDevice("mobile")}
-              className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
-                device === "mobile"
-                  ? "bg-white text-[var(--ink-primary)] shadow-xs"
-                  : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-              }`}
-            >
-              <Smartphone className="h-3.5 w-3.5" />
-              移动单栏
-            </button>
-          </div>
+          <span className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-muted)] px-2 py-1 font-mono text-[10.5px] text-[var(--ink-secondary)]">
+            {device === "glasses"
+              ? "Meta HUD 单栏"
+              : device === "mobile"
+                ? "移动单栏"
+                : "桌面 12 列"}
+          </span>
         </div>
       </div>
 
@@ -182,13 +161,13 @@ export function WireframeCanvas({
       <div className="bg-[var(--surface-canvas)] p-4">
         <div
           className={`mx-auto flex flex-col gap-4 transition-all duration-200 ${
-            device === "mobile"
-              ? "max-w-[390px] rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-card)] p-3.5 shadow-sm"
+            isSingleColumn
+              ? "max-w-[396px] rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-card)] p-3.5 shadow-sm"
               : "w-full"
           }`}
         >
-          {blueprint.layoutPlan.sections.map((section) => (
-            <div key={section.id} className="flex flex-col gap-2">
+          {blueprint.layoutPlan.sections.map((section, secIdx) => (
+            <div key={`${section.id}-${secIdx}`} className="flex flex-col gap-2">
               <div className="flex items-center justify-between px-0.5">
                 <div className="flex items-center gap-2">
                   <span className="font-mono text-[10px] font-medium tracking-wider text-[var(--ink-muted)]">
@@ -205,17 +184,17 @@ export function WireframeCanvas({
 
               <div
                 className={
-                  device === "mobile"
+                  isSingleColumn
                     ? "flex flex-col gap-2.5"
                     : "grid grid-cols-12 gap-2.5"
                 }
                 style={
-                  device === "desktop"
+                  !isSingleColumn
                     ? { gridAutoFlow: "row dense" }
                     : undefined
                 }
               >
-                {section.slots.map((slot) => {
+                {section.slots.map((slot, slotIdx) => {
                   const widget = widgetMap.get(slot.widgetId);
                   const catalog = widget
                     ? WIDGET_CATALOG_MAP[widget.componentType]
@@ -230,12 +209,12 @@ export function WireframeCanvas({
 
                   return (
                     <button
-                      key={`${section.id}-${slot.widgetId}`}
+                      key={`${section.id}-${slot.widgetId}-${slotIdx}`}
                       id={`wireframe-slot-${slot.widgetId}`}
                       type="button"
                       onClick={() => onSelectWidget(slot.widgetId)}
                       style={
-                        device === "desktop"
+                        !isSingleColumn
                           ? {
                               gridColumn: `span ${Math.min(12, Math.max(1, slot.colSpan))} / span ${Math.min(12, Math.max(1, slot.colSpan))}`,
                               gridRow: `span ${Math.min(4, Math.max(1, slot.rowSpan))} / span ${Math.min(4, Math.max(1, slot.rowSpan))}`,

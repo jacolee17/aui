@@ -159,6 +159,19 @@ export function StudioWorkbench({
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [exported, setExported] = useState(false);
+  const [waveNonce, setWaveNonce] = useState(0);
+
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const blueprintRef = useRef<UiBlueprint>(initialBlueprint);
+  useEffect(() => {
+    blueprintRef.current = blueprint;
+  }, [blueprint]);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   const handleSelectHardwareScenario = useCallback((next: HardwareScenarioId) => {
     setHardwareScenario(next);
@@ -276,6 +289,9 @@ export function StudioWorkbench({
         setDianpingConfigured(Boolean(data.connectors?.dianpingConfigured));
         setBaseUrl(data.baseUrl);
         setPresets(data.presets ?? []);
+        if (data.defaultFusionRoute) {
+          setFusionRoute(data.defaultFusionRoute);
+        }
         if (data.defaultExecutionMode) {
           setExecutionMode(data.defaultExecutionMode);
         }
@@ -333,10 +349,17 @@ export function StudioWorkbench({
   const loadWave = (waveId: EvalWaveId) => {
     const bp = initialWaves[waveId];
     if (!bp) return;
+    // Cancel any in-flight stream cleanly so old events never overwrite the selected wave
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
     const waveHw =
       bp.hardwareScenario ?? bp.intent.hardwareAdaptation?.hardware ?? "default";
+    setIsRunning(false);
     setErrorMsg(null);
     setActiveWaveId(waveId);
+    setWaveNonce((n) => n + 1);
     setPrompt(bp.prompt);
     setHardwareScenario(waveHw);
     setDevice(HARDWARE_SCENARIOS[waveHw].defaultPreviewDevice);
@@ -391,6 +414,14 @@ export function StudioWorkbench({
         }
       }
 
+      // Abort any previous in-flight run before starting a new one
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      const previousBlueprint = blueprintRef.current;
+
       setErrorMsg(null);
       setActiveWaveId(null);
       setElapsedMs(0);
@@ -405,9 +436,132 @@ export function StudioWorkbench({
       });
       setAssemblyStatus("idle");
       setLiveAssemblyTelemetry(undefined);
-      if (startFrom === "intent") {
-        setTelemetries({});
-      }
+      setTelemetries((prev) =>
+        startFrom === "intent"
+          ? {}
+          : startFrom === "widgets"
+            ? { intent: prev.intent }
+            : { intent: prev.intent, widgets: prev.widgets },
+      );
+
+      const markRunningStagesErrored = () => {
+        setStatuses((prev) => ({
+          intent: prev.intent === "running" ? "error" : prev.intent,
+          widgets: prev.widgets === "running" ? "error" : prev.widgets,
+          layout: prev.layout === "running" ? "error" : prev.layout,
+        }));
+        setAssemblyStatus((prev) => (prev === "running" ? "error" : prev));
+      };
+
+      let completedBlueprint = false;
+
+      const handleStreamLine = (rawLine: string) => {
+        const clean = rawLine.trim();
+        if (!clean) return;
+        const event = JSON.parse(clean) as PipelineStreamEvent;
+
+        if (event.type === "stage_start") {
+          setStatuses((prev) => ({
+            ...prev,
+            [event.stage]: event.reused ? "reused" : "running",
+          }));
+        } else if (event.type === "stage_complete") {
+          setStatuses((prev) => ({
+            ...prev,
+            [event.stage]: event.reused ? "reused" : "done",
+          }));
+          setTelemetries((prev) => ({
+            ...prev,
+            [event.stage]: event.telemetry,
+          }));
+
+          // Stream each stage immediately onto the live workbench UI
+          if (event.stage === "intent") {
+            const nextIntent = event.data as IntentResult;
+            setIntentDraftJson(JSON.stringify(nextIntent, null, 2));
+            setBlueprint((prev) => ({
+              ...prev,
+              waveId: undefined,
+              prompt: trimmed,
+              hardwareScenario:
+                nextIntent.hardwareAdaptation?.hardware ?? hardwareScenario,
+              intent: nextIntent,
+              telemetry: { ...prev.telemetry, intent: event.telemetry },
+              reasoning: {
+                ...prev.reasoning,
+                intent: event.reasoningContent,
+              },
+              prompts: { ...prev.prompts, intent: event.promptPair },
+            }));
+            if (!userPinnedTabRef.current) setActiveTab("intent");
+          } else if (event.stage === "widgets") {
+            const nextWidgets = event.data as WidgetPlanResult;
+            setWidgetDraftJson(JSON.stringify(nextWidgets, null, 2));
+            setBlueprint((prev) => ({
+              ...prev,
+              widgetPlan: nextWidgets,
+              telemetry: { ...prev.telemetry, widgets: event.telemetry },
+              reasoning: {
+                ...prev.reasoning,
+                widgets: event.reasoningContent,
+              },
+              prompts: { ...prev.prompts, widgets: event.promptPair },
+            }));
+            if (!userPinnedTabRef.current) setActiveTab("widgets");
+          } else if (event.stage === "layout") {
+            const nextLayout = event.data as LayoutPlanResult;
+            setBlueprint((prev) => ({
+              ...prev,
+              layoutPlan: nextLayout,
+              integrity: validatePipelineIntegrity(
+                prev.intent,
+                prev.widgetPlan,
+                nextLayout,
+              ),
+              telemetry: { ...prev.telemetry, layout: event.telemetry },
+              reasoning: {
+                ...prev.reasoning,
+                layout: event.reasoningContent,
+              },
+              prompts: { ...prev.prompts, layout: event.promptPair },
+            }));
+            if (!userPinnedTabRef.current) setActiveTab("layout");
+          }
+        } else if (event.type === "assembly_start") {
+          setAssemblyStatus("running");
+        } else if (event.type === "assembly_complete") {
+          setAssemblyStatus("done");
+          setLiveAssemblyTelemetry(event.telemetry);
+          setBlueprint((prev) => ({
+            ...prev,
+            fusionRoute,
+            dataTrack: event.dataTrack,
+            polish: event.polish,
+            customSlot: event.customSlot,
+            customSlotTelemetry: event.customSlotTelemetry,
+            liveDataSources: event.liveDataSources,
+            assemblyTelemetry: event.telemetry,
+            polishTelemetry: event.polishTelemetry,
+          }));
+        } else if (event.type === "pipeline_complete") {
+          completedBlueprint = true;
+          setBlueprint(event.blueprint);
+          setTelemetries(event.blueprint.telemetry);
+          setLiveAssemblyTelemetry(event.blueprint.assemblyTelemetry);
+          setAssemblyStatus("done");
+          setIntentDraftJson(JSON.stringify(event.blueprint.intent, null, 2));
+          setWidgetDraftJson(
+            JSON.stringify(event.blueprint.widgetPlan, null, 2),
+          );
+          if (!userPinnedTabRef.current) {
+            setActiveTab("assembly");
+          }
+        } else if (event.type === "error") {
+          setErrorMsg(event.message);
+          markRunningStagesErrored();
+          setBlueprint(previousBlueprint);
+        }
+      };
 
       try {
         const headers: Record<string, string> = {
@@ -420,6 +574,7 @@ export function StudioWorkbench({
         const res = await fetch("/api/pipeline/stream", {
           method: "POST",
           headers,
+          signal: controller.signal,
           body: JSON.stringify({
             prompt: trimmed,
             provider: providerMode,
@@ -446,14 +601,16 @@ export function StudioWorkbench({
           }
           setErrorMsg(message);
           setStatuses((prev) => ({
-            ...prev,
-            intent: prev.intent === "running" ? "error" : prev.intent,
+            intent: startFrom === "intent" ? "error" : prev.intent,
+            widgets: startFrom === "widgets" ? "error" : prev.widgets,
+            layout: startFrom === "layout" ? "error" : prev.layout,
           }));
           return;
         }
 
         if (!res.body) {
           setErrorMsg("服务端未返回可读流。");
+          markRunningStagesErrored();
           return;
         }
 
@@ -469,122 +626,34 @@ export function StudioWorkbench({
           buffer = lines.pop() ?? "";
 
           for (const line of lines) {
-            const clean = line.trim();
-            if (!clean) continue;
-            const event = JSON.parse(clean) as PipelineStreamEvent;
-
-            if (event.type === "stage_start") {
-              setStatuses((prev) => ({
-                ...prev,
-                [event.stage]: event.reused ? "reused" : "running",
-              }));
-            } else if (event.type === "stage_complete") {
-              setStatuses((prev) => ({
-                ...prev,
-                [event.stage]: event.reused ? "reused" : "done",
-              }));
-              setTelemetries((prev) => ({
-                ...prev,
-                [event.stage]: event.telemetry,
-              }));
-
-              // Stream each stage immediately onto the live workbench UI
-              if (event.stage === "intent") {
-                const nextIntent = event.data as IntentResult;
-                setIntentDraftJson(JSON.stringify(nextIntent, null, 2));
-                setBlueprint((prev) => ({
-                  ...prev,
-                  waveId: undefined,
-                  prompt: trimmed,
-                  hardwareScenario:
-                    nextIntent.hardwareAdaptation?.hardware ?? hardwareScenario,
-                  intent: nextIntent,
-                  telemetry: { ...prev.telemetry, intent: event.telemetry },
-                  reasoning: {
-                    ...prev.reasoning,
-                    intent: event.reasoningContent,
-                  },
-                  prompts: { ...prev.prompts, intent: event.promptPair },
-                }));
-                if (!userPinnedTabRef.current) setActiveTab("intent");
-              } else if (event.stage === "widgets") {
-                const nextWidgets = event.data as WidgetPlanResult;
-                setWidgetDraftJson(JSON.stringify(nextWidgets, null, 2));
-                setBlueprint((prev) => ({
-                  ...prev,
-                  widgetPlan: nextWidgets,
-                  telemetry: { ...prev.telemetry, widgets: event.telemetry },
-                  reasoning: {
-                    ...prev.reasoning,
-                    widgets: event.reasoningContent,
-                  },
-                  prompts: { ...prev.prompts, widgets: event.promptPair },
-                }));
-                if (!userPinnedTabRef.current) setActiveTab("widgets");
-              } else if (event.stage === "layout") {
-                const nextLayout = event.data as LayoutPlanResult;
-                setBlueprint((prev) => ({
-                  ...prev,
-                  layoutPlan: nextLayout,
-                  integrity: validatePipelineIntegrity(
-                    prev.intent,
-                    prev.widgetPlan,
-                    nextLayout,
-                  ),
-                  telemetry: { ...prev.telemetry, layout: event.telemetry },
-                  reasoning: {
-                    ...prev.reasoning,
-                    layout: event.reasoningContent,
-                  },
-                  prompts: { ...prev.prompts, layout: event.promptPair },
-                }));
-                if (!userPinnedTabRef.current) setActiveTab("layout");
-              }
-            } else if (event.type === "assembly_start") {
-              setAssemblyStatus("running");
-            } else if (event.type === "assembly_complete") {
-              setAssemblyStatus("done");
-              setLiveAssemblyTelemetry(event.telemetry);
-              setBlueprint((prev) => ({
-                ...prev,
-                fusionRoute,
-                dataTrack: event.dataTrack,
-                polish: event.polish,
-                customSlot: event.customSlot,
-                customSlotTelemetry: event.customSlotTelemetry,
-                liveDataSources: event.liveDataSources,
-                assemblyTelemetry: event.telemetry,
-                polishTelemetry: event.polishTelemetry,
-              }));
-            } else if (event.type === "pipeline_complete") {
-              setBlueprint(event.blueprint);
-              setTelemetries(event.blueprint.telemetry);
-              setLiveAssemblyTelemetry(event.blueprint.assemblyTelemetry);
-              setAssemblyStatus("done");
-              setIntentDraftJson(JSON.stringify(event.blueprint.intent, null, 2));
-              setWidgetDraftJson(
-                JSON.stringify(event.blueprint.widgetPlan, null, 2),
-              );
-              if (!userPinnedTabRef.current) {
-                setActiveTab("assembly");
-              }
-            } else if (event.type === "error") {
-              setErrorMsg(event.message);
-              setStatuses((prev) => ({
-                intent: prev.intent === "running" ? "error" : prev.intent,
-                widgets: prev.widgets === "running" ? "error" : prev.widgets,
-                layout: prev.layout === "running" ? "error" : prev.layout,
-              }));
-              setAssemblyStatus((prev) => (prev === "running" ? "error" : prev));
-            }
+            handleStreamLine(line);
           }
         }
+
+        // Flush any remaining UTF-8 bytes & final NDJSON line without trailing newline
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          for (const line of buffer.split("\n")) {
+            handleStreamLine(line);
+          }
+        }
+
+        if (!completedBlueprint && !controller.signal.aborted) {
+          markRunningStagesErrored();
+          setBlueprint(previousBlueprint);
+        }
       } catch (err) {
+        if (controller.signal.aborted) return;
         setErrorMsg(
           `管线请求异常：${err instanceof Error ? err.message : String(err)}`,
         );
+        markRunningStagesErrored();
+        setBlueprint(previousBlueprint);
       } finally {
-        setIsRunning(false);
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+          setIsRunning(false);
+        }
       }
     },
     [
@@ -624,16 +693,17 @@ export function StudioWorkbench({
     a.href = url;
     a.download = `aui-blueprint-${blueprint.waveId ?? "custom"}-${Date.now()}.json`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     setExported(true);
     setTimeout(() => setExported(false), 1600);
   };
 
   const integrity = blueprint.integrity;
   const effectiveArkConfigured = arkConfigured || browserApiKey.trim().length > 0;
-  const isDeepSeekActive = stageConfigs.widgets.model
-    .toLowerCase()
-    .startsWith("deepseek");
+  const isDeepSeekV41Active =
+    stageConfigs.widgets.model === "deepseek-v4-1-flash-261214";
+  const isSeedTurboActive =
+    stageConfigs.widgets.model === "doubao-seed-2-2-turbo-261215";
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -704,7 +774,7 @@ export function StudioWorkbench({
                   type="button"
                   onClick={() => applyModelProfile("deepseek_v4_1_flash")}
                   className={`rounded-md px-2 py-1 text-[11px] font-medium transition ${
-                    isDeepSeekActive
+                    isDeepSeekV41Active
                       ? "bg-white text-[var(--accent-cobalt)] shadow-xs"
                       : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                   }`}
@@ -716,7 +786,7 @@ export function StudioWorkbench({
                   type="button"
                   onClick={() => applyModelProfile("doubao_seed_turbo")}
                   className={`rounded-md px-2 py-1 text-[11px] font-medium transition ${
-                    !isDeepSeekActive
+                    isSeedTurboActive
                       ? "bg-white text-[var(--accent-cobalt)] shadow-xs"
                       : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                   }`}
@@ -925,6 +995,7 @@ export function StudioWorkbench({
                 onKeyDown={(e) => {
                   if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                     e.preventDefault();
+                    if (isRunning) return;
                     void executePipeline(prompt, "intent");
                   }
                 }}
@@ -983,6 +1054,7 @@ export function StudioWorkbench({
           <div className="xl:col-span-5">
             <StageInspector
               blueprint={blueprint}
+              fusionRoute={fusionRoute}
               activeTab={activeTab}
               onChangeTab={handleManualTabChange}
               selectedWidgetId={selectedWidgetId}
@@ -1059,7 +1131,9 @@ export function StudioWorkbench({
                         ) : (
                           <AlertTriangle className="h-3.5 w-3.5" />
                         )}
-                        校验通过 {integrity.score}分
+                        {integrity.valid
+                          ? `校验通过 ${integrity.score}分`
+                          : `存在 ${integrity.errors.length} 个错误`}
                       </span>
 
                       <span
@@ -1207,7 +1281,7 @@ export function StudioWorkbench({
                       </div>
                     )}
                   </div>
-                ) : isRunning && assemblyStatus !== "done" ? (
+                ) : isRunning ? (
                   <div className="flex flex-col gap-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--accent-cobalt-border)] bg-[var(--accent-cobalt-soft)] px-3.5 py-2 text-[12px] text-[var(--accent-cobalt)]">
                       <span className="inline-flex items-center gap-2 font-medium">
@@ -1221,6 +1295,7 @@ export function StudioWorkbench({
                     </div>
                     <WireframeCanvas
                       blueprint={blueprint}
+                      device={device}
                       isRunning={isRunning}
                       selectedWidgetId={selectedWidgetId}
                       onSelectWidget={handleSelectWidget}
@@ -1229,7 +1304,11 @@ export function StudioWorkbench({
                   </div>
                 ) : previewMode === "live" ? (
                   <LiveUiRenderer
-                    key={blueprint.waveId ?? `${blueprint.intent.taskTitle}-${blueprint.generatedAt}`}
+                    key={
+                      blueprint.waveId
+                        ? `${blueprint.waveId}-${waveNonce}`
+                        : `${blueprint.intent.taskTitle}-${blueprint.generatedAt}`
+                    }
                     blueprint={blueprint}
                     device={device}
                     fusionRouteOverride={fusionRoute}
@@ -1239,6 +1318,7 @@ export function StudioWorkbench({
                 ) : (
                   <WireframeCanvas
                     blueprint={blueprint}
+                    device={device}
                     isRunning={isRunning}
                     selectedWidgetId={selectedWidgetId}
                     onSelectWidget={handleSelectWidget}
@@ -1252,34 +1332,36 @@ export function StudioWorkbench({
       </main>
 
       <CatalogDrawer open={catalogOpen} onClose={() => setCatalogOpen(false)} />
-      <ArkSettingsModal
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        arkConfigured={arkConfigured}
-        browserApiKey={browserApiKey}
-        onSaveBrowserApiKey={handleSaveBrowserApiKey}
-        amapConfigured={amapConfigured}
-        dianpingConfigured={dianpingConfigured}
-        browserAmapKey={browserAmapKey}
-        browserDianpingUrl={browserDianpingUrl}
-        onSaveBrowserAmapKey={handleSaveBrowserAmapKey}
-        onSaveBrowserDianpingUrl={handleSaveBrowserDianpingUrl}
-        baseUrl={baseUrl}
-        presets={presets}
-        executionMode={executionMode}
-        adaptiveThinking={adaptiveThinking}
-        llmPolish={llmPolish}
-        dataModel={dataModel}
-        onChangeExecutionMode={setExecutionMode}
-        onChangeAdaptiveThinking={setAdaptiveThinking}
-        onChangeLlmPolish={setLlmPolish}
-        onChangeDataModel={setDataModel}
-        onApplyProfile={applyModelProfile}
-        stageConfigs={stageConfigs}
-        onChangeStageConfig={(stage, next) =>
-          setStageConfigs((prev) => ({ ...prev, [stage]: next }))
-        }
-      />
+      {settingsOpen ? (
+        <ArkSettingsModal
+          open={settingsOpen}
+          onClose={() => setSettingsOpen(false)}
+          arkConfigured={arkConfigured}
+          browserApiKey={browserApiKey}
+          onSaveBrowserApiKey={handleSaveBrowserApiKey}
+          amapConfigured={amapConfigured}
+          dianpingConfigured={dianpingConfigured}
+          browserAmapKey={browserAmapKey}
+          browserDianpingUrl={browserDianpingUrl}
+          onSaveBrowserAmapKey={handleSaveBrowserAmapKey}
+          onSaveBrowserDianpingUrl={handleSaveBrowserDianpingUrl}
+          baseUrl={baseUrl}
+          presets={presets}
+          executionMode={executionMode}
+          adaptiveThinking={adaptiveThinking}
+          llmPolish={llmPolish}
+          dataModel={dataModel}
+          onChangeExecutionMode={setExecutionMode}
+          onChangeAdaptiveThinking={setAdaptiveThinking}
+          onChangeLlmPolish={setLlmPolish}
+          onChangeDataModel={setDataModel}
+          onApplyProfile={applyModelProfile}
+          stageConfigs={stageConfigs}
+          onChangeStageConfig={(stage, next) =>
+            setStageConfigs((prev) => ({ ...prev, [stage]: next }))
+          }
+        />
+      ) : null}
     </div>
   );
 }

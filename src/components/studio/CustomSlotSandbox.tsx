@@ -32,33 +32,61 @@ export function CustomSlotSandbox({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const isGlasses = device === "glasses";
 
-  const [height, setHeight] = useState<number>(slot.heightPx || 220);
-  const [ready, setReady] = useState(false);
-  const [runtimeError, setRuntimeError] = useState<string | null>(null);
-  const [showSource, setShowSource] = useState(false);
+  const effectiveAccent = isGlasses ? "#34d399" : accent;
+  const effectiveAccentSoft = isGlasses ? "rgba(52, 211, 153, 0.18)" : accentSoft;
 
-  const guard = useMemo(() => validateCustomSlotCode(slot), [slot]);
+  const guard = useMemo(
+    () => validateCustomSlotCode(slot, { skipSyntaxCompile: true }),
+    [slot],
+  );
 
   const srcDoc = useMemo(() => {
     if (!guard.valid) return "";
     return buildCustomSlotSrcDoc(slot, slotId, {
-      accent: isGlasses ? "#34d399" : accent,
-      accentSoft: isGlasses ? "rgba(52, 211, 153, 0.18)" : accentSoft,
+      accent: effectiveAccent,
+      accentSoft: effectiveAccentSoft,
       isDarkHud: isGlasses,
     });
-  }, [guard.valid, slot, slotId, accent, accentSoft, isGlasses]);
+  }, [guard.valid, slot, slotId, effectiveAccent, effectiveAccentSoft, isGlasses]);
 
-  // Keep latest state/liveData in refs so `aui_slot_ready` pushes fresh data immediately
+  const [sandboxState, setSandboxState] = useState<{
+    doc: string;
+    height: number;
+    ready: boolean;
+    runtimeError: string | null;
+  }>({
+    doc: srcDoc,
+    height: slot.heightPx || 220,
+    ready: false,
+    runtimeError: null,
+  });
+  const [showSource, setShowSource] = useState(false);
+
+  const height =
+    sandboxState.doc === srcDoc ? sandboxState.height : (slot.heightPx || 220);
+  const ready = sandboxState.doc === srcDoc && sandboxState.ready;
+  const runtimeError =
+    sandboxState.doc === srcDoc ? sandboxState.runtimeError : null;
+
+  // Keep latest state/liveData/allowedKeys in refs so `aui_slot_ready` pushes fresh data immediately
   const latestPayloadRef = useRef({
     state,
     liveData,
-    accent,
-    accentSoft,
+    accent: effectiveAccent,
+    accentSoft: effectiveAccentSoft,
     device,
+    boundStateKeys: slot.boundStateKeys,
   });
   useEffect(() => {
-    latestPayloadRef.current = { state, liveData, accent, accentSoft, device };
-  }, [state, liveData, accent, accentSoft, device]);
+    latestPayloadRef.current = {
+      state,
+      liveData,
+      accent: effectiveAccent,
+      accentSoft: effectiveAccentSoft,
+      device,
+      boundStateKeys: slot.boundStateKeys,
+    };
+  }, [state, liveData, effectiveAccent, effectiveAccentSoft, device, slot.boundStateKeys]);
 
   const onPatchStateRef = useRef(onPatchState);
   useEffect(() => {
@@ -87,7 +115,10 @@ export function CustomSlotSandbox({
   };
 
   useEffect(() => {
+    const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
     const handleMessage = (ev: MessageEvent) => {
+      // Sandboxed iframe without allow-same-origin always sends opaque origin "null"
+      if (ev.origin !== "null") return;
       const msg = ev.data as {
         type?: string;
         slotId?: string;
@@ -99,38 +130,74 @@ export function CustomSlotSandbox({
       if (ev.source !== iframeRef.current?.contentWindow) return;
 
       if (msg.type === "aui_slot_ready") {
-        setReady(true);
-        setRuntimeError(null);
+        setSandboxState((prev) => ({
+          doc: srcDoc,
+          height: prev.doc === srcDoc ? prev.height : (slot.heightPx || 220),
+          ready: true,
+          runtimeError: null,
+        }));
         postStateToSandbox();
       } else if (
         msg.type === "aui_slot_resize" &&
         typeof msg.height === "number" &&
         Number.isFinite(msg.height)
       ) {
-        setHeight(Math.max(92, Math.min(560, Math.ceil(msg.height))));
+        const clampedH = Math.max(92, Math.min(560, Math.ceil(msg.height)));
+        setSandboxState((prev) => ({
+          doc: srcDoc,
+          height: clampedH,
+          ready: prev.doc === srcDoc ? prev.ready : true,
+          runtimeError: prev.doc === srcDoc ? prev.runtimeError : null,
+        }));
       } else if (
         msg.type === "aui_slot_patch_state" &&
         msg.patch &&
         typeof msg.patch === "object" &&
         !Array.isArray(msg.patch)
       ) {
-        onPatchStateRef.current(msg.patch);
+        const cur = latestPayloadRef.current;
+        const allowedKeys = new Set<string>([
+          ...(Array.isArray(cur.boundStateKeys) ? cur.boundStateKeys : []),
+          ...Object.keys(cur.state),
+        ]);
+        const safePatch: Record<string, string | number | boolean> = {};
+        let hasValidPatch = false;
+        for (const [k, v] of Object.entries(msg.patch)) {
+          if (FORBIDDEN_KEYS.has(k)) continue;
+          if (allowedKeys.size > 0 && !allowedKeys.has(k)) continue;
+          if (
+            (typeof v === "number" && Number.isFinite(v)) ||
+            typeof v === "string" ||
+            typeof v === "boolean"
+          ) {
+            safePatch[k] = v;
+            hasValidPatch = true;
+          }
+        }
+        if (hasValidPatch) {
+          onPatchStateRef.current(safePatch);
+        }
       } else if (msg.type === "aui_slot_error" && msg.message) {
-        setRuntimeError(msg.message);
+        setSandboxState((prev) => ({
+          doc: srcDoc,
+          height: prev.doc === srcDoc ? prev.height : (slot.heightPx || 220),
+          ready: prev.doc === srcDoc ? prev.ready : false,
+          runtimeError: String(msg.message),
+        }));
       }
     };
 
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [slotId]);
+  }, [slotId, srcDoc, slot.heightPx]);
 
   // Push reactive state updates at 60fps whenever host sliders/toggles/liveData change
   useEffect(() => {
     if (!ready) return;
     postStateToSandbox();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, state, liveData, accent, accentSoft, device]);
+  }, [ready, state, liveData, effectiveAccent, effectiveAccentSoft, device]);
 
   if (!guard.valid) {
     return (
@@ -152,6 +219,7 @@ export function CustomSlotSandbox({
       id="route-b-custom-slot-card"
       data-route-b-slot="active"
       data-route-b-ready={ready ? "true" : "false"}
+      onClick={(e) => e.stopPropagation()}
       className={`overflow-hidden rounded-xl border transition-all ${
         isGlasses
           ? "border-emerald-400/35 bg-[#0e1726]"
@@ -226,6 +294,7 @@ export function CustomSlotSandbox({
       {/* Sandboxed iframe (strictly allow-scripts ONLY; no allow-same-origin) */}
       <div className="p-2.5">
         <iframe
+          key={srcDoc}
           ref={iframeRef}
           title={slot.title}
           sandbox="allow-scripts"
