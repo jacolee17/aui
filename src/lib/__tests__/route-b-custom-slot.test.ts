@@ -6,6 +6,7 @@ import {
 import { resolveMockCustomSlot } from "@/lib/runtime/mock-custom-slots";
 import { buildWaveBlueprint } from "@/lib/eval/simulated-waves";
 import { runPipeline } from "@/lib/pipeline/orchestrator";
+import { buildCustomSlotPrompt } from "@/lib/prompts/custom-slot-prompt";
 
 describe("Route B custom slot safety guard & srcDoc builder", () => {
   it("accepts clean HTML/CSS/JS custom slots and builds CSP-locked srcDoc", () => {
@@ -124,4 +125,50 @@ describe("Route B parallel orchestrator integration", () => {
     expect(bp.fusionRoute).toBe("route_a");
     expect(bp.customSlot).toBeUndefined();
   });
+
+  it("allows standard W3C SVG xmlns declarations while still rejecting external URLs", () => {
+    expect(
+      validateCustomSlotCode({
+        html: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><circle cx="60" cy="60" r="40" /></svg>',
+        css: "",
+        js: "",
+      }).valid,
+    ).toBe(true);
+
+    expect(
+      validateCustomSlotCode({
+        html: '<img src="http://www.w3.org/2000/svg" />',
+        css: "",
+        js: "",
+      }).valid,
+    ).toBe(false);
+  });
+
+  it("renders Meta Ray-Ban Display additive-light CSS tokens (#000000 canvas + Noto Sans + focus ring) when isDarkHud=true", () => {
+    const lamb = buildWaveBlueprint("wave_q1_lamb");
+    const slot = resolveMockCustomSlot(lamb.prompt, lamb.intent, lamb.widgetPlan);
+    const darkDoc = buildCustomSlotSrcDoc(slot, "slot-hud-1", {
+      accent: "#52a9ff",
+      accentSoft: "rgba(82, 169, 255, 0.22)",
+      isDarkHud: true,
+    });
+    expect(darkDoc).toContain("--aui-bg: #000000;");
+    expect(darkDoc).toContain("--aui-surface: #15181e;");
+    expect(darkDoc).toContain("Noto Sans");
+    expect(darkDoc).toContain("button:focus-visible");
+  });
+
+  it("injects rich Phase 1 5-questions, entities, decisions, layoutPlan, and shared grounding into Route B prompt", () => {
+    const dali = buildWaveBlueprint("wave_q2_dali");
+    const pair = buildCustomSlotPrompt(dali.prompt, dali.intent, dali.widgetPlan, {
+      layoutPlan: dali.layoutPlan,
+      liveGroundingSnippet: "- 【实时气象】大理 19°C 晴",
+    });
+    expect(pair.user).toContain(dali.intent.fiveQuestions.coreProblem);
+    expect(pair.user).toContain("待决策变量与候选范围");
+    expect(pair.user).toContain(dali.layoutPlan.archetype);
+    expect(pair.user).toContain("大理 19°C 晴");
+    expect(pair.system).toContain("ctx.liveData");
+  });
 });
+

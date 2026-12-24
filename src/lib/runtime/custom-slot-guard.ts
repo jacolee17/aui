@@ -114,6 +114,9 @@ function sanitizeCssColor(raw: string | undefined, fallback: string): string {
   return SAFE_CSS_COLOR_RE.test(trimmed) ? trimmed : fallback;
 }
 
+const SAFE_XMLNS_DECL_RE =
+  /\bxmlns(?::xlink)?\s*=\s*["']http:\/\/www\.w3\.org\/(?:2000\/svg|1999\/xlink|1999\/xhtml)["']/gi;
+
 export function validateCustomSlotCode(
   slot: Pick<CustomSlotPayload, "html" | "css" | "js">,
   options?: { skipSyntaxCompile?: boolean },
@@ -126,8 +129,12 @@ export function validateCustomSlotCode(
     return { valid: false, error: "html 不能为空" };
   }
 
+  // Strip exact W3C SVG/XML namespace URIs so `<svg xmlns="http://www.w3.org/2000/svg">` is allowed
+  // while any real external URL (`https://...`, `http://...`, `//...`) remains strictly blocked.
+  const htmlForSecurityCheck = html.replace(SAFE_XMLNS_DECL_RE, "");
+
   for (const rule of FORBIDDEN_HTML_PATTERNS) {
-    if (rule.re.test(html)) {
+    if (rule.re.test(htmlForSecurityCheck)) {
       return { valid: false, error: rule.reason };
     }
   }
@@ -188,16 +195,18 @@ export function buildCustomSlotSrcDoc(
   theme: CustomSlotThemeVars,
 ): string {
   const isDark = Boolean(theme.isDarkHud);
-  const bg = isDark ? "#0e1726" : "#ffffff";
-  const surface = isDark ? "#132033" : "#f7f6f2";
-  const ink = isDark ? "#ecfdf5" : "#18181b";
-  const inkSecondary = isDark ? "#a7f3d0" : "#52525b";
-  const inkMuted = isDark ? "#6ee7b7" : "#71717a";
-  const border = isDark ? "rgba(52,211,153,0.28)" : "#e4e2da";
-  const safeAccent = sanitizeCssColor(theme.accent, isDark ? "#34d399" : "#1d4ed8");
+  // Meta Ray-Ban Display additive-light guidelines:
+  // #000000 unlit window canvas (= transparent), dark gray bounded surface, soft high-contrast text, zero drop shadows.
+  const bg = isDark ? "#000000" : "#ffffff";
+  const surface = isDark ? "#15181e" : "#f7f6f2";
+  const ink = isDark ? "#edf2f7" : "#18181b";
+  const inkSecondary = isDark ? "#a4b0c0" : "#52525b";
+  const inkMuted = isDark ? "#7c8899" : "#71717a";
+  const border = isDark ? "rgba(255, 255, 255, 0.16)" : "#e4e2da";
+  const safeAccent = sanitizeCssColor(theme.accent, isDark ? "#52a9ff" : "#1d4ed8");
   const safeAccentSoft = sanitizeCssColor(
     theme.accentSoft,
-    isDark ? "rgba(52, 211, 153, 0.18)" : "#eef3ff",
+    isDark ? "rgba(82, 169, 255, 0.22)" : "#eef3ff",
   );
   const safeSlotId = JSON.stringify(slotId);
   const safeJs = (slot.js ?? "").replace(/<\/\s*script\b/gi, "<\\/script");
@@ -219,7 +228,7 @@ export function buildCustomSlotSrcDoc(
     --aui-ink-secondary: ${inkSecondary};
     --aui-ink-muted: ${inkMuted};
     --aui-border: ${border};
-    --aui-radius: 12px;
+    --aui-radius: ${isDark ? "14px" : "12px"};
   }
   * { box-sizing: border-box; }
   html, body {
@@ -227,8 +236,12 @@ export function buildCustomSlotSrcDoc(
     padding: 0;
     background: var(--aui-bg);
     color: var(--aui-ink);
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", Arial, sans-serif;
-    font-size: 13px;
+    font-family: ${
+      isDark
+        ? '"Noto Sans", "Noto Sans SC", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif'
+        : '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", Arial, sans-serif'
+    };
+    font-size: ${isDark ? "15px" : "13px"};
     line-height: 1.45;
     -webkit-font-smoothing: antialiased;
     overflow-x: hidden;
@@ -240,6 +253,15 @@ export function buildCustomSlotSrcDoc(
   button {
     font-family: inherit;
     cursor: pointer;
+  }
+  ${
+    isDark
+      ? `button:focus-visible {
+    outline: 2px solid var(--aui-accent);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 4px var(--aui-accent-soft);
+  }`
+      : ""
   }
   ${safeCss}
 </style>

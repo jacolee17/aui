@@ -354,9 +354,30 @@ export async function runPipelineStream(
   let liveDataSources: LiveDataSourceTrace[] = [];
   let assemblyLatencyMs = 0;
 
+  const fetchSharedGrounding = async (
+    currentIntent: IntentResult,
+    wp: WidgetPlanResult,
+  ): Promise<string> => {
+    if (provider !== "ark" || options.fetchImpl) {
+      return "";
+    }
+    const grounding = await gatherLiveGrounding(
+      req.prompt,
+      currentIntent,
+      wp,
+      {
+        credentials: options.connectorCredentials,
+        timeoutMs: 2800,
+      },
+    );
+    liveDataSources = grounding.traces;
+    return grounding.promptSnippet;
+  };
+
   const fetchDataTrack = async (
     currentIntent: IntentResult,
     wp: WidgetPlanResult,
+    groundingSnippet = "",
   ): Promise<{
     payload: DataTrackPayload;
     latencyMs: number;
@@ -484,21 +505,6 @@ export async function runPipelineStream(
       );
 
       try {
-        let groundingSnippet = "";
-        if (!options.fetchImpl) {
-          const grounding = await gatherLiveGrounding(
-            req.prompt,
-            currentIntent,
-            wp,
-            {
-              credentials: options.connectorCredentials,
-              timeoutMs: 2800,
-            },
-          );
-          groundingSnippet = grounding.promptSnippet;
-          liveDataSources = grounding.traces;
-        }
-
         const dtRes = await callArkStructured({
           schemaName: "aui_data_track",
           zodSchema: strictNativeDataSchema,
@@ -643,6 +649,8 @@ export async function runPipelineStream(
   const runCustomSlotAgent = async (
     currentIntent: IntentResult,
     wp: WidgetPlanResult,
+    lp?: LayoutPlanResult,
+    groundingSnippet = "",
   ): Promise<{
     slot?: CustomSlotPayload;
     telemetry?: StageTelemetry;
@@ -688,11 +696,15 @@ export async function runPipelineStream(
       }
     });
 
+    const started = Date.now();
     try {
       const slotRes = await callArkStructured({
         schemaName: "aui_route_b_custom_slot",
         zodSchema: guardedSlotSchema,
-        prompt: buildCustomSlotPrompt(req.prompt, currentIntent, wp),
+        prompt: buildCustomSlotPrompt(req.prompt, currentIntent, wp, {
+          layoutPlan: lp,
+          liveGroundingSnippet: groundingSnippet,
+        }),
         config: { ...slotCfg, temperature: 0.35 },
         preferJsonObject: true,
         compactSchemaHint: CUSTOM_SLOT_COMPACT_SCHEMA_HINT,
@@ -707,14 +719,20 @@ export async function runPipelineStream(
           model: `${slotRes.telemetry.model} (Route B Custom UI ✓)`,
         },
       };
-    } catch {
+    } catch (err) {
+      const reason =
+        err instanceof ArkApiError
+          ? err.code
+          : err instanceof Error
+            ? err.message.slice(0, 48)
+            : "SLOT_ERROR";
       return {
         slot: resolveMockCustomSlot(req.prompt, currentIntent, wp),
         telemetry: {
           provider: "mock",
-          model: `${slotCfg.model} (Route B fallback slot)`,
+          model: `${slotCfg.model} (Route B fallback: ${reason})`,
           thinkingMode: "disabled",
-          latencyMs: 1,
+          latencyMs: Math.max(1, Date.now() - started),
           promptTokens: 0,
           completionTokens: 0,
           totalTokens: 0,
@@ -886,10 +904,11 @@ export async function runPipelineStream(
     // Hop 2: PARALLEL Left-Track Data (native JSON) + Merge/Polish Agent + (Route B) Right-Track Custom UI Code Agent
     llmHops += 1;
     const hop2Start = Date.now();
+    const groundingSnippet = await fetchSharedGrounding(intent, widgetPlan);
     const [dt, polishRes, slotRes] = await Promise.all([
-      fetchDataTrack(intent, widgetPlan),
+      fetchDataTrack(intent, widgetPlan, groundingSnippet),
       runPolishPass(intent, widgetPlan, layoutPlan, integrity),
-      runCustomSlotAgent(intent, widgetPlan),
+      runCustomSlotAgent(intent, widgetPlan, layoutPlan, groundingSnippet),
     ]);
     dataTrack = dt.payload;
     dataTrackTelemetry = dt.telemetry;
@@ -1074,10 +1093,11 @@ export async function runPipelineStream(
       // Hop 3: PARALLEL Left-Track Data (native JSON) + Merge/Polish Agent + (Route B) Right-Track Custom UI Code Agent
       llmHops += 1;
       const hop3Start = Date.now();
+      const groundingSnippet = await fetchSharedGrounding(intent, widgetPlan);
       const [dt, polishRes, slotRes] = await Promise.all([
-        fetchDataTrack(intent, widgetPlan),
+        fetchDataTrack(intent, widgetPlan, groundingSnippet),
         runPolishPass(intent, widgetPlan, layoutPlan, integrity),
-        runCustomSlotAgent(intent, widgetPlan),
+        runCustomSlotAgent(intent, widgetPlan, layoutPlan, groundingSnippet),
       ]);
       dataTrack = dt.payload;
       dataTrackTelemetry = dt.telemetry;
@@ -1156,6 +1176,7 @@ export async function runPipelineStream(
       llmHops += 1;
       onEvent({ type: "stage_start", stage: "layout", provider, model: layoutCfg.model });
       const stagedAssemblyStart = Date.now();
+      const groundingSnippet = await fetchSharedGrounding(intent, widgetPlan);
 
       const [layoutRes, dt, slotRes] = await Promise.all([
         provider === "ark"
@@ -1176,8 +1197,8 @@ export async function runPipelineStream(
               mockDelay + 20,
               effectiveHardware,
             ),
-        fetchDataTrack(intent, widgetPlan),
-        runCustomSlotAgent(intent, widgetPlan),
+        fetchDataTrack(intent, widgetPlan, groundingSnippet),
+        runCustomSlotAgent(intent, widgetPlan, undefined, groundingSnippet),
       ]);
 
       layoutPlan = layoutRes.data;

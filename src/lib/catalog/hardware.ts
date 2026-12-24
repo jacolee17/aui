@@ -72,7 +72,7 @@ export const HARDWARE_SCENARIOS: Record<
       "6 麦自然语音指令 + 实时字幕",
     ],
     displayConstraints:
-      "右眼单目全彩光波导 2D 平面私密 HUD（600×600px · 20° FOV · 42 PPD · 5000 nits，非 3D 空间锚定 AR），用完即隐、必须一眼扫读，控件严控 2~4 个，禁用键鼠表单与宽表。",
+      "右眼单目全彩光学加色显示 2D HUD（600×600px · 20° FOV · 42 PPD · 5000 nits，对标官方 @wearables-ui-toolkit/mrbd）：纯黑 #000000 即完全透明，有界卡片仅用低亮度深灰表面 + 描边微光（严禁白底大卡片与黑色投影）；无触控无悬停，纯四向焦点导航 + Neural Band 捏合/旋腕；Noto Sans ≥16px，单屏单任务、控件严控 2~4 个。",
     maxRecommendedWidgets: 4,
     preferredQuadrants: ["Q4_CARD", "Q1_TOOL"],
     avoidWidgets: ["comparison_table", "form_group", "calendar_agenda"],
@@ -85,12 +85,12 @@ export const HARDWARE_SCENARIOS: Record<
       "alert_callout",
       "key_value_details",
     ],
-    phase1PromptGuidance: `目标硬件为【带 RGB Camera 的 AI 眼镜 — 严格对照 Meta Ray-Ban Display + Meta Neural Band】，Phase 1 推理必须严格基于以下真实硬件能力与边界：
-1. **12MP RGB 镜头（3x 变焦 + 镜内取景框）主动感知（重写 Q3/Q5）**：眼前可见的物理信息（桌上面肉/食材分量与肥瘦、在场人数、货架价签与营养配料表 OCR、外文菜单、路牌地标）**严禁让用户手填**！在 \`acquisitionPlan\` 中标注 \`channel:"camera_vision"\`、\`runtime:"edge_vlm"\`，明确由第一视角 12MP RGB 镜头自动识图/3x 变焦读小字/估重/计数；\`decisionsToMake\` 仅保留 0~2 个可单步快调的核心变量。
-2. **Meta Neural Band sEMG 肌电微手势 + 6 麦语音免手操作（重写 Q2 下一步）**：佩戴者双手可自然下垂或在烹饪/购物中免抬手碰镜腿，通过「Neural Band 拇指轻捏确认 / 指尖滑动切项 / 旋腕微调」或「6 麦语音指令 + 定向播报/实时字幕」完成交互；\`nextActions\` 必须体现「镜头扫一眼确认」「Neural Band 轻捏/滑动切换」或「语音播报」，绝不能写“打字填表”“精细拖多滑块”。
-3. **右眼单目 600×600px · 20° FOV · 42 PPD · 5000 nits 2D 平面私密 HUD 硬约束（重写打分与象限）**：文字清晰但视窗极窄，且是**平面私密 HUD（非 3D 空间锚定 AR）**、单次续航约 6 小时，信息必须用完即隐、一眼扫读！\`contentScore\` 必须压低（≤4），优先路由至 \`Q4_CARD\`（2~3 模块纯提示）或极简 \`Q1_TOOL\`（3~4 模块 + 1 个 Neural Band 快捷切换），严禁落入 \`Q2_WORKBENCH\`；在 \`hardwareAdaptation.quadrantShiftNote\` 中说明如何按 Meta Ray-Ban Display 单目 HUD 收敛。`,
+    phase1PromptGuidance: `目标硬件为【带 RGB Camera 的 AI 眼镜 — 严格对标 Meta Ray-Ban Display + Neural Band 及 Meta 官方 UI Toolkit (@wearables-ui-toolkit/mrbd) 设计规范】，Phase 1 推理必须严格遵守以下硬件与设计铁律：
+1. **12MP RGB 镜头（3x 变焦 + 镜内取景框）主动感知（重写 Q3/Q5）**：眼前可见的物理信息（食材分量与肥瘦、在场人数、货架价签与营养配料表 OCR、外文菜单、路牌地标）**严禁让用户手填**！在 \`acquisitionPlan\` 中标注 \`channel:"camera_vision"\`、\`runtime:"edge_vlm"\`，由第一视角 12MP RGB 镜头自动识图/3x 变焦读小字/估重/计数；\`decisionsToMake\` 仅保留 0~2 个可单步快调的核心变量。
+2. **Focus is the Cursor · 四向焦点导航 + Neural Band sEMG + WebMCP 语音（重写 Q2 下一步）**：Meta Display 无触摸屏、无鼠标指针、无 hover！操作完全依赖「四向方向焦点移动 + 拇指捏合确认（Enter）+ 旋腕（RelativeOrientationSensor）微调数值」或「6 麦自然语音 / WebMCP 直达指令」；\`nextActions\` 必须体现「镜头扫一眼确认」「Neural Band 滑选/轻捏/旋腕」「一句话语音触发」，禁止出现“打字填表”“多滑块精拖”“点返回按钮”（返回由系统 Back 统一接管）。
+3. **光学加色显示（Additive-Light 600×600 · 20° FOV · 42 PPD · Noto Sans ≥16px）单任务极简屏（重写打分与象限）**：纯黑背景代表透明不发光，每多一个亮点都会遮挡现实视线并耗电；官方规范要求**一屏只做 1 个任务、1 个主内容区、页眉 ≤2 词、Tab 标签 1 词**。\`contentScore\` 必须压低（≤4），优先路由至 \`Q4_CARD\`（2~3 模块一眼扫读）或极简 \`Q1_TOOL\`（3~4 模块 + 最多 1 个 Neural Band 快捷切换），严禁落入 \`Q2_WORKBENCH\`；在 \`hardwareAdaptation.quadrantShiftNote\` 中明确说明如何按 Meta Display 加色单任务规范收敛。`,
     planningPromptGuidance:
-      "目标硬件为【Meta Ray-Ban Display + Neural Band 单目 HUD】：控件总数**严控 2~4 个**；布局强制 `single_column_flow` 单栏高对比卡片；**禁用** `comparison_table`、`form_group`、`calendar_agenda`；优先 `header_summary` + `kpi_metric_row` + 最多 1 个 2~3 项短标签 `segmented_toggle`（适配 Neural Band 指尖滑动/轻捏）+ `step_progress`/`checklist_panel`/`alert_callout`。",
+      "目标硬件为【Meta Ray-Ban Display + Neural Band（官方 @wearables-ui-toolkit/mrbd 规范）】：控件总数**严控 2~4 个**；布局强制 `single_column_flow` 单轴单列（避免嵌套滚轴与纯白大块遮挡视线）；标题与标签极致简短（页眉 ≤2 词、选项 2~3 字、字号可读 ≥16px）；**禁用** `comparison_table`、`form_group`、`calendar_agenda`；优先 `header_summary` + `kpi_metric_row`（Numeral 大数字）+ 最多 1 个 2~3 项短标签 `segmented_toggle`（适配四向焦点与 Neural Band 轻捏）+ `step_progress`/`checklist_panel`/`alert_callout`。",
   },
   smartphone: {
     id: "smartphone",

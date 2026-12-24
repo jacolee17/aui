@@ -17,6 +17,7 @@ import {
   Eye,
   CheckCircle2,
   AlertTriangle,
+  Layers,
 } from "lucide-react";
 import {
   HARDWARE_SCENARIO_IDS,
@@ -78,6 +79,14 @@ const DEFAULT_STAGE_CONFIGS: Record<StageName, StageModelConfig> = {
   },
 };
 
+interface MultiHardwareRunEntry {
+  status: "idle" | "running" | "done" | "error";
+  stageLabel: string;
+  latencyMs: number;
+  blueprint?: UiBlueprint;
+  error?: string;
+}
+
 interface StudioWorkbenchProps {
   initialBlueprint: UiBlueprint;
   initialWaves: Record<EvalWaveId, UiBlueprint>;
@@ -123,6 +132,12 @@ export function StudioWorkbench({
 
   const [isRunning, setIsRunning] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
+  const [isMultiHwRunning, setIsMultiHwRunning] = useState(false);
+  const [multiHwWallMs, setMultiHwWallMs] = useState(0);
+  const [multiHwRuns, setMultiHwRuns] = useState<Record<
+    HardwareScenarioId,
+    MultiHardwareRunEntry
+  > | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [blueprint, setBlueprint] = useState<UiBlueprint>(initialBlueprint);
   const [statuses, setStatuses] = useState<Record<StageName, StageStatus>>({
@@ -162,21 +177,47 @@ export function StudioWorkbench({
   const [waveNonce, setWaveNonce] = useState(0);
 
   const abortControllerRef = useRef<AbortController | null>(null);
+  const multiAbortControllersRef = useRef<AbortController[]>([]);
   const blueprintRef = useRef<UiBlueprint>(initialBlueprint);
+  const hardwareScenarioRef = useRef<HardwareScenarioId>(hardwareScenario);
   useEffect(() => {
     blueprintRef.current = blueprint;
   }, [blueprint]);
+  useEffect(() => {
+    hardwareScenarioRef.current = hardwareScenario;
+  }, [hardwareScenario]);
 
   useEffect(() => {
     return () => {
       abortControllerRef.current?.abort();
+      for (const ctrl of multiAbortControllersRef.current) {
+        ctrl.abort();
+      }
     };
   }, []);
 
-  const handleSelectHardwareScenario = useCallback((next: HardwareScenarioId) => {
-    setHardwareScenario(next);
-    setDevice(HARDWARE_SCENARIOS[next].defaultPreviewDevice);
+  const applyCompletedBlueprint = useCallback((bp: UiBlueprint) => {
+    setBlueprint(bp);
+    setTelemetries(bp.telemetry);
+    setLiveAssemblyTelemetry(bp.assemblyTelemetry);
+    setStatuses({ intent: "done", widgets: "done", layout: "done" });
+    setAssemblyStatus("done");
+    setIntentDraftJson(JSON.stringify(bp.intent, null, 2));
+    setWidgetDraftJson(JSON.stringify(bp.widgetPlan, null, 2));
+    setSelectedWidgetId(null);
   }, []);
+
+  const handleSelectHardwareScenario = useCallback(
+    (next: HardwareScenarioId) => {
+      setHardwareScenario(next);
+      setDevice(HARDWARE_SCENARIOS[next].defaultPreviewDevice);
+      const cached = multiHwRuns?.[next]?.blueprint;
+      if (cached) {
+        applyCompletedBlueprint(cached);
+      }
+    },
+    [multiHwRuns, applyCompletedBlueprint],
+  );
 
   const handleSaveBrowserApiKey = useCallback((nextKey: string) => {
     const trimmed = nextKey.trim();
@@ -232,6 +273,15 @@ export function StudioWorkbench({
     }, 100);
     return () => clearInterval(id);
   }, [isRunning]);
+
+  useEffect(() => {
+    if (!isMultiHwRunning) return;
+    const startedAt = Date.now();
+    const id = setInterval(() => {
+      setMultiHwWallMs(Date.now() - startedAt);
+    }, 100);
+    return () => clearInterval(id);
+  }, [isMultiHwRunning]);
 
   const handleManualTabChange = useCallback(
     (tab: InspectorTab) => {
@@ -346,6 +396,14 @@ export function StudioWorkbench({
     };
   }, []);
 
+  const cancelMultiHardwareRuns = useCallback(() => {
+    for (const ctrl of multiAbortControllersRef.current) {
+      ctrl.abort();
+    }
+    multiAbortControllersRef.current = [];
+    setIsMultiHwRunning(false);
+  }, []);
+
   const loadWave = (waveId: EvalWaveId) => {
     const bp = initialWaves[waveId];
     if (!bp) return;
@@ -354,6 +412,8 @@ export function StudioWorkbench({
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
+    cancelMultiHardwareRuns();
+    setMultiHwRuns(null);
     const waveHw =
       bp.hardwareScenario ?? bp.intent.hardwareAdaptation?.hardware ?? "default";
     setIsRunning(false);
@@ -418,6 +478,7 @@ export function StudioWorkbench({
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
       }
+      cancelMultiHardwareRuns();
       const controller = new AbortController();
       abortControllerRef.current = controller;
       const previousBlueprint = blueprintRef.current;
@@ -669,6 +730,239 @@ export function StudioWorkbench({
       llmPolish,
       dataModel,
       stageConfigs,
+      cancelMultiHardwareRuns,
+    ],
+  );
+
+  const executeAllHardwareParallel = useCallback(
+    async (targetPrompt: string) => {
+      const trimmed = targetPrompt.trim();
+      if (!trimmed) {
+        setErrorMsg("请先输入你的界面需求描述。");
+        return;
+      }
+
+      if (providerMode === "ark" && !arkConfigured && !browserApiKey.trim()) {
+        setErrorMsg("尚未配置 ARK_API_KEY：请先在弹窗中粘贴你的火山方舟 API Key（仅存本机浏览器）。");
+        setSettingsOpen(true);
+        return;
+      }
+
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
+      cancelMultiHardwareRuns();
+
+      const controllers = HARDWARE_SCENARIO_IDS.map(() => new AbortController());
+      multiAbortControllersRef.current = controllers;
+
+      const wallStartedAt = Date.now();
+      setErrorMsg(null);
+      setActiveWaveId(null);
+      setIsRunning(false);
+      setIsMultiHwRunning(true);
+      setMultiHwWallMs(0);
+      setMultiHwRuns({
+        default: { status: "running", stageLabel: "阶段 01 推理中…", latencyMs: 0 },
+        ai_glasses_rgb: { status: "running", stageLabel: "阶段 01 推理中…", latencyMs: 0 },
+        smartphone: { status: "running", stageLabel: "阶段 01 推理中…", latencyMs: 0 },
+      });
+
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        ...readBrowserConnectorHeaders(),
+      };
+      if (browserApiKey.trim()) {
+        headers["x-ark-api-key"] = browserApiKey.trim();
+      }
+
+      const runOneHardware = async (
+        hwId: HardwareScenarioId,
+        controller: AbortController,
+      ): Promise<UiBlueprint | null> => {
+        const hwStart = Date.now();
+        let finishedBp: UiBlueprint | null = null;
+
+        const updateEntry = (patch: Partial<MultiHardwareRunEntry>) => {
+          if (controller.signal.aborted) return;
+          setMultiHwRuns((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  [hwId]: {
+                    ...prev[hwId],
+                    ...patch,
+                  },
+                }
+              : prev,
+          );
+        };
+
+        const processLine = (rawLine: string) => {
+          const clean = rawLine.trim();
+          if (!clean) return;
+          const event = JSON.parse(clean) as PipelineStreamEvent;
+          if (event.type === "stage_complete") {
+            const label =
+              event.stage === "intent"
+                ? "阶段 2+3 排布中…"
+                : event.stage === "widgets"
+                  ? "阶段 03 栅格中…"
+                  : "阶段 04 双轨装配…";
+            updateEntry({
+              stageLabel: label,
+              latencyMs: Math.max(1, Date.now() - hwStart),
+            });
+          } else if (event.type === "assembly_start") {
+            updateEntry({
+              stageLabel: "阶段 04 双轨装配…",
+              latencyMs: Math.max(1, Date.now() - hwStart),
+            });
+          } else if (event.type === "pipeline_complete") {
+            finishedBp = event.blueprint;
+            updateEntry({
+              status: "done",
+              stageLabel: "完成",
+              latencyMs:
+                event.blueprint.totalLatencyMs ||
+                Math.max(1, Date.now() - hwStart),
+              blueprint: event.blueprint,
+            });
+            if (hardwareScenarioRef.current === hwId) {
+              applyCompletedBlueprint(event.blueprint);
+            }
+          } else if (event.type === "error") {
+            updateEntry({
+              status: "error",
+              stageLabel: "失败",
+              latencyMs: Math.max(1, Date.now() - hwStart),
+              error: event.message,
+            });
+          }
+        };
+
+        try {
+          const res = await fetch("/api/pipeline/stream", {
+            method: "POST",
+            headers,
+            signal: controller.signal,
+            body: JSON.stringify({
+              prompt: trimmed,
+              provider: providerMode,
+              hardwareScenario: hwId,
+              fusionRoute,
+              executionMode,
+              adaptiveThinking,
+              llmPolish,
+              dataModel,
+              startFrom: "intent",
+              stageConfigs,
+            }),
+          });
+
+          if (!res.ok || !res.body) {
+            let message = `HTTP ${res.status}`;
+            try {
+              const errJson = (await res.json()) as { message?: string };
+              if (errJson.message) message = errJson.message;
+            } catch {
+              // ignore
+            }
+            updateEntry({
+              status: "error",
+              stageLabel: "失败",
+              latencyMs: Math.max(1, Date.now() - hwStart),
+              error: message,
+            });
+            return null;
+          }
+
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split("\n");
+            buffer = lines.pop() ?? "";
+            for (const line of lines) {
+              processLine(line);
+            }
+          }
+          buffer += decoder.decode();
+          if (buffer.trim()) {
+            for (const line of buffer.split("\n")) {
+              processLine(line);
+            }
+          }
+
+          if (!finishedBp && !controller.signal.aborted) {
+            updateEntry({
+              status: "error",
+              stageLabel: "流中断",
+              latencyMs: Math.max(1, Date.now() - hwStart),
+              error: "未收到最终蓝图",
+            });
+          }
+          return finishedBp;
+        } catch (err) {
+          if (controller.signal.aborted) return null;
+          updateEntry({
+            status: "error",
+            stageLabel: "异常",
+            latencyMs: Math.max(1, Date.now() - hwStart),
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return null;
+        }
+      };
+
+      try {
+        const results = await Promise.all(
+          HARDWARE_SCENARIO_IDS.map((hwId, idx) =>
+            runOneHardware(hwId, controllers[idx]),
+          ),
+        );
+        if (multiAbortControllersRef.current === controllers) {
+          setMultiHwWallMs(Math.max(1, Date.now() - wallStartedAt));
+          const activeIdx = HARDWARE_SCENARIO_IDS.indexOf(
+            hardwareScenarioRef.current,
+          );
+          const preferredBp =
+            (activeIdx >= 0 ? results[activeIdx] : null) ??
+            results.find((bp): bp is UiBlueprint => bp !== null) ??
+            null;
+          if (preferredBp) {
+            const targetHw =
+              preferredBp.hardwareScenario ?? hardwareScenarioRef.current;
+            setHardwareScenario(targetHw);
+            setDevice(HARDWARE_SCENARIOS[targetHw].defaultPreviewDevice);
+            applyCompletedBlueprint(preferredBp);
+          } else {
+            setErrorMsg("三端并行生成均未返回结果，请检查模型配置或网络。");
+          }
+        }
+      } finally {
+        if (multiAbortControllersRef.current === controllers) {
+          multiAbortControllersRef.current = [];
+          setIsMultiHwRunning(false);
+        }
+      }
+    },
+    [
+      providerMode,
+      arkConfigured,
+      browserApiKey,
+      fusionRoute,
+      executionMode,
+      adaptiveThinking,
+      llmPolish,
+      dataModel,
+      stageConfigs,
+      cancelMultiHardwareRuns,
+      applyCompletedBlueprint,
     ],
   );
 
@@ -995,7 +1289,7 @@ export function StudioWorkbench({
                 onKeyDown={(e) => {
                   if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                     e.preventDefault();
-                    if (isRunning) return;
+                    if (isRunning || isMultiHwRunning) return;
                     void executePipeline(prompt, "intent");
                   }
                 }}
@@ -1005,27 +1299,174 @@ export function StudioWorkbench({
               />
             </div>
 
-            <button
-              id="run-pipeline-btn"
-              type="button"
-              disabled={isRunning}
-              onClick={() => void executePipeline(prompt, "intent")}
-              className="inline-flex h-[46px] shrink-0 items-center justify-center gap-2 rounded-lg bg-[var(--accent-cobalt)] px-6 text-[13.5px] font-medium text-white shadow-[0_1px_2px_rgba(29,78,216,0.22)] transition hover:bg-[var(--accent-cobalt-hover)] disabled:opacity-60"
-            >
-              {isRunning ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  生成中…
-                </>
-              ) : (
-                <>
-                  <Play className="h-4 w-4 fill-current" />
-                  运行四阶段管线
-                </>
-              )}
-            </button>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <button
+                id="run-pipeline-btn"
+                type="button"
+                disabled={isRunning || isMultiHwRunning}
+                onClick={() => void executePipeline(prompt, "intent")}
+                className="inline-flex h-[46px] items-center justify-center gap-2 rounded-lg bg-[var(--accent-cobalt)] px-5 text-[13.5px] font-medium text-white shadow-[0_1px_2px_rgba(29,78,216,0.22)] transition hover:bg-[var(--accent-cobalt-hover)] disabled:opacity-60"
+              >
+                {isRunning ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    生成中…
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-4 w-4 fill-current" />
+                    运行当前硬件
+                  </>
+                )}
+              </button>
+
+              <button
+                id="run-all-hardware-btn"
+                type="button"
+                disabled={isRunning || isMultiHwRunning}
+                onClick={() => void executeAllHardwareParallel(prompt)}
+                className="inline-flex h-[46px] items-center justify-center gap-2 rounded-lg border border-[var(--accent-cobalt-border)] bg-[var(--accent-cobalt-soft)] px-4 text-[13px] font-medium text-[var(--accent-cobalt)] transition hover:bg-blue-100/80 disabled:opacity-60"
+                title="同时并发执行 默认桌面 / Meta Ray-Ban Display / iPhone 18 Pro 三端管线并分别统计耗时"
+              >
+                {isMultiHwRunning ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    三端并行中 {(multiHwWallMs / 1000).toFixed(1)}s
+                  </>
+                ) : (
+                  <>
+                    <Layers className="h-4 w-4" />
+                    三端并行对比
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </section>
+
+        {multiHwRuns ? (
+          <section
+            id="multi-hardware-results-bar"
+            aria-label="三端硬件并行耗时统计"
+            className="rounded-xl border border-[var(--accent-cobalt-border)] bg-[var(--surface-card)] p-3.5 shadow-[0_1px_2px_rgba(23,23,23,0.03)]"
+          >
+            {(() => {
+              const entries = HARDWARE_SCENARIO_IDS.map((id) => ({
+                id,
+                entry: multiHwRuns[id],
+              }));
+              const doneEntries = entries.filter((x) => x.entry.status === "done");
+              const serialSumMs = doneEntries.reduce(
+                (acc, x) => acc + x.entry.latencyMs,
+                0,
+              );
+              const speedup =
+                !isMultiHwRunning && multiHwWallMs > 0 && serialSumMs > 0
+                  ? (serialSumMs / multiHwWallMs).toFixed(2)
+                  : null;
+              return (
+                <>
+                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--ink-primary)]">
+                        <Layers className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" />
+                        三端并行耗时对照（点击卡片即时切换画布与检视器）
+                      </span>
+                      <span
+                        id="multi-hw-wall-badge"
+                        className="rounded-full border border-[var(--accent-cobalt-border)] bg-[var(--accent-cobalt-soft)] px-2.5 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--accent-cobalt)]"
+                      >
+                        并行总墙钟 {(multiHwWallMs / 1000).toFixed(2)}s
+                      </span>
+                      {speedup ? (
+                        <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-mono text-[10.5px] text-emerald-700">
+                          三端累计 {(serialSumMs / 1000).toFixed(2)}s · 并行提速 {speedup}×
+                        </span>
+                      ) : null}
+                    </div>
+                    <span className="font-mono text-[10.5px] text-[var(--ink-muted)]">
+                      已完成 {doneEntries.length}/3 端 · 当前查看：
+                      {HARDWARE_SCENARIOS[hardwareScenario].shortLabel}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+                    {entries.map(({ id, entry }) => {
+                      const spec = HARDWARE_SCENARIOS[id];
+                      const isActive = hardwareScenario === id;
+                      const bp = entry.blueprint;
+                      return (
+                        <button
+                          key={id}
+                          id={`multi-hw-card-${id}`}
+                          type="button"
+                          onClick={() => handleSelectHardwareScenario(id)}
+                          className={`flex flex-col gap-1.5 rounded-lg border px-3 py-2.5 text-left transition ${
+                            isActive
+                              ? "border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)]/55 ring-1 ring-[var(--accent-cobalt)]/30"
+                              : "border-[var(--border-hairline)] bg-[var(--surface-canvas)] hover:border-[var(--border-strong)]"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--ink-primary)]">
+                              {id === "ai_glasses_rgb" ? (
+                                <Glasses className="h-3.5 w-3.5 text-[#047857]" />
+                              ) : id === "smartphone" ? (
+                                <Smartphone className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" />
+                              ) : (
+                                <Monitor className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+                              )}
+                              {spec.shortLabel}
+                            </span>
+                            <span
+                              data-multi-hw-latency={id}
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold ${
+                                entry.status === "done"
+                                  ? "bg-[var(--status-ok-soft)] text-[var(--status-ok)]"
+                                  : entry.status === "error"
+                                    ? "bg-[var(--status-err-soft)] text-[var(--status-err)]"
+                                    : "bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]"
+                              }`}
+                            >
+                              {entry.status === "running" ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : entry.status === "done" ? (
+                                <CheckCircle2 className="h-3 w-3" />
+                              ) : (
+                                <AlertTriangle className="h-3 w-3" />
+                              )}
+                              {entry.latencyMs > 0
+                                ? `${(entry.latencyMs / 1000).toFixed(2)}s`
+                                : "运行中"}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-[10.5px] text-[var(--ink-muted)]">
+                            {bp ? (
+                              <>
+                                <span>
+                                  {bp.intent.quadrantAssessment.quadrant} ·{" "}
+                                  {bp.widgetPlan.widgets.length} 控件 · {bp.llmHops} 跳
+                                </span>
+                                <span>校验 {bp.integrity.score}分</span>
+                              </>
+                            ) : entry.error ? (
+                              <span className="truncate text-[var(--status-err)]">
+                                {entry.error}
+                              </span>
+                            ) : (
+                              <span>{entry.stageLabel}</span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              );
+            })()}
+          </section>
+        ) : null}
 
         {errorMsg ? (
           <div

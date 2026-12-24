@@ -12,6 +12,7 @@ const provider = flag("provider", "ark");
 const mode = flag("mode", "turbo_2hop");
 const profileFlag = flag("profile", "deepseek-v4.1-flash");
 const hardwareFlag = flag("hardware", "default");
+const fusionRouteFlag = flag("fusion-route", "route_a");
 const llmPolishFlag = flag("polish", "true") !== "false";
 const compare = args.includes("--compare");
 const compareModels = args.includes("--compare-models");
@@ -243,6 +244,7 @@ async function runBatch(batchLabel, executionMode, profileKey, llmPolish, hardwa
           prompt: c.prompt,
           provider,
           hardwareScenario,
+          fusionRoute: fusionRouteFlag,
           executionMode,
           adaptiveThinking: true,
           llmPolish,
@@ -269,12 +271,16 @@ async function runBatch(batchLabel, executionMode, profileKey, llmPolish, hardwa
       const dataMs = bp.assemblyTelemetry?.latencyMs ?? 0;
       const polishMs = bp.polishTelemetry?.latencyMs ?? 0;
       const polishIsLlm = bp.polishTelemetry?.provider === "ark";
+      const customSlotMs = bp.customSlotTelemetry?.latencyMs ?? 0;
+      const customSlotModel = bp.customSlotTelemetry?.model ?? "";
+      const customSlotFallback = customSlotModel.includes("fallback");
       const tokens =
         bp.telemetry.intent.totalTokens +
         bp.telemetry.widgets.totalTokens +
         bp.telemetry.layout.totalTokens +
         (bp.assemblyTelemetry?.totalTokens ?? 0) +
-        (bp.polishTelemetry?.totalTokens ?? 0);
+        (bp.polishTelemetry?.totalTokens ?? 0) +
+        (bp.customSlotTelemetry?.totalTokens ?? 0);
       const reasoningTokens =
         (bp.telemetry.intent.reasoningTokens ?? 0) +
         (bp.telemetry.widgets.reasoningTokens ?? 0) +
@@ -327,6 +333,10 @@ async function runBatch(batchLabel, executionMode, profileKey, llmPolish, hardwa
         dataMs,
         polishMs,
         polishIsLlm,
+        customSlotMs,
+        customSlotModel,
+        customSlotFallback,
+        customSlotTitle: bp.customSlot?.title ?? "",
         polishTheme: `${bp.polish.accent}/${bp.polish.density}/${bp.polish.surfaceTone}`,
         latencyMs: bp.totalLatencyMs ?? wallMs,
         tokens,
@@ -346,12 +356,16 @@ async function runBatch(batchLabel, executionMode, profileKey, llmPolish, hardwa
         );
       }
 
+      const routeBStr =
+        fusionRouteFlag === "route_b"
+          ? ` | routeB=${customSlotFallback ? "FALLBACK" : "LIVE ✓"}(${customSlotMs}ms, "${row.customSlotTitle}")`
+          : "";
       const stageStr =
         executionMode === "turbo_2hop"
           ? `t123:${intentMs}/d+p:${dataMs}(pol:${polishMs})`
           : `i:${intentMs}/p:${planMs}/d+p:${dataMs}(pol:${polishMs})`;
       console.log(
-        `  ${row.score >= 85 && !row.dataFallback ? "✓" : "!"} [${hardwareScenario}] ${c.id}: ${q} (eff=${row.eff},cnt=${row.cnt}) | score=${row.score} | w=${row.widgets} (${row.archetype}) data=${row.dataCovered} ${row.dynLabel} | ch=[${channels.join(",")}] | ${row.latencyMs}ms (${stageStr}) | ${row.tokens}t${retries ? ` retry=${retries}` : ""}`,
+        `  ${row.score >= 85 && !row.dataFallback ? "✓" : "!"} [${hardwareScenario}] ${c.id}: ${q} (eff=${row.eff},cnt=${row.cnt}) | score=${row.score} | w=${row.widgets} (${row.archetype}) data=${row.dataCovered} ${row.dynLabel} | ch=[${channels.join(",")}] | ${row.latencyMs}ms (${stageStr})${routeBStr} | ${row.tokens}t${retries ? ` retry=${retries}` : ""}`,
       );
       if (sensors.length > 0 || row.quadrantShiftNote) {
         console.log(`      ↳ sensors=${JSON.stringify(sensors)} | shift="${row.quadrantShiftNote}"`);
@@ -407,8 +421,17 @@ function summarize(name, profileKey, executionMode, rows) {
   };
 }
 
-function toMarkdown(summaries) {
+function toMarkdown(summaries, parallelWallMs = null) {
   const lines = [`# AUI 实测对比报告 (${new Date().toISOString()})`, ""];
+
+  if (parallelWallMs !== null && summaries.length > 1) {
+    const serialSumMs = summaries.reduce((acc, s) => acc + s.avgMs, 0);
+    const speedup = parallelWallMs > 0 ? (serialSumMs / parallelWallMs).toFixed(2) : "1.00";
+    lines.push(
+      `> **三端硬件并行实测**：总墙钟耗时 **${parallelWallMs}ms**（各端单独耗时之和 ${serialSumMs}ms，并行提速 **${speedup}×**）`,
+      "",
+    );
+  }
 
   if (summaries.length > 1) {
     lines.push("## 汇总对比（Head-to-Head）", "");
@@ -423,7 +446,7 @@ function toMarkdown(summaries) {
   }
 
   for (const s of summaries) {
-    lines.push(`## 明细：${s.name}（provider=\`${provider}\`, mode=\`${s.executionMode}\`）`);
+    lines.push(`## 明细：${s.name}（provider=\`${provider}\`, mode=\`${s.executionMode}\`, route=\`${fusionRouteFlag}\`）`);
     lines.push(
       `- 成功：**${s.okCount}/${s.total}** · 象限命中：**${s.matchCount}/${s.total}** · 完整性：**${s.avgScore}/100** · 左轨覆盖：**${s.avgCov}%** · 动态JS联动：**${s.dynReactiveCount}/${s.dynExpectedCount}** · LLM Polish：**${s.llmPolishCount}/${s.total}** (均耗 ${s.avgPolishMs}ms 并行)`,
     );
@@ -440,6 +463,9 @@ function toMarkdown(summaries) {
         const notes = [];
         if (r.quadrantShiftNote) notes.push(r.quadrantShiftNote);
         if (r.dynMutated) notes.push(`探针:${r.dynMutated}`);
+        if (fusionRouteFlag === "route_b") {
+          notes.push(`RouteB:${r.customSlotFallback ? "fallback" : "live"}(${r.customSlotMs}ms)`);
+        }
         if (r.errorCodes.length) notes.push(`err:${r.errorCodes.join(",")}`);
         if (r.warningCodes.length) notes.push(`warn:${r.warningCodes.join(",")}`);
         if (r.retries) notes.push(`retry:${r.retries}`);
@@ -458,8 +484,8 @@ const runs = [];
 if (compareHardware) {
   const prof = MODEL_PROFILES[profileFlag] ?? MODEL_PROFILES["deepseek-v4.1-flash"];
   runs.push({ name: `${prof.label} · default (默认桌面)`, profileKey: profileFlag, executionMode: mode, llmPolish: llmPolishFlag, hardwareScenario: "default" });
-  runs.push({ name: `${prof.label} · ai_glasses_rgb (AI 眼镜 RGB)`, profileKey: profileFlag, executionMode: mode, llmPolish: llmPolishFlag, hardwareScenario: "ai_glasses_rgb" });
-  runs.push({ name: `${prof.label} · smartphone (手机竖屏)`, profileKey: profileFlag, executionMode: mode, llmPolish: llmPolishFlag, hardwareScenario: "smartphone" });
+  runs.push({ name: `${prof.label} · ai_glasses_rgb (AI 眼镜 Meta Display)`, profileKey: profileFlag, executionMode: mode, llmPolish: llmPolishFlag, hardwareScenario: "ai_glasses_rgb" });
+  runs.push({ name: `${prof.label} · smartphone (iPhone 18 Pro)`, profileKey: profileFlag, executionMode: mode, llmPolish: llmPolishFlag, hardwareScenario: "smartphone" });
 } else if (compareModels) {
   runs.push({ name: `${MODEL_PROFILES["deepseek-v4.1-flash"].label} · ${mode}`, profileKey: "deepseek-v4.1-flash", executionMode: mode, llmPolish: llmPolishFlag, hardwareScenario: hardwareFlag });
   runs.push({ name: `${MODEL_PROFILES["doubao-seed-turbo"].label} · ${mode}`, profileKey: "doubao-seed-turbo", executionMode: mode, llmPolish: llmPolishFlag, hardwareScenario: hardwareFlag });
@@ -475,12 +501,36 @@ if (compareHardware) {
   runs.push({ name: `${prof.label} · ${mode} · ${hardwareFlag}`, profileKey: profileFlag, executionMode: mode, llmPolish: llmPolishFlag, hardwareScenario: hardwareFlag });
 }
 
-const summaries = [];
-for (const r of runs) {
-  summaries.push(summarize(r.name, r.profileKey, r.executionMode, await runBatch(r.name, r.executionMode, r.profileKey, r.llmPolish, r.hardwareScenario)));
+let summaries = [];
+let parallelWallMs = null;
+if (compareHardware) {
+  const wallStart = Date.now();
+  console.log(`\n⚡ 并行启动 3 种硬件平台评测 (${runs.map((r) => r.hardwareScenario).join(" || ")})...`);
+  summaries = await Promise.all(
+    runs.map(async (r) =>
+      summarize(
+        r.name,
+        r.profileKey,
+        r.executionMode,
+        await runBatch(r.name, r.executionMode, r.profileKey, r.llmPolish, r.hardwareScenario),
+      ),
+    ),
+  );
+  parallelWallMs = Math.max(1, Date.now() - wallStart);
+} else {
+  for (const r of runs) {
+    summaries.push(
+      summarize(
+        r.name,
+        r.profileKey,
+        r.executionMode,
+        await runBatch(r.name, r.executionMode, r.profileKey, r.llmPolish, r.hardwareScenario),
+      ),
+    );
+  }
 }
 
-const md = toMarkdown(summaries);
+const md = toMarkdown(summaries, parallelWallMs);
 console.log("\n" + md);
 
 if (save) {

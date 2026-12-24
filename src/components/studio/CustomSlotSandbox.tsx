@@ -32,8 +32,8 @@ export function CustomSlotSandbox({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const isGlasses = device === "glasses";
 
-  const effectiveAccent = isGlasses ? "#34d399" : accent;
-  const effectiveAccentSoft = isGlasses ? "rgba(52, 211, 153, 0.18)" : accentSoft;
+  const effectiveAccent = isGlasses ? "#52a9ff" : accent;
+  const effectiveAccentSoft = isGlasses ? "rgba(82, 169, 255, 0.22)" : accentSoft;
 
   const guard = useMemo(
     () => validateCustomSlotCode(slot, { skipSyntaxCompile: true }),
@@ -220,17 +220,17 @@ export function CustomSlotSandbox({
       data-route-b-slot="active"
       data-route-b-ready={ready ? "true" : "false"}
       onClick={(e) => e.stopPropagation()}
-      className={`overflow-hidden rounded-xl border transition-all ${
+      className={`overflow-hidden border transition-all ${
         isGlasses
-          ? "border-emerald-400/35 bg-[#0e1726]"
-          : "border-[var(--accent-cobalt-border)] bg-white shadow-xs"
+          ? "rounded-2xl border-white/15 bg-[#000000]"
+          : "rounded-xl border-[var(--accent-cobalt-border)] bg-white shadow-xs"
       }`}
     >
       {/* Header strip */}
       <div
         className={`flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2 ${
           isGlasses
-            ? "border-emerald-400/20 bg-emerald-950/40 text-emerald-100"
+            ? "border-white/15 bg-[#14171d] text-[#edf2f7]"
             : "border-[var(--border-hairline)] bg-[var(--accent-cobalt-soft)]/55 text-[var(--ink-primary)]"
         }`}
       >
@@ -239,7 +239,7 @@ export function CustomSlotSandbox({
             <span
               className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                 isGlasses
-                  ? "bg-emerald-400/20 text-emerald-200"
+                  ? "bg-[#52a9ff]/20 text-[#93c5fd]"
                   : "bg-[var(--accent-cobalt)] text-white"
               }`}
             >
@@ -253,7 +253,7 @@ export function CustomSlotSandbox({
           {slot.subtitle ? (
             <p
               className={`mt-0.5 text-[11px] ${
-                isGlasses ? "text-emerald-200/80" : "text-[var(--ink-muted)]"
+                isGlasses ? "text-[#a7b3c2]" : "text-[var(--ink-muted)]"
               }`}
             >
               {slot.subtitle}
@@ -265,7 +265,7 @@ export function CustomSlotSandbox({
           <span
             className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[9.5px] ${
               isGlasses
-                ? "border-emerald-400/30 bg-black/40 text-emerald-300"
+                ? "border-white/15 bg-black text-[#a7b3c2]"
                 : "border-emerald-200 bg-emerald-50 text-emerald-700"
             }`}
           >

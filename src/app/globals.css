@@ -62,3 +62,81 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: #bdb8aa;
 }
+
+/* Meta Ray-Ban Display additive-light optical waveguide theme (@wearables-ui-toolkit/mrbd) */
+.meta-display-hud {
+  --uit-color-background-window: #000000;
+  --uit-color-background-surface: #14171d;
+  --uit-color-background-elevation1: #1d222b;
+  --uit-color-text-primary: #edf2f7;
+  --uit-color-text-secondary: #a7b3c2;
+  --uit-color-interactive-stroke-targeted: #52a9ff;
+
+  --surface-canvas: #0d1015;
+  --surface-card: #14171d;
+  --surface-muted: #1b2029;
+  --surface-subtle: #232a36;
+  --border-hairline: rgba(255, 255, 255, 0.14);
+  --border-strong: rgba(255, 255, 255, 0.26);
+  --ink-primary: #edf2f7;
+  --ink-secondary: #b4c0cf;
+  --ink-muted: #8a97aa;
+  --accent-cobalt: #52a9ff;
+  --accent-cobalt-hover: #7cc0ff;
+  --accent-cobalt-soft: rgba(82, 169, 255, 0.2);
+  --accent-cobalt-border: rgba(82, 169, 255, 0.48);
+  --status-ok: #4ade80;
+  --status-ok-soft: rgba(74, 222, 128, 0.16);
+  --status-warn: #fbbf24;
+  --status-warn-soft: rgba(251, 191, 36, 0.16);
+  --status-err: #fb7185;
+  --status-err-soft: rgba(251, 113, 133, 0.16);
+
+  font-family: "Noto Sans", "Noto Sans SC", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif;
+  color: var(--ink-primary);
+}
+
+/* Additive display rule: forbid pure white opaque cards and dark drop shadows (ghosting / lens dirt) */
+.meta-display-hud .bg-white,
+.meta-display-hud .bg-white\/95,
+.meta-display-hud .bg-white\/90 {
+  background-color: var(--surface-card) !important;
+}
+
+.meta-display-hud .bg-emerald-50,
+.meta-display-hud .bg-sky-50,
+.meta-display-hud .bg-amber-50,
+.meta-display-hud .bg-rose-50,
+.meta-display-hud .bg-blue-50 {
+  background-color: var(--surface-muted) !important;
+}
+
+.meta-display-hud .text-amber-900,
+.meta-display-hud .text-amber-800 {
+  color: #fde68a !important;
+}
+
+.meta-display-hud .text-emerald-900,
+.meta-display-hud .text-emerald-800,
+.meta-display-hud .text-\[\#047857\] {
+  color: #86efac !important;
+}
+
+.meta-display-hud .text-sky-900,
+.meta-display-hud .text-sky-800 {
+  color: #93c5fd !important;
+}
+
+.meta-display-hud [class*="shadow-"] {
+  box-shadow: none !important;
+}
+
+/* Focus is the cursor: high-contrast directional focus ring for Neural Band / arrow navigation */
+.meta-display-hud button:focus-visible,
+.meta-display-hud input:focus-visible,
+.meta-display-hud select:focus-visible {
+  outline: 2px solid var(--uit-color-interactive-stroke-targeted) !important;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(82, 169, 255, 0.28) !important;
+}
+

@@ -410,8 +410,13 @@ export function LiveUiRenderer({
     blueprint.widgetPlan.widgets,
   ]);
 
-  const accent = ACCENT_HEX[blueprint.polish.accent] ?? "#1d4ed8";
-  const accentSoft = ACCENT_SOFT[blueprint.polish.accent] ?? "#eef3ff";
+  const isGlassesDevice = device === "glasses";
+  const accent = isGlassesDevice
+    ? "#52a9ff"
+    : (ACCENT_HEX[blueprint.polish.accent] ?? "#1d4ed8");
+  const accentSoft = isGlassesDevice
+    ? "rgba(82, 169, 255, 0.2)"
+    : (ACCENT_SOFT[blueprint.polish.accent] ?? "#eef3ff");
   const shell = QUADRANT_SHELLS[blueprint.intent.quadrantAssessment.quadrant];
   const isInlineCard =
     blueprint.layoutPlan.viewport === "inline_card" ||
@@ -462,7 +467,7 @@ export function LiveUiRenderer({
           <div className="flex flex-col gap-2">
             <h3
               className={`font-semibold tracking-tight text-[var(--ink-primary)] ${
-                isEditorial ? "text-[18px]" : "text-[15.5px]"
+                isEditorial || isGlassesDevice ? "text-[18px]" : "text-[15.5px]"
               }`}
             >
               {typeof data.title === "string" && data.title.trim()
@@ -524,16 +529,18 @@ export function LiveUiRenderer({
                   {m.label}
                 </div>
                 <div
-                  className="mt-1 font-mono text-[16px] font-semibold tracking-tight"
+                  className={`mt-1 font-mono font-semibold tracking-tight ${
+                    isGlassesDevice ? "text-[20px]" : "text-[16px]"
+                  }`}
                   style={{
                     color:
                       m.tone === "accent"
                         ? accent
                         : m.tone === "positive"
-                          ? "#047857"
+                          ? "var(--status-ok)"
                           : m.tone === "warning"
-                            ? "#b45309"
-                            : "#171717",
+                            ? "var(--status-warn)"
+                            : "var(--ink-primary)",
                   }}
                 >
                   {m.value}
@@ -1813,9 +1820,48 @@ export function LiveUiRenderer({
               ? "iphone-18-pro-frame"
               : undefined
         }
+        onKeyDown={
+          isGlassesViewport
+            ? (e) => {
+                if (
+                  e.key !== "ArrowDown" &&
+                  e.key !== "ArrowUp" &&
+                  e.key !== "ArrowRight" &&
+                  e.key !== "ArrowLeft"
+                ) {
+                  return;
+                }
+                const target = e.target as HTMLElement | null;
+                if (
+                  target &&
+                  target.tagName === "INPUT" &&
+                  (e.key === "ArrowLeft" || e.key === "ArrowRight")
+                ) {
+                  return;
+                }
+                const container = e.currentTarget;
+                const focusables = Array.from(
+                  container.querySelectorAll<HTMLElement>(
+                    'button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]',
+                  ),
+                ).filter((el) => el.offsetParent !== null);
+                if (focusables.length === 0) return;
+                e.preventDefault();
+                const currentIdx = target ? focusables.indexOf(target) : -1;
+                const delta =
+                  e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1;
+                const nextIdx =
+                  currentIdx === -1
+                    ? 0
+                    : (currentIdx + delta + focusables.length) %
+                      focusables.length;
+                focusables[nextIdx]?.focus();
+              }
+            : undefined
+        }
         className={`mx-auto flex w-full flex-col transition-all duration-200 ${
           isGlassesViewport
-            ? "max-w-[440px] rounded-[24px] border border-emerald-500/40 bg-[#0b1220] p-4 shadow-[0_14px_34px_rgba(11,18,32,0.26)]"
+            ? "meta-display-hud max-w-[480px] rounded-[26px] border border-white/20 bg-black p-4 text-[14px]"
             : device === "mobile"
               ? "max-w-[396px] rounded-[30px] border-2 border-neutral-800/85 bg-white p-3.5 shadow-[0_12px_28px_rgba(23,23,23,0.12)]"
               : isInlineCard
@@ -1823,22 +1869,22 @@ export function LiveUiRenderer({
                 : "w-full"
         } ${
           isGlassesViewport
-            ? "gap-2.5"
+            ? "gap-3"
             : blueprint.polish.density === "spacious"
               ? "gap-4"
               : "gap-3"
         }`}
       >
         {isGlassesViewport ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-400/25 bg-emerald-950/55 px-3 py-1.5 text-[10.5px] text-emerald-200">
-            <span className="inline-flex items-center gap-1.5 font-mono font-medium">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              <Camera className="h-3 w-3 text-emerald-300" />
-              Meta Display · 12MP RGB · 600×600 · 20°
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/15 bg-[#14171d] px-3.5 py-2 text-[12px] text-[#edf2f7]">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <span className="h-2 w-2 rounded-full bg-[#52a9ff]" />
+              <Camera className="h-3.5 w-3.5 text-[#52a9ff]" />
+              Meta Display · 600×600 加色光学 HUD
             </span>
-            <span className="inline-flex items-center gap-1 font-mono text-[10px] text-emerald-300/90">
-              <Mic className="h-3 w-3" />
-              Neural Band sEMG · 6 麦
+            <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[#a7b3c2]">
+              <Mic className="h-3 w-3 text-[#52a9ff]" />
+              ↑↓←→ 焦点 · Enter 捏合
             </span>
           </div>
         ) : device === "mobile" ? (
@@ -1907,12 +1953,14 @@ export function LiveUiRenderer({
                             }
                           : undefined
                       }
-                      className={`cursor-pointer rounded-xl transition-all ${
+                      className={`cursor-pointer transition-all ${
+                        isGlassesViewport ? "rounded-2xl" : "rounded-xl"
+                      } ${
                         isAlert
                           ? ""
                           : `border ${
                               isGlassesViewport
-                                ? "bg-white/95 border-emerald-200/70 p-3"
+                                ? "border-white/15 bg-[#14171d] p-3.5"
                                 : `bg-white ${
                                     blueprint.polish.density === "spacious"
                                       ? "p-4"
@@ -1922,7 +1970,7 @@ export function LiveUiRenderer({
                       } ${
                         isSelected && !isAlert
                           ? isGlassesViewport
-                            ? "ring-2 ring-emerald-400/60"
+                            ? "border-[#52a9ff] ring-2 ring-[#52a9ff]/45"
                             : "ring-2 ring-[var(--accent-cobalt)]/25"
                           : !isAlert && !isGlassesViewport
                             ? "border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
@@ -1934,12 +1982,18 @@ export function LiveUiRenderer({
                       widget.componentType !== "tab_switcher" &&
                       widget.componentType !== "action_bar" ? (
                         <div className="mb-2.5 flex items-center justify-between gap-2">
-                          <span className="text-[12px] font-semibold text-[var(--ink-primary)]">
+                          <span
+                            className={`font-semibold text-[var(--ink-primary)] ${
+                              isGlassesViewport ? "text-[14px]" : "text-[12px]"
+                            }`}
+                          >
                             {widget.title}
                           </span>
-                          <span className="font-mono text-[9.5px] text-[var(--ink-muted)]">
-                            {widget.componentType}
-                          </span>
+                          {!isGlassesViewport ? (
+                            <span className="font-mono text-[9.5px] text-[var(--ink-muted)]">
+                              {widget.componentType}
+                            </span>
+                          ) : null}
                         </div>
                       ) : null}
 
@@ -1986,9 +2040,11 @@ export function LiveUiRenderer({
         ) : null}
 
         {isGlassesViewport ? (
-          <div className="mt-0.5 flex items-center justify-between border-t border-slate-700/70 pt-2 font-mono text-[10px] text-slate-400">
-            <span>Neural Band：轻捏确认 · 指尖滑动 · 旋腕微调</span>
-            <span>HUD {blueprint.widgetPlan.widgets.length}/4 · 5000nits</span>
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/15 bg-[#14171d] px-3.5 py-2 font-mono text-[11px] text-[#a7b3c2]">
+            <span>黑底=透明 · 深灰容器 · Noto Sans ≥16px · 系统 Back 返回</span>
+            <span className="text-[#edf2f7]">
+              HUD {blueprint.widgetPlan.widgets.length}/4 · 20° FOV
+            </span>
           </div>
         ) : device === "mobile" ? (
           <div className="mt-0.5 flex flex-col items-center gap-1.5 border-t border-[var(--border-hairline)] pt-2">
