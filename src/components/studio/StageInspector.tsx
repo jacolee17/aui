@@ -15,8 +15,13 @@ import {
   Check,
   Cpu,
   Loader2,
+  Monitor,
+  Glasses,
+  Smartphone,
+  Camera,
 } from "lucide-react";
 import { WIDGET_CATALOG_MAP } from "@/lib/catalog/components";
+import { HARDWARE_SCENARIOS } from "@/lib/catalog/hardware";
 import { QUADRANT_SHELLS } from "@/lib/catalog/quadrants";
 import type {
   IntegrityReport,
@@ -321,159 +326,282 @@ export function StageInspector({
         ) : isCurrentTabPending && tabStage && pendingStageStatus ? (
           renderPendingStage(tabStage, pendingStageStatus)
         ) : activeTab === "intent" ? (
-          <div className="flex flex-col gap-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="rounded-full bg-[var(--accent-cobalt-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-cobalt)]">
-                  {QUADRANT_SHELLS[blueprint.intent.quadrantAssessment.quadrant].shortLabel}
-                </span>
-                <span className="rounded border border-[var(--border-hairline)] bg-[var(--surface-muted)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--ink-secondary)]">
-                  {blueprint.intent.primaryIntent}
-                </span>
-              </div>
-              <button
-                id="rerun-from-widgets-btn"
-                type="button"
-                disabled={isRunning}
-                onClick={() => onRerunFrom("widgets")}
-                className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-cobalt-border)] bg-[var(--accent-cobalt-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-cobalt)] hover:bg-[#e1ebff] disabled:opacity-50"
-              >
-                <RotateCcw className="h-3 w-3" />
-                重跑 2→3
-              </button>
-            </div>
-
-            <TelemetryStrip telemetry={blueprint.telemetry.intent} />
-            <ReasoningDisclosure text={blueprint.reasoning.intent} />
-
-            {viewMode === "json" ? (
-              <textarea
-                id="intent-json-editor"
-                value={intentDraftJson}
-                onChange={(e) => onIntentDraftChange(e.target.value)}
-                spellCheck={false}
-                rows={18}
-                className="w-full rounded-lg border border-[var(--border-strong)] bg-[#faf9f6] p-3 font-mono text-[11px] leading-relaxed text-[var(--ink-primary)] focus:border-[var(--accent-cobalt)] focus:outline-none"
-              />
-            ) : (
-              <>
-                <QuadrantMatrix
-                  efficiencyScore={blueprint.intent.quadrantAssessment.efficiencyScore}
-                  contentScore={blueprint.intent.quadrantAssessment.contentScore}
-                  quadrant={blueprint.intent.quadrantAssessment.quadrant}
-                />
-
-                <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] p-3 text-[12px]">
-                  <div className="font-semibold text-[var(--ink-primary)]">
-                    固定大框架：{QUADRANT_SHELLS[blueprint.intent.quadrantAssessment.quadrant].shellName}
+          (() => {
+            const hwAdapt = blueprint.intent.hardwareAdaptation;
+            const hwId =
+              hwAdapt?.hardware ?? blueprint.hardwareScenario ?? "default";
+            const hwSpec = HARDWARE_SCENARIOS[hwId];
+            return (
+              <div className="flex flex-col gap-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded-full bg-[var(--accent-cobalt-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-cobalt)]">
+                      {QUADRANT_SHELLS[blueprint.intent.quadrantAssessment.quadrant].shortLabel}
+                    </span>
+                    <span
+                      id="inspector-hardware-pill"
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
+                        hwId === "ai_glasses_rgb"
+                          ? "border-[#a7f3d0] bg-[#ecfdf5] text-[#047857]"
+                          : hwId === "smartphone"
+                            ? "border-[var(--accent-cobalt-border)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]"
+                            : "border-[var(--border-hairline)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]"
+                      }`}
+                    >
+                      {hwId === "ai_glasses_rgb" ? (
+                        <Glasses className="h-3 w-3" />
+                      ) : hwId === "smartphone" ? (
+                        <Smartphone className="h-3 w-3" />
+                      ) : (
+                        <Monitor className="h-3 w-3" />
+                      )}
+                      {hwSpec.shortLabel}
+                    </span>
+                    <span className="rounded border border-[var(--border-hairline)] bg-[var(--surface-muted)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--ink-secondary)]">
+                      {blueprint.intent.primaryIntent}
+                    </span>
                   </div>
-                  <p className="mt-1 leading-relaxed text-[var(--ink-secondary)]">
-                    {blueprint.intent.quadrantAssessment.quadrantRationale}
-                  </p>
-                  <div className="mt-1.5 space-y-0.5 text-[11px] text-[var(--ink-muted)]">
-                    <div>• 效率打分：{blueprint.intent.quadrantAssessment.efficiencyReason}</div>
-                    <div>• 内容打分：{blueprint.intent.quadrantAssessment.contentReason}</div>
-                  </div>
+                  <button
+                    id="rerun-from-widgets-btn"
+                    type="button"
+                    disabled={isRunning}
+                    onClick={() => onRerunFrom("widgets")}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-cobalt-border)] bg-[var(--accent-cobalt-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-cobalt)] hover:bg-[#e1ebff] disabled:opacity-50"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    重跑 2→3
+                  </button>
                 </div>
 
-                {/* 5 Questions Breakdown */}
-                <div className="space-y-2">
-                  <h3 className="text-[12px] font-semibold text-[var(--ink-primary)]">
-                    五问任务拆解
-                  </h3>
+                <TelemetryStrip telemetry={blueprint.telemetry.intent} />
+                <ReasoningDisclosure text={blueprint.reasoning.intent} />
 
-                  <div className="rounded-lg border border-[var(--border-hairline)] p-2.5 text-[12px]">
-                    <div className="font-mono text-[10px] text-[var(--ink-muted)]">Q1 · 要解决的问题</div>
-                    <div className="mt-0.5 text-[var(--ink-primary)]">
-                      {blueprint.intent.fiveQuestions.coreProblem}
-                    </div>
-                  </div>
+                {viewMode === "json" ? (
+                  <textarea
+                    id="intent-json-editor"
+                    value={intentDraftJson}
+                    onChange={(e) => onIntentDraftChange(e.target.value)}
+                    spellCheck={false}
+                    rows={18}
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[#faf9f6] p-3 font-mono text-[11px] leading-relaxed text-[var(--ink-primary)] focus:border-[var(--accent-cobalt)] focus:outline-none"
+                  />
+                ) : (
+                  <>
+                    <QuadrantMatrix
+                      efficiencyScore={blueprint.intent.quadrantAssessment.efficiencyScore}
+                      contentScore={blueprint.intent.quadrantAssessment.contentScore}
+                      quadrant={blueprint.intent.quadrantAssessment.quadrant}
+                    />
 
-                  <div className="rounded-lg border border-[var(--border-hairline)] p-2.5 text-[12px]">
-                    <div className="font-mono text-[10px] text-[var(--ink-muted)]">Q2 · 下一步要干嘛</div>
-                    <ul className="mt-1 space-y-0.5 text-[var(--ink-secondary)]">
-                      {blueprint.intent.fiveQuestions.nextActions.map((act, i) => (
-                        <li key={i}>• {act}</li>
-                      ))}
-                    </ul>
-                  </div>
+                    {/* Hardware Adaptation Reasoning Card */}
+                    {hwAdapt ? (
+                      <div
+                        id="hardware-adaptation-card"
+                        className={`rounded-lg border p-3 text-[12px] ${
+                          hwId === "ai_glasses_rgb"
+                            ? "border-[#a7f3d0] bg-[#f0fdf7]"
+                            : hwId === "smartphone"
+                              ? "border-[var(--accent-cobalt-border)] bg-[#f5f8ff]"
+                              : "border-[var(--border-hairline)] bg-[var(--surface-canvas)]"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink-primary)]">
+                            {hwId === "ai_glasses_rgb" ? (
+                              <Glasses className="h-3.5 w-3.5 text-[#047857]" />
+                            ) : hwId === "smartphone" ? (
+                              <Smartphone className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" />
+                            ) : (
+                              <Monitor className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+                            )}
+                            硬件特性与 Phase 1 推理适配 · {hwSpec.labelZh}
+                          </span>
+                          <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+                            {hwAdapt.hardware}
+                          </span>
+                        </div>
 
-                  <div className="rounded-lg border border-[var(--border-hairline)] p-2.5 text-[12px]">
-                    <div className="font-mono text-[10px] text-[var(--ink-muted)]">
-                      Q3 · 要确定啥（决定交互控件，共 {blueprint.intent.fiveQuestions.decisionsToMake.length} 项）
-                    </div>
-                    {blueprint.intent.fiveQuestions.decisionsToMake.length === 0 ? (
-                      <div className="mt-1 text-[11.5px] text-[var(--ink-muted)]">
-                        无可调决策变量，保持克制展示。
-                      </div>
-                    ) : (
-                      <div className="mt-1.5 space-y-1.5">
-                        {blueprint.intent.fiveQuestions.decisionsToMake.map((d) => (
-                          <div
-                            key={d.key}
-                            className="rounded border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-[11.5px]"
-                          >
-                            <div className="font-medium text-[var(--ink-primary)]">
-                              {d.question}{" "}
-                              <span className="font-mono text-[10px] text-[var(--accent-cobalt)]">
-                                ({d.key})
-                              </span>
-                            </div>
-                            <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                              范围：{d.optionsOrRange} → {d.impact}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="rounded-lg border border-[var(--border-hairline)] p-2.5 text-[12px]">
-                    <div className="font-mono text-[10px] text-[var(--ink-muted)]">Q4 · 要啥信息</div>
-                    <div className="mt-1 flex flex-wrap gap-1.5">
-                      {blueprint.intent.fiveQuestions.requiredInfo.map((info) => (
-                        <span
-                          key={info}
-                          className="rounded bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)]"
-                        >
-                          {info}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="rounded-lg border border-[var(--border-hairline)] p-2.5 text-[12px]">
-                    <div className="font-mono text-[10px] text-[var(--ink-muted)]">Q5 · 怎么获取 & 算力分工</div>
-                    <div className="mt-1.5 space-y-1.5">
-                      {blueprint.intent.fiveQuestions.acquisitionPlan.map((acq) => (
-                        <div
-                          key={acq.infoName}
-                          className="rounded border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-[11.5px]"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-1">
-                            <span className="font-medium text-[var(--ink-primary)]">
-                              {acq.infoName}
+                        <div className="mt-2 space-y-1.5 text-[11.5px]">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px] font-medium text-[var(--ink-muted)]">
+                              输入模态：
                             </span>
-                            <div className="flex gap-1 font-mono text-[10px]">
-                              <span className="rounded bg-white px-1.5 py-0.2 border border-[var(--border-hairline)] text-[var(--ink-secondary)]">
-                                {acq.channel}
+                            {hwAdapt.primaryInputModalities.map((mod) => (
+                              <span
+                                key={mod}
+                                className="rounded bg-white px-2 py-0.5 text-[10.5px] font-medium text-[var(--ink-primary)] border border-[var(--border-hairline)]"
+                              >
+                                {mod}
                               </span>
-                              <span className="rounded bg-[#eef3ff] px-1.5 py-0.2 text-[var(--accent-cobalt)]">
-                                {acq.runtime}
-                              </span>
-                            </div>
+                            ))}
                           </div>
-                          <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                            {acq.detail}
+
+                          <div className="flex flex-wrap items-start gap-1.5">
+                            <span className="mt-0.5 text-[11px] font-medium text-[var(--ink-muted)]">
+                              传感器感知：
+                            </span>
+                            {hwAdapt.sensorInputs.length > 0 ? (
+                              <div className="flex flex-1 flex-wrap gap-1.5">
+                                {hwAdapt.sensorInputs.map((sensor) => (
+                                  <span
+                                    key={sensor}
+                                    className="inline-flex items-center gap-1 rounded border border-[#a7f3d0] bg-white px-2 py-0.5 text-[10.5px] text-[#047857]"
+                                  >
+                                    <Camera className="h-3 w-3 shrink-0" />
+                                    {sensor}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-[var(--ink-muted)]">
+                                无额外硬件传感器（键鼠精准录入）
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="text-[11px] text-[var(--ink-secondary)]">
+                            <span className="font-medium text-[var(--ink-muted)]">
+                              显示约束：
+                            </span>
+                            {hwAdapt.displayConstraint}
+                          </div>
+                          <div className="text-[11px] text-[var(--ink-secondary)]">
+                            <span className="font-medium text-[var(--ink-muted)]">
+                              象限收敛：
+                            </span>
+                            {hwAdapt.quadrantShiftNote}
                           </div>
                         </div>
-                      ))}
+                      </div>
+                    ) : null}
+
+                    <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] p-3 text-[12px]">
+                      <div className="font-semibold text-[var(--ink-primary)]">
+                        固定大框架：{QUADRANT_SHELLS[blueprint.intent.quadrantAssessment.quadrant].shellName}
+                      </div>
+                      <p className="mt-1 leading-relaxed text-[var(--ink-secondary)]">
+                        {blueprint.intent.quadrantAssessment.quadrantRationale}
+                      </p>
+                      <div className="mt-1.5 space-y-0.5 text-[11px] text-[var(--ink-muted)]">
+                        <div>• 效率打分：{blueprint.intent.quadrantAssessment.efficiencyReason}</div>
+                        <div>• 内容打分：{blueprint.intent.quadrantAssessment.contentReason}</div>
+                      </div>
                     </div>
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
+
+                    {/* 5 Questions Breakdown */}
+                    <div className="space-y-2">
+                      <h3 className="text-[12px] font-semibold text-[var(--ink-primary)]">
+                        五问任务拆解
+                      </h3>
+
+                      <div className="rounded-lg border border-[var(--border-hairline)] p-2.5 text-[12px]">
+                        <div className="font-mono text-[10px] text-[var(--ink-muted)]">Q1 · 要解决的问题</div>
+                        <div className="mt-0.5 text-[var(--ink-primary)]">
+                          {blueprint.intent.fiveQuestions.coreProblem}
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg border border-[var(--border-hairline)] p-2.5 text-[12px]">
+                        <div className="font-mono text-[10px] text-[var(--ink-muted)]">Q2 · 下一步要干嘛</div>
+                        <ul className="mt-1 space-y-0.5 text-[var(--ink-secondary)]">
+                          {blueprint.intent.fiveQuestions.nextActions.map((act, i) => (
+                            <li key={i}>• {act}</li>
+                          ))}
+                        </ul>
+                      </div>
+
+                      <div className="rounded-lg border border-[var(--border-hairline)] p-2.5 text-[12px]">
+                        <div className="font-mono text-[10px] text-[var(--ink-muted)]">
+                          Q3 · 要确定啥（决定交互控件，共 {blueprint.intent.fiveQuestions.decisionsToMake.length} 项）
+                        </div>
+                        {blueprint.intent.fiveQuestions.decisionsToMake.length === 0 ? (
+                          <div className="mt-1 text-[11.5px] text-[var(--ink-muted)]">
+                            无可调决策变量，保持克制展示。
+                          </div>
+                        ) : (
+                          <div className="mt-1.5 space-y-1.5">
+                            {blueprint.intent.fiveQuestions.decisionsToMake.map((d) => (
+                              <div
+                                key={d.key}
+                                className="rounded border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-[11.5px]"
+                              >
+                                <div className="font-medium text-[var(--ink-primary)]">
+                                  {d.question}{" "}
+                                  <span className="font-mono text-[10px] text-[var(--accent-cobalt)]">
+                                    ({d.key})
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                                  范围：{d.optionsOrRange} → {d.impact}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="rounded-lg border border-[var(--border-hairline)] p-2.5 text-[12px]">
+                        <div className="font-mono text-[10px] text-[var(--ink-muted)]">Q4 · 要啥信息</div>
+                        <div className="mt-1 flex flex-wrap gap-1.5">
+                          {blueprint.intent.fiveQuestions.requiredInfo.map((info) => (
+                            <span
+                              key={info}
+                              className="rounded bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)]"
+                            >
+                              {info}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg border border-[var(--border-hairline)] p-2.5 text-[12px]">
+                        <div className="font-mono text-[10px] text-[var(--ink-muted)]">Q5 · 怎么获取 & 算力分工</div>
+                        <div className="mt-1.5 space-y-1.5">
+                          {blueprint.intent.fiveQuestions.acquisitionPlan.map((acq) => (
+                            <div
+                              key={acq.infoName}
+                              className="rounded border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-[11.5px]"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-1">
+                                <span className="font-medium text-[var(--ink-primary)]">
+                                  {acq.infoName}
+                                </span>
+                                <div className="flex gap-1 font-mono text-[10px]">
+                                  <span
+                                    className={`rounded px-1.5 py-0.2 border ${
+                                      acq.channel === "camera_vision"
+                                        ? "border-[#a7f3d0] bg-[#ecfdf5] text-[#047857] font-semibold"
+                                        : acq.channel === "device_sensor"
+                                          ? "border-[#fde68a] bg-[#fffbeb] text-[#b45309] font-semibold"
+                                          : "border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)]"
+                                    }`}
+                                  >
+                                    {acq.channel}
+                                  </span>
+                                  <span
+                                    className={`rounded px-1.5 py-0.2 ${
+                                      acq.runtime === "edge_vlm"
+                                        ? "bg-[#ecfdf5] text-[#047857] font-semibold"
+                                        : "bg-[#eef3ff] text-[var(--accent-cobalt)]"
+                                    }`}
+                                  >
+                                    {acq.runtime}
+                                  </span>
+                                </div>
+                              </div>
+                              <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                                {acq.detail}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })()
         ) : activeTab === "widgets" ? (
           <div className="flex flex-col gap-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">

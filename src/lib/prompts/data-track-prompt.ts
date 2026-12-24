@@ -136,11 +136,18 @@ export function buildDataTrackPrompt(
         w.componentType !== "header_summary",
     )
     .map((w) => w.id);
+  const hwId = intent.hardwareAdaptation?.hardware ?? "default";
+  const hwHint =
+    hwId === "ai_glasses_rgb"
+      ? `\n目标硬件：带 RGB Camera 的 AI 眼镜 HUD（文案极致简短便于抬头扫读；若含视觉传感器感知项，请在标题/指标中自然体现第一视角 RGB 识别结果，如“镜头识别”“估重/计数”，避免手填长表单）`
+      : hwId === "smartphone"
+        ? `\n目标硬件：手机竖屏移动端（文案精炼适合 390px 单列竖屏与单手拇指操作，可体现定位或拍照识图辅助）`
+        : "";
 
   return {
     system: needsDynamic ? DYNAMIC_SYSTEM_PROMPT : STATIC_SYSTEM_PROMPT,
     user: `需求：${userPrompt}
-标题：${intent.taskTitle} | 象限：${intent.quadrantAssessment.quadrant} | 引擎：${needsDynamic ? "browser_js (必须产出 computeScript)" : widgetPlan.dataContract.computeEngine}
+标题：${intent.taskTitle} | 象限：${intent.quadrantAssessment.quadrant} | 引擎：${needsDynamic ? "browser_js (必须产出 computeScript)" : widgetPlan.dataContract.computeEngine}${hwHint}
 状态键（三处键名必须逐字一致）：${JSON.stringify(widgetPlan.stateModel.map((s) => ({ k: s.key, t: s.valueType, d: s.defaultValue })))}
 控件（共 ${requiredIds.length} 个，全部必须逐一产出）：${JSON.stringify(
       widgetPlan.widgets.map((w) => ({

@@ -1,3 +1,4 @@
+import type { HardwareScenarioId } from "@/lib/catalog/hardware";
 import type { QuadrantId } from "@/lib/catalog/quadrants";
 import { IntentResultSchema, type IntentResult } from "@/lib/schemas/intent";
 import {
@@ -19,7 +20,7 @@ import type {
   ExecutionMode,
   IntegrityReport,
   ModelPreset,
-  PipelineRunRequest,
+  PipelineRunRequestInput,
   PipelineStreamEvent,
   PromptPair,
   PublicStudioConfig,
@@ -209,7 +210,7 @@ export function resolveAdaptiveStageConfig(
 }
 
 function buildStageConfigs(
-  req: PipelineRunRequest,
+  req: PipelineRunRequestInput,
   serverCfg: PublicStudioConfig,
 ): Record<StageName, StageModelConfig> {
   return {
@@ -269,7 +270,7 @@ export interface OrchestratorOptions {
 }
 
 export async function runPipelineStream(
-  req: PipelineRunRequest,
+  req: PipelineRunRequestInput,
   onEvent: (event: PipelineStreamEvent) => void,
   options: OrchestratorOptions = {},
 ): Promise<UiBlueprint> {
@@ -277,8 +278,12 @@ export async function runPipelineStream(
   const serverCfg = resolveServerArkConfig();
   const hasKey = Boolean((options.apiKey ?? process.env.ARK_API_KEY)?.trim());
 
+  const providerMode = req.provider ?? "auto";
+  const startFrom = req.startFrom ?? "intent";
+  const hardwareScenario: HardwareScenarioId = req.hardwareScenario ?? "default";
+
   let provider: ResolvedProvider;
-  if (req.provider === "ark") {
+  if (providerMode === "ark") {
     if (!hasKey) {
       throw new ArkApiError(
         "当前选择了「火山方舟 Ark」模式，但尚未配置 ARK_API_KEY。请在右上角「模型配置」中直接粘贴 API Key（仅存本机浏览器），或在项目根目录 .env.local 中添加后重启服务。",
@@ -287,7 +292,7 @@ export async function runPipelineStream(
       );
     }
     provider = "ark";
-  } else if (req.provider === "mock") {
+  } else if (providerMode === "mock") {
     provider = "mock";
   } else {
     provider = hasKey ? "ark" : "mock";
@@ -490,7 +495,7 @@ export async function runPipelineStream(
         const code = err instanceof ArkApiError ? err.code : "DATA_TRACK_ERROR";
         const elapsed = Math.max(1, Date.now() - start);
         return {
-          payload: resolveMockDataTrack(req.prompt),
+          payload: resolveMockDataTrack(req.prompt, hardwareScenario, wp),
           latencyMs: elapsed,
           telemetry: {
             provider: "mock",
@@ -510,7 +515,7 @@ export async function runPipelineStream(
       model: `${wp.dataContract.computeEngine} + polish`,
     });
     return {
-      payload: resolveMockDataTrack(req.prompt),
+      payload: resolveMockDataTrack(req.prompt, hardwareScenario, wp),
       latencyMs: Math.max(1, Date.now() - start),
     };
   };
@@ -581,13 +586,13 @@ export async function runPipelineStream(
 
   const useTurbo2Hop =
     executionMode === "turbo_2hop" &&
-    req.startFrom === "intent" &&
+    startFrom === "intent" &&
     !req.overrideIntent &&
     !req.overrideWidgetPlan;
 
   if (useTurbo2Hop) {
     // Hop 1: Ultra-compact Wire JSON call hydrated deterministically into intent + widgetPlan + layoutPlan
-    const turboPrompt = buildTurboPlanPrompt(req.prompt);
+    const turboPrompt = buildTurboPlanPrompt(req.prompt, hardwareScenario);
     const turboCfg: StageModelConfig = {
       ...stageConfigs.widgets,
       thinkingMode: adaptiveThinking ? "disabled" : stageConfigs.widgets.thinkingMode,
@@ -611,7 +616,7 @@ export async function runPipelineStream(
         apiKey: options.apiKey,
         fetchImpl: options.fetchImpl,
       });
-      let hydrated = hydrateTurboWire(turboRes.data);
+      let hydrated = hydrateTurboWire(turboRes.data, hardwareScenario);
       intent = hydrated.intent;
       widgetPlan = hydrated.widgetPlan;
       layoutPlan = hydrated.layoutPlan;
@@ -638,7 +643,7 @@ export async function runPipelineStream(
           apiKey: options.apiKey,
           fetchImpl: options.fetchImpl,
         });
-        hydrated = hydrateTurboWire(turboRes.data);
+        hydrated = hydrateTurboWire(turboRes.data, hardwareScenario);
         intent = hydrated.intent;
         widgetPlan = hydrated.widgetPlan;
         layoutPlan = hydrated.layoutPlan;
@@ -669,9 +674,20 @@ export async function runPipelineStream(
         reasoningMap.intent = turboRes.reasoningContent;
       }
     } else {
-      const intentRes = await runMockIntent(req.prompt, turboCfg, mockDelay);
+      const intentRes = await runMockIntent(
+        req.prompt,
+        turboCfg,
+        mockDelay,
+        hardwareScenario,
+      );
       intent = intentRes.data;
-      const mergedMock = await runMockMergedPlan(req.prompt, intent, turboCfg, mockDelay);
+      const mergedMock = await runMockMergedPlan(
+        req.prompt,
+        intent,
+        turboCfg,
+        mockDelay,
+        hardwareScenario,
+      );
       widgetPlan = mergedMock.widgetPlan;
       layoutPlan = mergedMock.layoutPlan;
       integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan);
@@ -728,11 +744,11 @@ export async function runPipelineStream(
     polishTelemetry = polishRes.telemetry;
     assemblyLatencyMs = Math.max(1, Date.now() - hop2Start);
   } else {
-    // Stage 1: 5-Question + 2x2 Quadrant Routing
-    const intentPrompt = buildIntentPrompt(req.prompt);
+    // Stage 1: Hardware-aware 5-Question + 2x2 Quadrant Routing
+    const intentPrompt = buildIntentPrompt(req.prompt, hardwareScenario);
     promptsMap.intent = intentPrompt;
 
-    if (req.startFrom !== "intent" && req.overrideIntent) {
+    if (startFrom !== "intent" && req.overrideIntent) {
       intent = IntentResultSchema.parse(req.overrideIntent);
       const t = makeReusedTelemetry(
         provider,
@@ -756,7 +772,12 @@ export async function runPipelineStream(
               apiKey: options.apiKey,
               fetchImpl: options.fetchImpl,
             })
-          : await runMockIntent(req.prompt, stageConfigs.intent, mockDelay);
+          : await runMockIntent(
+              req.prompt,
+              stageConfigs.intent,
+              mockDelay,
+              hardwareScenario,
+            );
 
       intent = res.data;
       telemetryMap.intent = res.telemetry;
@@ -772,8 +793,10 @@ export async function runPipelineStream(
       });
     }
 
+    const effectiveHardware: HardwareScenarioId =
+      intent.hardwareAdaptation?.hardware ?? hardwareScenario;
     const quadrant = intent.quadrantAssessment.quadrant;
-    const useMerged = executionMode === "fast_merged" && req.startFrom !== "layout";
+    const useMerged = executionMode === "fast_merged" && startFrom !== "layout";
 
     if (useMerged) {
       // Hop 2: Merged Stage 2 + Stage 3 single structured call
@@ -850,6 +873,7 @@ export async function runPipelineStream(
           intent,
           mergedCfg,
           mockDelay + 40,
+          effectiveHardware,
         );
         widgetPlan = mergedMock.widgetPlan;
         layoutPlan = mergedMock.layoutPlan;
@@ -902,7 +926,7 @@ export async function runPipelineStream(
         adaptiveThinking,
       );
 
-      if (req.startFrom === "layout" && req.overrideWidgetPlan) {
+      if (startFrom === "layout" && req.overrideWidgetPlan) {
         widgetPlan = WidgetPlanResultSchema.parse(req.overrideWidgetPlan);
         const t = makeReusedTelemetry(
           provider,
@@ -926,7 +950,13 @@ export async function runPipelineStream(
                 apiKey: options.apiKey,
                 fetchImpl: options.fetchImpl,
               })
-            : await runMockWidgets(req.prompt, intent, widgetsCfg, mockDelay + 40);
+            : await runMockWidgets(
+                req.prompt,
+                intent,
+                widgetsCfg,
+                mockDelay + 40,
+                effectiveHardware,
+              );
 
         widgetPlan = res.data;
         telemetryMap.widgets = res.telemetry;
@@ -966,7 +996,14 @@ export async function runPipelineStream(
               apiKey: options.apiKey,
               fetchImpl: options.fetchImpl,
             })
-          : runMockLayout(req.prompt, intent, widgetPlan, layoutCfg, mockDelay + 20),
+          : runMockLayout(
+              req.prompt,
+              intent,
+              widgetPlan,
+              layoutCfg,
+              mockDelay + 20,
+              effectiveHardware,
+            ),
         fetchDataTrack(intent, widgetPlan),
       ]);
 
@@ -994,6 +1031,8 @@ export async function runPipelineStream(
   }
 
   const quadrant = intent.quadrantAssessment.quadrant;
+  const resolvedHardware: HardwareScenarioId =
+    intent.hardwareAdaptation?.hardware ?? hardwareScenario;
   const markdownSpec = buildMarkdownSpec(
     intent,
     widgetPlan,
@@ -1033,6 +1072,7 @@ export async function runPipelineStream(
     generatedAt: new Date().toISOString(),
     prompt: req.prompt,
     provider,
+    hardwareScenario: resolvedHardware,
     executionMode,
     adaptiveThinking,
     llmPolish,
@@ -1057,7 +1097,7 @@ export async function runPipelineStream(
 }
 
 export async function runPipeline(
-  req: PipelineRunRequest,
+  req: PipelineRunRequestInput,
   options: OrchestratorOptions = {},
 ): Promise<UiBlueprint> {
   return runPipelineStream(req, () => {}, options);

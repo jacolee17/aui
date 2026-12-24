@@ -1,3 +1,4 @@
+import { HARDWARE_SCENARIOS } from "@/lib/catalog/hardware";
 import { QUADRANT_SHELLS } from "@/lib/catalog/quadrants";
 import type { IntentResult } from "@/lib/schemas/intent";
 import type { WidgetPlanResult } from "@/lib/schemas/widgets";
@@ -7,15 +8,24 @@ export function buildLayoutSystemPrompt(intent?: IntentResult): string {
   const shellConstraint = intent
     ? (() => {
         const shell = QUADRANT_SHELLS[intent.quadrantAssessment.quadrant];
-        return `## 象限大框架硬约束
+        const hw =
+          HARDWARE_SCENARIOS[intent.hardwareAdaptation?.hardware ?? "default"];
+        const archetypes =
+          hw.id === "ai_glasses_rgb"
+            ? ["single_column_flow"]
+            : shell.allowedArchetypes;
+        const viewport =
+          hw.id === "ai_glasses_rgb" ? "inline_card" : shell.defaultViewport;
+        return `## 象限大框架 × 硬件布局硬约束
 - 当前象限：\`${shell.id}\`（${shell.shellName}）
-- \`archetype\` 必须选自：**${shell.allowedArchetypes.join(" | ")}**
-- 推荐 \`viewport\`：**${shell.defaultViewport}**`;
+- 目标硬件：**${hw.labelZh}**（\`${hw.id}\`）— ${hw.displayConstraints}
+- \`archetype\` 必须选自：**${archetypes.join(" | ")}**
+- 推荐 \`viewport\`：**${viewport}**${hw.id === "ai_glasses_rgb" ? "\n- AI 眼镜 HUD 强制所有槽位 `colSpan: 12` 单栏堆叠，禁止左右分栏或网格并排" : ""}`;
       })()
-    : "## 请遵守阶段 1 象限对应的允许布局原型";
+    : "## 请遵守阶段 1 象限与目标硬件对应的允许布局原型";
 
   return `你是 AUI（AI 生成动态界面系统）的阶段 3 规划器——「12 栅格排布引擎」。
-你的职责是在锁定的象限大框架内，将阶段 2 产出的所有控件精准落位到 12 栅格布局树中。
+你的职责是在锁定的象限大框架与目标硬件约束内，将阶段 2 产出的所有控件精准落位到 12 栅格布局树中。
 
 ${shellConstraint}
 

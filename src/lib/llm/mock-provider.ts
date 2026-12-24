@@ -1,4 +1,12 @@
-import { resolveQuadrantFromScores } from "@/lib/catalog/quadrants";
+import {
+  HARDWARE_SCENARIOS,
+  getDefaultHardwareAdaptation,
+  type HardwareScenarioId,
+} from "@/lib/catalog/hardware";
+import {
+  QUADRANT_SHELLS,
+  resolveQuadrantFromScores,
+} from "@/lib/catalog/quadrants";
 import {
   buildWaveBlueprint,
   matchEvalWave,
@@ -69,6 +77,7 @@ const TOKYO_BUNDLE: MockBundle = {
       quadrant: "Q2_WORKBENCH",
       quadrantRationale: "高效率×高内容复合旅行规划场景，锁定 Q2 标签页工作台。",
     },
+    hardwareAdaptation: getDefaultHardwareAdaptation("default"),
     entities: [
       { key: "destination", label: "目的地", value: "东京", editable: false },
       { key: "days", label: "天数", value: "3 天 2 晚", editable: true },
@@ -219,6 +228,7 @@ const PHONE_BUNDLE: MockBundle = {
       quadrant: "Q2_WORKBENCH",
       quadrantRationale: "高效率×高内容横评场景，锁定 Q2 对比矩阵框架。",
     },
+    hardwareAdaptation: getDefaultHardwareAdaptation("default"),
     entities: [
       { key: "price_range", label: "价格区间", value: "5000~7000 元", editable: true },
       { key: "candidate_count", label: "候选数量", value: "4 款", editable: false },
@@ -337,6 +347,7 @@ const MORTGAGE_BUNDLE: MockBundle = {
       quadrant: "Q1_TOOL",
       quadrantRationale: "典型高效率×低内容计算器，锁定 Q1 左参右果操控台。",
     },
+    hardwareAdaptation: getDefaultHardwareAdaptation("default"),
     entities: [
       { key: "principal_wan", label: "剩余本金", value: "150 万元", editable: true },
       { key: "rate_pct", label: "年化利率", value: "3.5%", editable: true },
@@ -451,6 +462,7 @@ const SCHEDULE_BUNDLE: MockBundle = {
       quadrant: "Q2_WORKBENCH",
       quadrantRationale: "高效率×高内容协作工作台，锁定 Q2 split_master_detail 原型。",
     },
+    hardwareAdaptation: getDefaultHardwareAdaptation("default"),
     entities: [
       { key: "timeframe", label: "周期", value: "下周", editable: false },
       { key: "tracks", label: "评审线", value: "需求 / 设计 / 技术", editable: true },
@@ -583,6 +595,7 @@ function buildAdaptiveMock(prompt: string): MockBundle {
           quadrant,
           quadrantRationale: "锁定 Q4 内联微卡片，避免过度渲染。",
         },
+        hardwareAdaptation: getDefaultHardwareAdaptation("default"),
         entities: [{ key: "topic", label: "核心主题", value: cleanPrompt.slice(0, 20), editable: false }],
         dataRequirements: [{ name: "核心解释", source: "llm_knowledge", description: "要点列表" }],
         suggestedInteractions: ["阅读简短结论"],
@@ -622,7 +635,7 @@ function buildAdaptiveMock(prompt: string): MockBundle {
           { widgetId: "w_notice", payloadJson: JSON.stringify({ severity: "info", title: "Q4 轻量路由生效", message: "评分位于低效率×低内容象限，仅渲染 2 个轻组件。" }) },
         ],
         computeScript: "",
-    pythonScript: "",
+        pythonScript: "",
         pythonOutputNote: "",
       },
     };
@@ -664,6 +677,7 @@ function buildAdaptiveMock(prompt: string): MockBundle {
         quadrant,
         quadrantRationale: `按二维评分自动锁定 ${quadrant} 大框架。`,
       },
+      hardwareAdaptation: getDefaultHardwareAdaptation("default"),
       entities: [{ key: "topic", label: "主题目标", value: shortTitle, editable: false }],
       dataRequirements: [{ name: "结构化内容", source: "llm_knowledge", description: "示例数据" }],
       suggestedInteractions: ["查看结构化内容并结合实际业务接入 ARK_API_KEY"],
@@ -718,33 +732,285 @@ function buildAdaptiveMock(prompt: string): MockBundle {
   };
 }
 
-function resolveBundle(prompt: string): MockBundle {
-  const wave = matchEvalWave(prompt);
-  if (wave) {
-    return {
-      match: () => true,
-      intent: wave.intent,
-      intentReasoning: wave.intentReasoning,
-      widgetPlan: wave.widgetPlan,
-      widgetReasoning: wave.widgetReasoning,
-      layoutPlan: wave.layoutPlan,
-      layoutReasoning: wave.layoutReasoning,
-      dataTrack: wave.dataTrack,
-    };
+function inferGlassesSensorDetail(prompt: string): string {
+  if (/羊肉|烤|做饭|食材|菜|配料|煮|吃/i.test(prompt)) {
+    return "第一视角 RGB 摄像头估测眼前羊肉分量/肥瘦比例与聚餐人数";
   }
-  return PRESET_BUNDLES.find((b) => b.match(prompt)) ?? buildAdaptiveMock(prompt);
+  if (/超市|牛奶|手机|商品|买|挑|比价|选/i.test(prompt)) {
+    return "第一视角 RGB 摄像头扫描货架商品价签与配料/规格标签 (OCR)";
+  }
+  if (/旅行|大理|东京|路线|景点|逛|天气/i.test(prompt)) {
+    return "第一视角 RGB 摄像头识别眼前地标/路牌，结合 GPS 自动获取位置";
+  }
+  return "第一视角 RGB 摄像头实时捕捉眼前实体状态与关键文字 (OCR)";
 }
 
-export function resolveMockDataTrack(prompt: string): DataTrackPayload {
-  const bundle = resolveBundle(prompt);
+function adaptBundleForHardware(
+  base: MockBundle,
+  prompt: string,
+  hardware: HardwareScenarioId,
+): MockBundle {
+  const bundle: MockBundle = {
+    match: base.match,
+    intent: structuredClone(base.intent),
+    intentReasoning: base.intentReasoning,
+    widgetPlan: structuredClone(base.widgetPlan),
+    widgetReasoning: base.widgetReasoning,
+    layoutPlan: structuredClone(base.layoutPlan),
+    layoutReasoning: base.layoutReasoning,
+    dataTrack: structuredClone(base.dataTrack),
+  };
+  if (hardware === "default") {
+    return bundle;
+  }
+
+  const hwSpec = HARDWARE_SCENARIOS[hardware];
+
+  if (hardware === "ai_glasses_rgb") {
+    const sensorDesc = inferGlassesSensorDetail(prompt);
+    const oldQuadrant = bundle.intent.quadrantAssessment.quadrant;
+    const trimmedDecisions = bundle.intent.fiveQuestions.decisionsToMake.slice(0, 1);
+    const hasDecision = trimmedDecisions.length > 0;
+    const newEff = hasDecision
+      ? Math.min(7, Math.max(6, bundle.intent.quadrantAssessment.efficiencyScore))
+      : Math.min(4, bundle.intent.quadrantAssessment.efficiencyScore);
+    const newCnt = Math.min(4, bundle.intent.quadrantAssessment.contentScore);
+    const newQuadrant = resolveQuadrantFromScores(newEff, newCnt, hasDecision);
+
+    bundle.intent.hardwareAdaptation = {
+      hardware: "ai_glasses_rgb",
+      primaryInputModalities: ["RGB 镜头视觉识别", "自然语音指令", "镜腿轻点/滑动"],
+      sensorInputs: [sensorDesc, "语音麦克风免手微调与定向语音播报"],
+      displayConstraint: "窄视场光学 HUD 单栏轻卡（≤4 模块），禁用手填表单与宽表",
+      quadrantShiftNote: `眼镜 HUD 压低内容密度并以 RGB 视觉替代手填，从 ${oldQuadrant} 收敛为 ${newQuadrant} 轻量 HUD`,
+    };
+    bundle.intent.fiveQuestions.nextActions = [
+      "镜头扫一眼确认 RGB 识别初值",
+      "语音一句或镜腿轻滑微调关键项",
+    ];
+    bundle.intent.fiveQuestions.decisionsToMake = trimmedDecisions;
+    bundle.intent.fiveQuestions.acquisitionPlan = [
+      {
+        infoName: "第一视角场景与实物特征",
+        channel: "camera_vision",
+        runtime: "edge_vlm",
+        detail: sensorDesc,
+      },
+      ...bundle.intent.fiveQuestions.acquisitionPlan
+        .filter((a) => a.channel !== "camera_vision")
+        .slice(0, 2),
+    ];
+    bundle.intent.quadrantAssessment = {
+      efficiencyScore: newEff,
+      efficiencyReason: hasDecision
+        ? "保留 1 项语音/镜腿快调变量，其余由 RGB 视觉自动感知。"
+        : "免手扫读直出结论，无需手动调参。",
+      contentScore: newCnt,
+      contentReason: "AI 眼镜窄视场 HUD 严格压低信息复杂度，一眼扫读。",
+      quadrant: newQuadrant,
+      quadrantRationale: `按 AI 眼镜光学 HUD 约束收敛至 ${newQuadrant}（≤4 轻量模块）。`,
+    };
+    bundle.intentReasoning = `[AI 眼镜 · RGB] ${sensorDesc}；效率 ${newEff} × 内容 ${newCnt} → 收敛至 ${newQuadrant} 单栏 HUD。`;
+
+    // Keep at most 4 (or 3 for Q4_CARD) HUD-safe widgets without avoidWidgets
+    const maxHud = newQuadrant === "Q4_CARD" ? 3 : 4;
+    const safeWidgets = bundle.widgetPlan.widgets.filter(
+      (w) => !hwSpec.avoidWidgets.includes(w.componentType),
+    );
+    const prioritized = [...safeWidgets].sort((a, b) => {
+      const rank = (type: string) => {
+        if (type === "header_summary") return 0;
+        if (type === "kpi_metric_row") return 1;
+        if (type === "segmented_toggle") return 2;
+        if (type === "alert_callout" || type === "step_progress") return 3;
+        if (type === "checklist_panel" || type === "key_value_details") return 4;
+        if (type === "parameter_slider") return 5;
+        return 6;
+      };
+      return rank(a.componentType) - rank(b.componentType);
+    });
+    const keptWidgets = prioritized.slice(0, Math.max(1, maxHud));
+    const keptIds = new Set(keptWidgets.map((w) => w.id));
+    const usedStateKeys = new Set<string>();
+    for (const w of keptWidgets) {
+      for (const k of w.readsState) usedStateKeys.add(k);
+      for (const k of w.writesState) usedStateKeys.add(k);
+    }
+    const keptStateModel = bundle.widgetPlan.stateModel.filter((s) =>
+      usedStateKeys.has(s.key),
+    );
+    const declaredKeys = new Set(keptStateModel.map((s) => s.key));
+    for (const w of keptWidgets) {
+      w.readsState = w.readsState.filter((k) => declaredKeys.has(k));
+      w.writesState = w.writesState.filter((k) => declaredKeys.has(k));
+    }
+    bundle.widgetPlan.widgets = keptWidgets;
+    bundle.widgetPlan.stateModel = keptStateModel;
+    bundle.widgetPlan.dataContract.outputFields =
+      bundle.widgetPlan.dataContract.outputFields
+        .map((f) => ({
+          ...f,
+          consumedByWidgets: f.consumedByWidgets.filter((id) => keptIds.has(id)),
+        }))
+        .filter((f) => f.consumedByWidgets.length > 0);
+    bundle.widgetPlan.summary = `AI 眼镜 RGB HUD 轻卡，仅保留 ${keptWidgets.length} 个免手扫读模块。`;
+    bundle.widgetPlan.omittedConsiderations = [
+      "已按 AI 眼镜窄视场剔除宽表、手填表单与多栏复杂图，改用 RGB 视觉采集与语音播报。",
+    ];
+    bundle.widgetReasoning = `[AI 眼镜 · RGB] 裁剪为 ${keptWidgets.length} 个 HUD 适配件，避开 ${hwSpec.avoidWidgets.join("/")}。`;
+
+    bundle.layoutPlan = {
+      archetype: "single_column_flow",
+      viewport: "inline_card",
+      gridColumns: 12,
+      sections: [
+        {
+          id: "sec_glasses_hud",
+          title: "AI 眼镜第一视角 HUD",
+          role: "primary_workspace",
+          layoutType: "stack",
+          slots: keptWidgets.map((w, idx) => ({
+            widgetId: w.id,
+            colSpan: 12,
+            rowSpan: 1,
+            minHeight: "sm",
+            emphasis: idx === 1 ? "hero" : "normal",
+            notes: w.title,
+          })),
+        },
+      ],
+      designNotes: "AI 眼镜单栏 HUD 轻卡排布（全部 12 列堆叠），一眼扫读零遮挡。",
+      responsiveRules: ["AI 眼镜光学 HUD：单栏 12 列高对比卡片，语音与镜腿免手切换"],
+    };
+    bundle.layoutReasoning = `[AI 眼镜 · RGB] 锁定 single_column_flow + inline_card 单栏 HUD。`;
+    return bundle;
+  }
+
+  // smartphone
+  bundle.intent.hardwareAdaptation = {
+    hardware: "smartphone",
+    primaryInputModalities: ["单手拇指触控", "后置拍照/扫码识图", "一键勾选与分享"],
+    sensorInputs: ["GPS 实时定位上下文", "后置相机拍照识图/OCR 辅助"],
+    displayConstraint: "390px 竖屏单列紧凑卡片（3~6 模块），拒绝宽屏多列矩阵",
+    quadrantShiftNote: "手机单手竖屏压缩过密多栏，优先拇指滑块/短胶囊与竖屏卡片流",
+  };
+  bundle.intent.fiveQuestions.nextActions = [
+    ...bundle.intent.fiveQuestions.nextActions.slice(0, 1),
+    "单手滑块/胶囊微调并一键复制分享",
+  ];
+  bundle.intent.fiveQuestions.acquisitionPlan = [
+    {
+      infoName: "移动定位与拍照上下文",
+      channel: "device_sensor",
+      runtime: "none",
+      detail: "GPS 定位或后置相机拍照快速补全信息",
+    },
+    ...bundle.intent.fiveQuestions.acquisitionPlan
+      .filter((a) => a.channel !== "device_sensor")
+      .slice(0, 2),
+  ];
+  bundle.intentReasoning = `[手机端] ${bundle.intentReasoning} 结合 GPS/后置相机与 390px 单手竖屏精简卡片。`;
+
+  const shell = QUADRANT_SHELLS[bundle.intent.quadrantAssessment.quadrant];
+  const maxMobile = Math.min(shell.recommendedWidgetRange[1], hwSpec.maxRecommendedWidgets);
+  // Replace avoidWidgets (calendar_agenda -> timeline_schedule) so widget count never drops below quadrant min
+  const adaptedWidgets = bundle.widgetPlan.widgets
+    .map((w) =>
+      hwSpec.avoidWidgets.includes(w.componentType)
+        ? { ...w, componentType: "timeline_schedule" as const }
+        : w,
+    )
+    .slice(0, maxMobile);
+  const keptIds = new Set(adaptedWidgets.map((w) => w.id));
+  const usedKeys = new Set<string>();
+  for (const w of adaptedWidgets) {
+    for (const k of w.readsState) usedKeys.add(k);
+    for (const k of w.writesState) usedKeys.add(k);
+  }
+  const keptState = bundle.widgetPlan.stateModel.filter((s) => usedKeys.has(s.key));
+  const declaredKeys = new Set(keptState.map((s) => s.key));
+  for (const w of adaptedWidgets) {
+    w.readsState = w.readsState.filter((k) => declaredKeys.has(k));
+    w.writesState = w.writesState.filter((k) => declaredKeys.has(k));
+  }
+  bundle.widgetPlan.widgets = adaptedWidgets;
+  bundle.widgetPlan.stateModel = keptState;
+  bundle.widgetPlan.dataContract.outputFields =
+    bundle.widgetPlan.dataContract.outputFields
+      .map((f) => ({
+        ...f,
+        consumedByWidgets: f.consumedByWidgets.filter((id) => keptIds.has(id)),
+      }))
+      .filter((f) => f.consumedByWidgets.length > 0);
+  bundle.widgetPlan.summary = `手机 390px 竖屏紧凑卡片（共 ${adaptedWidgets.length} 个模块），适配单手拇指操作。`;
+  bundle.widgetReasoning = `[手机端] 精简至 ${adaptedWidgets.length} 个竖屏友好控件。`;
+
+  bundle.layoutPlan = {
+    archetype: shell.allowedArchetypes[0],
+    viewport: shell.defaultViewport,
+    gridColumns: 12,
+    sections: [
+      {
+        id: "sec_mobile_flow",
+        title: "手机单列紧凑视图",
+        role: "primary_workspace",
+        layoutType: "stack",
+        slots: adaptedWidgets.map((w, idx) => ({
+          widgetId: w.id,
+          colSpan: 12,
+          rowSpan: 1,
+          minHeight: idx === 0 ? "sm" : "md",
+          emphasis: idx === 1 ? "hero" : "normal",
+          notes: w.title,
+        })),
+      },
+    ],
+    designNotes: "手机 390px 单列竖屏排布，零横向滚动。",
+    responsiveRules: ["手机 390px 竖屏：单手拇指优先，全部槽位 12 列单列堆叠"],
+  };
+  bundle.layoutReasoning = `[手机端] 单列竖屏流式排布，${adaptedWidgets.length} 个控件全覆盖。`;
+  return bundle;
+}
+
+function resolveBundle(
+  prompt: string,
+  hardware: HardwareScenarioId = "default",
+): MockBundle {
+  const wave = matchEvalWave(prompt);
+  const base: MockBundle = wave
+    ? {
+        match: () => true,
+        intent: wave.intent,
+        intentReasoning: wave.intentReasoning,
+        widgetPlan: wave.widgetPlan,
+        widgetReasoning: wave.widgetReasoning,
+        layoutPlan: wave.layoutPlan,
+        layoutReasoning: wave.layoutReasoning,
+        dataTrack: wave.dataTrack,
+      }
+    : PRESET_BUNDLES.find((b) => b.match(prompt)) ?? buildAdaptiveMock(prompt);
+  return adaptBundleForHardware(base, prompt, hardware);
+}
+
+export function resolveMockDataTrack(
+  prompt: string,
+  hardware: HardwareScenarioId = "default",
+  widgetPlan?: WidgetPlanResult,
+): DataTrackPayload {
+  const bundle = resolveBundle(prompt, hardware);
   const track = structuredClone(bundle.dataTrack);
   const stateMap = parseStateMap(track.initialState);
   const baseDataMap = parseWidgetDataMap(track.widgetData);
   const liveMap = computeLiveWidgetData(track.computeProfile, stateMap, baseDataMap);
-  track.widgetData = Object.entries(liveMap).map(([widgetId, payload]) => ({
-    widgetId,
-    payloadJson: JSON.stringify(payload),
-  }));
+  const allowedIds = widgetPlan
+    ? new Set(widgetPlan.widgets.map((w) => w.id))
+    : null;
+  track.widgetData = Object.entries(liveMap)
+    .filter(([widgetId]) => !allowedIds || allowedIds.has(widgetId))
+    .map(([widgetId, payload]) => ({
+      widgetId,
+      payloadJson: JSON.stringify(payload),
+    }));
   return track;
 }
 
@@ -761,10 +1027,11 @@ export async function runMockIntent(
   prompt: string,
   config: StageModelConfig,
   delayMs = 200,
+  hardware: HardwareScenarioId = "default",
 ): Promise<StageExecutionResult<IntentResult>> {
   const startedAt = Date.now();
   await sleep(delayMs);
-  const bundle = resolveBundle(prompt);
+  const bundle = resolveBundle(prompt, hardware);
   const promptTokens = estimateTokens(prompt) + 400;
   const completionTokens = estimateTokens(bundle.intent);
   return {
@@ -789,10 +1056,11 @@ export async function runMockWidgets(
   intent: IntentResult,
   config: StageModelConfig,
   delayMs = 260,
+  hardware: HardwareScenarioId = intent.hardwareAdaptation?.hardware ?? "default",
 ): Promise<StageExecutionResult<WidgetPlanResult>> {
   const startedAt = Date.now();
   await sleep(delayMs);
-  const bundle = resolveBundle(prompt);
+  const bundle = resolveBundle(prompt, hardware);
   const promptTokens = estimateTokens(intent) + 900;
   const completionTokens = estimateTokens(bundle.widgetPlan);
   return {
@@ -867,10 +1135,11 @@ export async function runMockLayout(
   widgetPlan: WidgetPlanResult,
   config: StageModelConfig,
   delayMs = 220,
+  hardware: HardwareScenarioId = intent.hardwareAdaptation?.hardware ?? "default",
 ): Promise<StageExecutionResult<LayoutPlanResult>> {
   const startedAt = Date.now();
   await sleep(delayMs);
-  const bundle = resolveBundle(prompt);
+  const bundle = resolveBundle(prompt, hardware);
   const layout = reconcileLayoutWithWidgets(
     structuredClone(bundle.layoutPlan),
     widgetPlan,
@@ -900,6 +1169,7 @@ export async function runMockMergedPlan(
   intent: IntentResult,
   config: StageModelConfig,
   delayMs = 260,
+  hardware: HardwareScenarioId = intent.hardwareAdaptation?.hardware ?? "default",
 ): Promise<{
   widgetPlan: WidgetPlanResult;
   layoutPlan: LayoutPlanResult;
@@ -911,7 +1181,7 @@ export async function runMockMergedPlan(
 }> {
   const startedAt = Date.now();
   await sleep(delayMs);
-  const bundle = resolveBundle(prompt);
+  const bundle = resolveBundle(prompt, hardware);
   const mergedLatencyMs = Math.max(1, Date.now() - startedAt);
   const promptTokens = estimateTokens(intent) + 1020;
   const wc = estimateTokens(bundle.widgetPlan);
@@ -947,16 +1217,19 @@ export async function runMockMergedPlan(
   };
 }
 
-export function buildStaticDemoBlueprint(prompt: string): UiBlueprint {
+export function buildStaticDemoBlueprint(
+  prompt: string,
+  hardware: HardwareScenarioId = "default",
+): UiBlueprint {
   const wave = matchEvalWave(prompt);
-  if (wave) {
+  if (wave && hardware === "default") {
     return buildWaveBlueprint(wave.id);
   }
-  const bundle = resolveBundle(prompt);
+  const bundle = resolveBundle(prompt, hardware);
   const intent = structuredClone(bundle.intent);
   const widgetPlan = structuredClone(bundle.widgetPlan);
   const layoutPlan = structuredClone(bundle.layoutPlan);
-  const dataTrack = resolveMockDataTrack(prompt);
+  const dataTrack = resolveMockDataTrack(prompt, hardware, widgetPlan);
   const integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan);
   const polish = runDeterministicPolish(intent, widgetPlan, layoutPlan, integrity);
   const markdownSpec = buildMarkdownSpec(
@@ -978,6 +1251,7 @@ export function buildStaticDemoBlueprint(prompt: string): UiBlueprint {
     generatedAt: "2026-12-24T00:00:00.000Z",
     prompt,
     provider: "mock",
+    hardwareScenario: hardware,
     executionMode: "fast_merged",
     adaptiveThinking: true,
     llmPolish: false,
@@ -1010,7 +1284,7 @@ export function buildStaticDemoBlueprint(prompt: string): UiBlueprint {
       layout: bundle.layoutReasoning,
     },
     prompts: {
-      intent: buildIntentPrompt(prompt),
+      intent: buildIntentPrompt(prompt, hardware),
       widgets: buildWidgetsPrompt(prompt, intent),
       layout: buildLayoutPrompt(prompt, intent, widgetPlan),
     },

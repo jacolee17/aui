@@ -15,7 +15,8 @@
     "eval:ark:novel": "node scripts/eval-live.mjs --provider=ark --mode=turbo_2hop --novel",
     "eval:ark:modes": "node scripts/eval-live.mjs --provider=ark --compare-modes",
     "eval:ark:compare": "node scripts/eval-live.mjs --provider=ark --compare",
-    "eval:ark:models": "node scripts/eval-live.mjs --provider=ark --compare-models"
+    "eval:ark:models": "node scripts/eval-live.mjs --provider=ark --compare-models",
+    "eval:ark:hardware": "node scripts/eval-live.mjs --provider=ark --compare-hardware --cases=wave_q1_lamb,hw_supermarket_milk"
   },
   "dependencies": {
     "lucide-react": "^1.96.0",

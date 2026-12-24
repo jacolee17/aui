@@ -1,4 +1,5 @@
 import { formatCatalogForPrompt } from "@/lib/catalog/components";
+import { HARDWARE_SCENARIOS } from "@/lib/catalog/hardware";
 import { QUADRANT_SHELLS } from "@/lib/catalog/quadrants";
 import type { IntentResult } from "@/lib/schemas/intent";
 import type { PromptPair } from "@/lib/schemas/pipeline";
@@ -8,15 +9,25 @@ export function buildWidgetsSystemPrompt(intent?: IntentResult): string {
   const shellSection = intent
     ? (() => {
         const shell = QUADRANT_SHELLS[intent.quadrantAssessment.quadrant];
-        return `## 已锁定宏观 UX 大框架
+        const hw =
+          HARDWARE_SCENARIOS[intent.hardwareAdaptation?.hardware ?? "default"];
+        const maxW = Math.min(
+          shell.recommendedWidgetRange[1],
+          hw.maxRecommendedWidgets,
+        );
+        const minW =
+          hw.id === "ai_glasses_rgb" ? 2 : shell.recommendedWidgetRange[0];
+        return `## 已锁定宏观 UX 大框架 × 目标硬件约束
 - 象限：\`${shell.id}\` — ${shell.labelZh}
-- 壳子形态：${shell.shellName}（推荐控件数：**${shell.recommendedWidgetRange[0]}~${shell.recommendedWidgetRange[1]} 个**）
-- 设计原则：${shell.designPrinciples.join("；")}`;
+- 目标硬件：**${hw.labelZh}**（\`${hw.id}\`）
+- 壳子形态：${shell.shellName}（推荐控件数：**${minW}~${maxW} 个**）${hw.avoidWidgets.length > 0 ? `\n- 本硬件禁用组件：**${hw.avoidWidgets.join("、")}**` : ""}
+- 硬件排布准则：${hw.planningPromptGuidance}
+- 象限设计原则：${shell.designPrinciples.join("；")}`;
       })()
-    : "## 请遵循阶段 1 锁定的象限控件数量与设计原则";
+    : "## 请遵循阶段 1 锁定的象限与目标硬件控件数量及设计原则";
 
   return `你是 AUI（AI 生成动态界面系统）的阶段 2 规划器——「控件清单与数据契约引擎」。
-你的职责是在阶段 1 锁定的象限大框架内，从标准组件目录挑选控件，定义共享状态模型（\`stateModel\`），并明确左右双轨对接的 \`dataContract\`。
+你的职责是在阶段 1 锁定的象限大框架与目标硬件约束内，从标准组件目录挑选控件，定义共享状态模型（\`stateModel\`），并明确左右双轨对接的 \`dataContract\`。
 
 ${shellSection}
 

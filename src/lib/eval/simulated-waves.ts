@@ -1,3 +1,4 @@
+import { getDefaultHardwareAdaptation } from "@/lib/catalog/hardware";
 import { QUADRANT_SHELLS, type QuadrantId } from "@/lib/catalog/quadrants";
 import { buildIntentPrompt } from "@/lib/prompts/intent-prompt";
 import { buildWidgetsPrompt } from "@/lib/prompts/widgets-prompt";
@@ -179,6 +180,7 @@ export const EVAL_WAVE_DEFS: EvalWaveDefinition[] = [
         quadrant: "Q1_TOOL",
         quadrantRationale: "高效率×低中内容典型实用计算器场景，锁定 Q1 左参右果紧凑操控台。",
       },
+      hardwareAdaptation: getDefaultHardwareAdaptation("default"),
       entities: [
         { key: "dish", label: "主菜", value: "烤羊肉", editable: false },
         { key: "guest_count", label: "聚餐人数", value: "6 人（默认）", editable: true },
@@ -498,6 +500,7 @@ export const EVAL_WAVE_DEFS: EvalWaveDefinition[] = [
         quadrant: "Q1_TOOL",
         quadrantRationale: "多参数实时试算，内容单点",
       },
+      hardwareAdaptation: getDefaultHardwareAdaptation("default"),
       entities: [
         { key: "goal", label: "目标方向", value: "减脂/增肌", editable: true },
         { key: "activity", label: "活动强度", value: "低/中度/高", editable: true },
@@ -856,6 +859,7 @@ return {
         quadrant: "Q1_TOOL",
         quadrantRationale: "典型高效率×低内容工具型任务，锁定 Q1 左参右果紧凑操控台。",
       },
+      hardwareAdaptation: getDefaultHardwareAdaptation("default"),
       entities: [
         { key: "annual_salary", label: "全年工资", value: "300,000 元", editable: true },
         { key: "bonus_amount", label: "年终奖", value: "120,000 元", editable: true },
@@ -1154,6 +1158,7 @@ return {
         quadrant: "Q2_WORKBENCH",
         quadrantRationale: "典型高效率×高内容复合场景，锁定 Q2 顶栏控制 + 主从分栏工作台。",
       },
+      hardwareAdaptation: getDefaultHardwareAdaptation("default"),
       entities: [
         { key: "headcount", label: "团队人数", value: "5 人", editable: false },
         { key: "days", label: "天数", value: "4 天", editable: false },
@@ -1515,6 +1520,7 @@ return {
         quadrant: "Q3_BRIEF",
         quadrantRationale: "低效率×高内容典型简报场景，锁定 Q3 杂志式阅读流，克制零多余控件。",
       },
+      hardwareAdaptation: getDefaultHardwareAdaptation("default"),
       entities: [
         { key: "audience", label: "读者角色", value: "技术负责人", editable: false },
         { key: "options", label: "对比路线", value: "RAG / Fine-tuning / Long Context", editable: false },
@@ -1733,6 +1739,7 @@ return {
         quadrant: "Q4_CARD",
         quadrantRationale: "典型低效率×低内容，锁定 Q4 内联微卡片，严禁过度渲染大看板。",
       },
+      hardwareAdaptation: getDefaultHardwareAdaptation("default"),
       entities: [
         { key: "city", label: "城市", value: "台北", editable: false },
         { key: "date", label: "日期", value: "明天", editable: false },
@@ -1921,6 +1928,7 @@ return {
         quadrant: "Q2_WORKBENCH",
         quadrantRationale: "高效率×高内容 + Python 重算力左轨，锁定 Q2 Bento 概览工作台。",
       },
+      hardwareAdaptation: getDefaultHardwareAdaptation("default"),
       entities: [
         { key: "total_budget_wan", label: "月度总预算", value: "50 万元", editable: true },
         { key: "channels", label: "投放渠道", value: "抖音 / 小红书 / SEM / 私域", editable: false },
@@ -2215,6 +2223,7 @@ export function buildWaveBlueprint(waveId: EvalWaveId): UiBlueprint {
     generatedAt: "2026-12-24T00:00:00.000Z",
     prompt: wave.prompt,
     provider: "mock",
+    hardwareScenario: "default",
     executionMode: "fast_merged",
     adaptiveThinking: true,
     llmPolish: false,

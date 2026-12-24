@@ -1,3 +1,4 @@
+import { HARDWARE_SCENARIOS } from "@/lib/catalog/hardware";
 import { QUADRANT_SHELLS } from "@/lib/catalog/quadrants";
 import type { IntentResult } from "@/lib/schemas/intent";
 import type { WidgetPlanResult } from "@/lib/schemas/widgets";
@@ -17,6 +18,8 @@ export function buildMarkdownSpec(
 ): string {
   const q = intent.quadrantAssessment;
   const shell = QUADRANT_SHELLS[q.quadrant];
+  const hwAdapt = intent.hardwareAdaptation;
+  const hwSpec = HARDWARE_SCENARIOS[hwAdapt?.hardware ?? "default"];
 
   const decisionsMd =
     intent.fiveQuestions.decisionsToMake.length > 0
@@ -69,13 +72,24 @@ export function buildMarkdownSpec(
     ? `\n## 6. 双轨融合与视觉优化（Theme Polish）\n\n- 左轨引擎：\`${dataTrack?.engine ?? widgetPlan.dataContract.computeEngine}\`（profile: \`${dataTrack?.computeProfile ?? "none"}\`）\n- 主题 Token：accent=\`${polish.accent}\` · density=\`${polish.density}\` · surfaceTone=\`${polish.surfaceTone}\` · score=\`${polish.polishScore}/100\`\n${polish.polishAdjustments.map((adj) => `- ${adj}`).join("\n")}\n`
     : "";
 
+  const hardwareMd = hwAdapt
+    ? `### 硬件场景与端侧适配（${hwSpec.labelZh}）
+- **交互模态**：${hwAdapt.primaryInputModalities.join(" · ")}
+- **传感器自动采集**：${hwAdapt.sensorInputs.length > 0 ? hwAdapt.sensorInputs.join("；") : "无额外硬件传感器（键鼠直接输入）"}
+- **显示约束**：${hwAdapt.displayConstraint}
+- **象限与交互收敛**：${hwAdapt.quadrantShiftNote}
+`
+    : "";
+
   return `# ${intent.taskTitle}
 
+> 目标硬件：**${hwSpec.labelZh}**（\`${hwSpec.id}\`）
 > 象限路由：**${shell.labelZh}** · 大框架：**${shell.shellName}**
 > 二维评分：交互效率 **${q.efficiencyScore}/10** × 内容复杂度 **${q.contentScore}/10**
 
 ## 1. 五问任务拆解
 
+${hardwareMd}
 1. **要解决的问题**：${intent.fiveQuestions.coreProblem}
 2. **下一步要干嘛**：${intent.fiveQuestions.nextActions.join("；")}
 3. **要确定啥（驱动交互控件）**：

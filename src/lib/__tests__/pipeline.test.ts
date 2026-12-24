@@ -228,6 +228,13 @@ describe("Volcengine Ark client", () => {
       quadrant: "Q1_TOOL" as const,
       quadrantRationale: "高效率×低内容，锁定 Q1 工具台",
     },
+    hardwareAdaptation: {
+      hardware: "default" as const,
+      primaryInputModalities: ["键盘输入", "鼠标拖拽"],
+      sensorInputs: [],
+      displayConstraint: "桌面 12 栅格宽画布",
+      quadrantShiftNote: "默认桌面画布，按标准阈值路由",
+    },
     entities: [
       { key: "amount", label: "金额", value: "100 万", editable: true },
     ],

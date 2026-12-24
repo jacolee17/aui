@@ -12,11 +12,18 @@ import {
   Check,
   Monitor,
   Smartphone,
+  Glasses,
   LayoutGrid,
   Eye,
   CheckCircle2,
   AlertTriangle,
 } from "lucide-react";
+import {
+  HARDWARE_SCENARIO_IDS,
+  HARDWARE_SCENARIOS,
+  type HardwareScenarioId,
+  type PreviewDeviceMode,
+} from "@/lib/catalog/hardware";
 import { QUADRANT_SHELLS } from "@/lib/catalog/quadrants";
 import { EVAL_WAVES, type EvalWaveId } from "@/lib/eval/simulated-waves";
 import { validatePipelineIntegrity } from "@/lib/pipeline/validator";
@@ -78,6 +85,11 @@ export function StudioWorkbench({
   const [activeWaveId, setActiveWaveId] = useState<EvalWaveId | null>(
     (initialBlueprint.waveId as EvalWaveId | undefined) ?? "wave_q1_lamb",
   );
+  const [hardwareScenario, setHardwareScenario] = useState<HardwareScenarioId>(
+    initialBlueprint.hardwareScenario ??
+      initialBlueprint.intent.hardwareAdaptation?.hardware ??
+      "default",
+  );
   const [providerMode, setProviderMode] = useState<ProviderMode>("mock");
   const [executionMode, setExecutionMode] = useState<ExecutionMode>(
     initialBlueprint.executionMode ?? "fast_merged",
@@ -116,7 +128,13 @@ export function StudioWorkbench({
   const [activeTab, setActiveTab] = useState<InspectorTab>("intent");
   const userPinnedTabRef = useRef(false);
   const [previewMode, setPreviewMode] = useState<"live" | "wireframe">("live");
-  const [device, setDevice] = useState<"desktop" | "mobile">("desktop");
+  const [device, setDevice] = useState<PreviewDeviceMode>(
+    HARDWARE_SCENARIOS[
+      initialBlueprint.hardwareScenario ??
+        initialBlueprint.intent.hardwareAdaptation?.hardware ??
+        "default"
+    ].defaultPreviewDevice,
+  );
   const [selectedWidgetId, setSelectedWidgetId] = useState<string | null>(null);
   const [intentDraftJson, setIntentDraftJson] = useState(
     JSON.stringify(initialBlueprint.intent, null, 2),
@@ -128,6 +146,11 @@ export function StudioWorkbench({
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [exported, setExported] = useState(false);
+
+  const handleSelectHardwareScenario = useCallback((next: HardwareScenarioId) => {
+    setHardwareScenario(next);
+    setDevice(HARDWARE_SCENARIOS[next].defaultPreviewDevice);
+  }, []);
 
   const handleSaveBrowserApiKey = useCallback((nextKey: string) => {
     const trimmed = nextKey.trim();
@@ -258,9 +281,13 @@ export function StudioWorkbench({
   const loadWave = (waveId: EvalWaveId) => {
     const bp = initialWaves[waveId];
     if (!bp) return;
+    const waveHw =
+      bp.hardwareScenario ?? bp.intent.hardwareAdaptation?.hardware ?? "default";
     setErrorMsg(null);
     setActiveWaveId(waveId);
     setPrompt(bp.prompt);
+    setHardwareScenario(waveHw);
+    setDevice(HARDWARE_SCENARIOS[waveHw].defaultPreviewDevice);
     setBlueprint(bp);
     setTelemetries(bp.telemetry);
     setLiveAssemblyTelemetry(bp.assemblyTelemetry);
@@ -343,6 +370,7 @@ export function StudioWorkbench({
           body: JSON.stringify({
             prompt: trimmed,
             provider: providerMode,
+            hardwareScenario,
             executionMode,
             adaptiveThinking,
             llmPolish,
@@ -414,6 +442,8 @@ export function StudioWorkbench({
                   ...prev,
                   waveId: undefined,
                   prompt: trimmed,
+                  hardwareScenario:
+                    nextIntent.hardwareAdaptation?.hardware ?? hardwareScenario,
                   intent: nextIntent,
                   telemetry: { ...prev.telemetry, intent: event.telemetry },
                   reasoning: {
@@ -503,6 +533,7 @@ export function StudioWorkbench({
       intentDraftJson,
       widgetDraftJson,
       providerMode,
+      hardwareScenario,
       arkConfigured,
       browserApiKey,
       executionMode,
@@ -711,6 +742,62 @@ export function StudioWorkbench({
             })}
           </div>
 
+          {/* Hardware Scenario Selector (drives Phase 1 reasoning & auto-syncs preview frame) */}
+          <div
+            className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-3 py-2"
+            role="group"
+            aria-label="目标硬件场景选择"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11.5px] font-semibold text-[var(--ink-primary)]">
+                硬件场景（Phase 1 推理）:
+              </span>
+              <div className="flex flex-wrap items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-muted)] p-0.5">
+                {HARDWARE_SCENARIO_IDS.map((hwId) => {
+                  const spec = HARDWARE_SCENARIOS[hwId];
+                  const active = hardwareScenario === hwId;
+                  return (
+                    <button
+                      key={hwId}
+                      id={`hardware-${hwId}-btn`}
+                      type="button"
+                      onClick={() => handleSelectHardwareScenario(hwId)}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition ${
+                        active
+                          ? hwId === "ai_glasses_rgb"
+                            ? "bg-white text-[#047857] shadow-xs ring-1 ring-[#a7f3d0]"
+                            : hwId === "smartphone"
+                              ? "bg-white text-[var(--accent-cobalt)] shadow-xs ring-1 ring-[var(--accent-cobalt-border)]"
+                              : "bg-white text-[var(--ink-primary)] shadow-xs"
+                          : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      {hwId === "ai_glasses_rgb" ? (
+                        <Glasses className="h-3.5 w-3.5" />
+                      ) : hwId === "smartphone" ? (
+                        <Smartphone className="h-3.5 w-3.5" />
+                      ) : (
+                        <Monitor className="h-3.5 w-3.5" />
+                      )}
+                      <span>{spec.shortLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--ink-muted)]">
+              <span id="hardware-tagline">{HARDWARE_SCENARIOS[hardwareScenario].tagline}</span>
+              {(blueprint.hardwareScenario ??
+                blueprint.intent.hardwareAdaptation?.hardware ??
+                "default") !== hardwareScenario ? (
+                <span className="rounded-full border border-[#fde68a] bg-[#fffbeb] px-2 py-0.5 text-[10.5px] font-medium text-[#b45309]">
+                  已切硬件 · 点右侧「运行」重跑 Phase 1
+                </span>
+              ) : null}
+            </div>
+          </div>
+
           <div className="flex flex-col gap-3 lg:flex-row lg:items-end">
             <div className="flex-1">
               <label
@@ -721,9 +808,9 @@ export function StudioWorkbench({
                 <span className="font-mono text-[10.5px] text-[var(--ink-muted)]">
                   {providerMode === "ark"
                     ? effectiveArkConfigured
-                      ? `真实调用 · ${stageConfigs.widgets.model}${browserApiKey.trim() ? " (浏览器Key)" : ""}`
+                      ? `真实调用 · ${stageConfigs.widgets.model} · ${HARDWARE_SCENARIOS[hardwareScenario].shortLabel}${browserApiKey.trim() ? " (浏览器Key)" : ""}`
                       : "未配置 ARK_API_KEY（点右上「模型配置」直接填入即可）"
-                    : "自定义 Prompt 运行走 /api/pipeline/stream"}
+                    : `本地 Mock · ${HARDWARE_SCENARIOS[hardwareScenario].shortLabel}（走 /api/pipeline/stream）`}
                 </span>
               </label>
               <textarea
@@ -737,7 +824,7 @@ export function StudioWorkbench({
                   }
                 }}
                 rows={2}
-                placeholder="输入任意需求，或直接点击上方 6 个实测波次体验 Q1–Q4 + Python 算力轨…"
+                placeholder="输入任意需求，切换上方硬件场景（默认 / AI 眼镜·RGB / 手机），点击运行体验硬件感知的 Phase 1 推理…"
                 className="w-full resize-none rounded-lg border border-[var(--border-strong)] bg-[var(--surface-canvas)] px-3.5 py-2.5 text-[13.5px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent-cobalt)] focus:bg-white focus:outline-none"
               />
             </div>
@@ -911,6 +998,19 @@ export function StudioWorkbench({
                     桌面
                   </button>
                   <button
+                    id="viewport-glasses-btn"
+                    type="button"
+                    onClick={() => setDevice("glasses")}
+                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
+                      device === "glasses"
+                        ? "bg-white text-[#047857] shadow-xs"
+                        : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    <Glasses className="h-3.5 w-3.5" />
+                    AI 眼镜
+                  </button>
+                  <button
                     id="viewport-mobile-btn"
                     type="button"
                     onClick={() => setDevice("mobile")}
@@ -941,6 +1041,9 @@ export function StudioWorkbench({
                                 {QUADRANT_SHELLS[blueprint.intent.quadrantAssessment.quadrant].shortLabel}
                                 {" · "}
                                 {QUADRANT_SHELLS[blueprint.intent.quadrantAssessment.quadrant].shellName}
+                              </span>
+                              <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ink-secondary)]">
+                                硬件：{HARDWARE_SCENARIOS[blueprint.intent.hardwareAdaptation?.hardware ?? hardwareScenario].shortLabel}
                               </span>
                               <span className="font-mono text-[11px] text-[var(--ink-muted)]">
                                 效率 {blueprint.intent.quadrantAssessment.efficiencyScore}/10 × 内容{" "}

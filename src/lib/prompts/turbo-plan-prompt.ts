@@ -6,12 +6,19 @@ import {
   type WidgetType,
 } from "@/lib/catalog/components";
 import {
+  HARDWARE_SCENARIOS,
+  getDefaultHardwareAdaptation,
+  type HardwareScenarioId,
+} from "@/lib/catalog/hardware";
+import {
   QUADRANT_IDS,
   QUADRANT_SHELLS,
   resolveQuadrantFromScores,
   type QuadrantId,
 } from "@/lib/catalog/quadrants";
 import {
+  ACQUISITION_CHANNELS,
+  COMPUTE_RUNTIMES,
   IntentResultSchema,
   PRIMARY_INTENTS,
   type IntentResult,
@@ -40,7 +47,7 @@ export const TurboPlanResultSchema = z.object({
 export type TurboPlanResult = z.infer<typeof TurboPlanResultSchema>;
 
 /**
- * Ultra-compact wire schema for 2-hop turbo execution (~450 output tokens vs ~2,300 tokens).
+ * Ultra-compact wire schema for 2-hop turbo execution (~520 output tokens vs ~2,300 tokens).
  * Deterministic hydration expands this losslessly into canonical IntentResult + WidgetPlanResult + LayoutPlanResult.
  */
 export const TurboWireSchema = z.object({
@@ -63,6 +70,34 @@ export const TurboWireSchema = z.object({
       )
       .default([]),
     requiredInfo: z.array(z.string().min(1)).min(1),
+    acq: z
+      .array(
+        z.object({
+          n: z.string().min(1),
+          ch: z.enum(ACQUISITION_CHANNELS).catch("llm_knowledge"),
+          rt: z.enum(COMPUTE_RUNTIMES).catch("none"),
+          d: z.string().default("").transform((v) => v.trim() || "按硬件与算力规则获取"),
+        }),
+      )
+      .default([]),
+    hw: z
+      .object({
+        inputs: z
+          .union([z.array(z.string()), z.string()])
+          .default([])
+          .transform((v) =>
+            (Array.isArray(v) ? v : [v]).map((s) => s.trim()).filter(Boolean),
+          ),
+        sensors: z
+          .union([z.array(z.string()), z.string()])
+          .default([])
+          .transform((v) =>
+            (Array.isArray(v) ? v : [v]).map((s) => s.trim()).filter(Boolean),
+          ),
+        constraint: z.string().default(""),
+        shift: z.string().default(""),
+      })
+      .optional(),
     runtime: z
       .enum(["browser_js", "python_sandbox", "static_json"])
       .catch("static_json"),
@@ -133,12 +168,14 @@ export const TURBO_WIRE_COMPACT_SCHEMA_HINT = `{
     "taskDomain": "4字内领域",
     "taskTitle": "10字内界面标题",
     "coreProblem": "18字内核心问题",
-    "nextActions": ["下一步1", "下一步2"],
+    "nextActions": ["结合硬件的下一步1", "下一步2"],
     "decisions": [{"k":"snake_key","q":"决策问题","range":"可选范围"}],
     "requiredInfo": ["关键信息1", "关键信息2"],
+    "acq": [{"n":"信息项","ch":"user_input|camera_vision|device_sensor|llm_knowledge|tool_or_api|compute","rt":"none|edge_vlm|browser_js|python_sandbox|external_api","d":"14字内获取方式"}],
+    "hw": {"inputs":["本硬件核心交互模态1","模态2"],"sensors":["传感器自动采集免手填项(桌面可空[])"],"constraint":"20字内显示约束","shift":"24字内硬件对打分/象限的影响"},
     "runtime": "browser_js|python_sandbox|static_json",
     "eff": "1-10数字(交互操控密度:纯阅读/问答/简报1~3,滑块/筛选/试算7~10)",
-    "cnt": "1-10数字(信息复杂度:简短问答/单点计算1~4,多日行程/深度对比/简报7~10)",
+    "cnt": "1-10数字(信息复杂度:简短问答/单点计算/眼镜HUD 1~4,多日行程/深度对比/简报7~10)",
     "quadrant": "Q1_TOOL|Q2_WORKBENCH|Q3_BRIEF|Q4_CARD",
     "rationale": "16字内象限理由"
   },
@@ -199,7 +236,11 @@ function inferMinHeight(type: WidgetType): "sm" | "md" | "lg" {
   return "md";
 }
 
-export function hydrateTurboWire(wire: TurboWirePayload): TurboPlanResult {
+export function hydrateTurboWire(
+  wire: TurboWirePayload,
+  hardware: HardwareScenarioId = "default",
+): TurboPlanResult {
+  const hwDefaults = getDefaultHardwareAdaptation(hardware);
   const resolvedQuadrant = resolveQuadrantFromScores(
     wire.intent.eff,
     wire.intent.cnt,
@@ -218,6 +259,64 @@ export function hydrateTurboWire(wire: TurboWirePayload): TurboPlanResult {
       : runtime === "browser_js"
         ? "browser_js"
         : "none";
+
+  const hardwareAdaptation: IntentResult["hardwareAdaptation"] = {
+    hardware,
+    primaryInputModalities:
+      wire.intent.hw?.inputs && wire.intent.hw.inputs.length > 0
+        ? wire.intent.hw.inputs.slice(0, 4)
+        : hwDefaults.primaryInputModalities,
+    sensorInputs:
+      wire.intent.hw && wire.intent.hw.sensors
+        ? wire.intent.hw.sensors.slice(0, 4)
+        : hwDefaults.sensorInputs,
+    displayConstraint:
+      wire.intent.hw?.constraint?.trim() || hwDefaults.displayConstraint,
+    quadrantShiftNote:
+      wire.intent.hw?.shift?.trim() || hwDefaults.quadrantShiftNote,
+  };
+
+  const acquisitionPlan: IntentResult["fiveQuestions"]["acquisitionPlan"] =
+    wire.intent.acq.length > 0
+      ? wire.intent.acq.slice(0, 4).map((a) => ({
+          infoName: a.n,
+          channel: a.ch,
+          runtime: a.rt,
+          detail: a.d,
+        }))
+      : wire.intent.requiredInfo.slice(0, 3).map((info, idx) => {
+          if (hardware === "ai_glasses_rgb" && idx === 0) {
+            return {
+              infoName: info,
+              channel: "camera_vision" as const,
+              runtime: "edge_vlm" as const,
+              detail: "第一视角 RGB 镜头实时识图/估重/OCR",
+            };
+          }
+          if (hardware === "smartphone" && idx === 0 && runtime === "static_json") {
+            return {
+              infoName: info,
+              channel: "device_sensor" as const,
+              runtime: "none" as const,
+              detail: "结合定位/拍照快速采集",
+            };
+          }
+          return {
+            infoName: info,
+            channel:
+              idx === 0 && runtime !== "static_json"
+                ? ("compute" as const)
+                : wire.intent.decisions.length > 0 && idx === 1
+                  ? ("user_input" as const)
+                  : ("llm_knowledge" as const),
+            runtime:
+              idx === 0 && runtime !== "static_json" ? runtime : ("none" as const),
+            detail:
+              idx === 0 && runtime !== "static_json"
+                ? `由 ${runtime} 实时计算输出`
+                : "结构化领域知识或用户输入汇总",
+          };
+        });
 
   const intent: IntentResult = {
     uiNeeded: quadrant === "Q4_CARD" ? wire.intent.uiNeeded : true,
@@ -238,21 +337,7 @@ export function hydrateTurboWire(wire: TurboWirePayload): TurboPlanResult {
         impact: `决定${wire.intent.taskTitle}的展示与计算结果`,
       })),
       requiredInfo: wire.intent.requiredInfo,
-      acquisitionPlan: wire.intent.requiredInfo.slice(0, 3).map((info, idx) => ({
-        infoName: info,
-        channel:
-          idx === 0 && runtime !== "static_json"
-            ? "compute"
-            : wire.intent.decisions.length > 0 && idx === 1
-              ? "user_input"
-              : "llm_knowledge",
-        runtime:
-          idx === 0 && runtime !== "static_json" ? runtime : "none",
-        detail:
-          idx === 0 && runtime !== "static_json"
-            ? `由 ${runtime} 实时计算输出`
-            : "结构化领域知识或用户输入汇总",
-      })),
+      acquisitionPlan,
     },
     quadrantAssessment: {
       efficiencyScore: wire.intent.eff,
@@ -268,6 +353,7 @@ export function hydrateTurboWire(wire: TurboWirePayload): TurboPlanResult {
       quadrant,
       quadrantRationale: wire.intent.rationale,
     },
+    hardwareAdaptation,
     entities:
       wire.intent.decisions.length > 0
         ? wire.intent.decisions.map((d) => ({
@@ -338,7 +424,7 @@ export function hydrateTurboWire(wire: TurboWirePayload): TurboPlanResult {
     .map((w) => w.id);
 
   const widgetPlan: WidgetPlanResult = {
-    summary: `${shell.shellName}，编排 ${widgets.length} 个标准控件完成${wire.intent.taskTitle}。`,
+    summary: `${shell.shellName}（${HARDWARE_SCENARIOS[hardware].shortLabel}），编排 ${widgets.length} 个标准控件完成${wire.intent.taskTitle}。`,
     stateModel: wire.state.map((s) => ({
       key: s.k,
       label: s.label,
@@ -363,14 +449,17 @@ export function hydrateTurboWire(wire: TurboWirePayload): TurboPlanResult {
     },
     widgets,
     omittedConsiderations: [
-      `按 ${quadrant} 预算克制在 ${widgets.length} 个控件内，避免多余表单与装饰。`,
+      `按 ${quadrant} × ${HARDWARE_SCENARIOS[hardware].shortLabel} 预算克制在 ${widgets.length} 个控件内。`,
     ],
   };
 
-  // Validate archetype against quadrant shell
-  const archetype = shell.allowedArchetypes.includes(wire.layout.archetype)
-    ? wire.layout.archetype
-    : shell.allowedArchetypes[0];
+  // Validate archetype against quadrant shell (AI Glasses HUD always uses single_column_flow)
+  const archetype =
+    hardware === "ai_glasses_rgb"
+      ? "single_column_flow"
+      : shell.allowedArchetypes.includes(wire.layout.archetype)
+        ? wire.layout.archetype
+        : shell.allowedArchetypes[0];
 
   // Filter unknown widget refs & ensure every widget is placed exactly once
   const validWidgetMap = new Map(widgets.map((w) => [w.id, w]));
@@ -388,7 +477,7 @@ export function hydrateTurboWire(wire: TurboWirePayload): TurboPlanResult {
         const w = validWidgetMap.get(slot.w)!;
         return {
           widgetId: slot.w,
-          colSpan: slot.span,
+          colSpan: hardware === "ai_glasses_rgb" ? 12 : slot.span,
           rowSpan: 1,
           minHeight: inferMinHeight(w.componentType),
           emphasis: slot.emp,
@@ -401,7 +490,7 @@ export function hydrateTurboWire(wire: TurboWirePayload): TurboPlanResult {
         id: `s_${idx + 1}_${sec.role}`,
         title: sec.title,
         role: sec.role,
-        layoutType: sec.type,
+        layoutType: hardware === "ai_glasses_rgb" ? "stack" : sec.type,
         slots: cleanSlots,
       });
     }
@@ -428,11 +517,16 @@ export function hydrateTurboWire(wire: TurboWirePayload): TurboPlanResult {
 
   const layoutPlan: LayoutPlanResult = {
     archetype,
-    viewport: shell.defaultViewport,
+    viewport: hardware === "ai_glasses_rgb" ? "inline_card" : shell.defaultViewport,
     gridColumns: 12,
     sections,
-    designNotes: `${shell.shellName} · ${wire.intent.rationale}`,
-    responsiveRules: ["移动端与窄屏自动折叠为 12 列单列堆叠"],
+    designNotes: `${shell.shellName} · ${HARDWARE_SCENARIOS[hardware].shortLabel} · ${wire.intent.rationale}`,
+    responsiveRules:
+      hardware === "ai_glasses_rgb"
+        ? ["AI 眼镜光学 HUD：单栏 12 列高对比卡片，语音与镜腿免手切换"]
+        : hardware === "smartphone"
+          ? ["手机 390px 竖屏：单手拇指优先，控件自动单列堆叠"]
+          : ["移动端与窄屏自动折叠为 12 列单列堆叠"],
   };
 
   return TurboPlanResultSchema.parse({ intent, widgetPlan, layoutPlan });
@@ -447,27 +541,42 @@ const QUADRANT_COMPACT_TABLE = (
   })
   .join("\n");
 
-export function buildTurboPlanPrompt(userPrompt: string): PromptPair {
+export function buildTurboPlanPrompt(
+  userPrompt: string,
+  hardware: HardwareScenarioId = "default",
+): PromptPair {
+  const hwSpec = HARDWARE_SCENARIOS[hardware];
+  const hardwareBudgetLine =
+    hardware === "ai_glasses_rgb"
+      ? `- **AI 眼镜 HUD 硬约束**：控件总数**严控 2~4 个**（纯展示无切换选 \`Q4_CARD\` 且限 **2~3 个**控件；若带 1 个镜腿切换 \`segmented_toggle\` 且 3~4 个控件请给 \`eff:6, cnt:3\` 走极简 \`Q1_TOOL\`），\`layout.archetype\` 填 \`"single_column_flow"\`，所有 \`slots[].span\` 填 \`12\`（\`type:"stack"\`）；**严禁使用** \`comparison_table\` / \`form_group\` / \`calendar_agenda\`；\`intent.acq\` 必须体现 \`ch:"camera_vision"\` + \`rt:"edge_vlm"\` 视觉感知替代手填！`
+      : hardware === "smartphone"
+        ? `- **手机竖屏硬约束**：控件总数控制在 **3~6 个**，适配 390px 单手竖屏阅读，禁用 \`calendar_agenda\`，优先滑块/短胶囊切换/卡片列表/勾选清单；\`intent.acq\` 涉及定位或实物拍照时积极使用 \`device_sensor\` 或 \`camera_vision\`+\`edge_vlm\`。`
+        : `- 为压低端到端延迟，推荐精简高信噪比控件数：\`Q4_CARD\` 2~3 个、\`Q3_BRIEF\` 4~5 个、\`Q1_TOOL\` 4~6 个、\`Q2_WORKBENCH\` 5~7 个。`;
+
   return {
-    system: `你是 AUI 极限 2 跳规划器（Turbo Wire 第 1 跳）：用最精简 JSON 一次产出五问象限、控件与 12 栅格排布。
+    system: `你是 AUI 硬件感知的极限 2 跳规划器（Turbo Wire 第 1 跳）：结合目标硬件特性，用最精简 JSON 一次产出五问象限、硬件适配、控件与 12 栅格排布。
+
+## 0. 目标硬件场景：${hwSpec.labelZh}（\`${hwSpec.id}\`）
+${hwSpec.phase1PromptGuidance}
+- 排布规划约束：${hwSpec.planningPromptGuidance}
 
 ## 1. 2×2 象限（\`eff\`=交互操控密度，\`cnt\`=信息复杂度，阈值 5.5）
 - \`eff\` 高(7~10)：必须有滑块/表单/筛选/多态试算；纯阅读/技术选型简报/概念问答/天气穿衣 \`eff\` 必须 ≤4！
-- \`cnt\` 高(7~10)：多日行程/多维技术对比/长简报；单点计算/简短问答 \`cnt\` 必须 ≤4！
+- \`cnt\` 高(7~10)：多日行程/多维技术对比/长简报；单点计算/简短问答/AI 眼镜 HUD \`cnt\` 必须 ≤5！
 - 面向负责人的方案选型简报（无参数滑块/试算需求）走 \`Q3_BRIEF\`（\`eff<=4, cnt>=7\`）；带多参数调节+多视图的工作台才走 \`Q2_WORKBENCH\`。
 ${QUADRANT_COMPACT_TABLE}
-- 为压低端到端延迟，推荐精简高信噪比控件数：\`Q4_CARD\` 2~3 个、\`Q3_BRIEF\` 4~5 个、\`Q1_TOOL\` 4~6 个、\`Q2_WORKBENCH\` 5~7 个。
+${hardwareBudgetLine}
 
 ## 2. 20 标准组件白名单
 ${formatCompactCatalogForPrompt()}
 
 ## 3. 硬约束（100 分零告警）
-1. 控件总数严格在所选象限范围内；\`widgets[].type\` 仅用白名单；\`layout.archetype\` 必须属于该象限。
+1. 控件总数严格遵循所选象限与目标硬件上限；\`widgets[].type\` 仅用白名单且避开当前硬件禁用组件；\`layout.archetype\` 必须合法。
 2. 每个 \`widgets[].id\` 在 \`layout.sections[].slots[].w\` 恰好出现 1 次。
 3. \`reads\`/\`writes\` 仅填 \`state[].k\`；无联动时 \`state:[]\`。
-4. **每个 section 独占 12 列**：左 4 参 + 右 8 果放进同一个 \`type:"split"\` section；\`grid\` 每行 \`span\` 凑满 12。
+4. **每个 section 独占 12 列**：左 4 参 + 右 8 果放进同一个 \`type:"split"\` section；\`grid\` 每行 \`span\` 凑满 12（AI 眼镜全部单列 \`span:12\`）。
 5. \`span<=4\` 的 \`segmented_toggle\` 最多 3 项、每项 2~3 字。
-6. 严守紧凑 JSON 字段，所有文本 ≤16 字，无多余解释。`,
-    user: `用户需求：${userPrompt}\n请直接输出符合极简 Wire 结构的紧凑 JSON 对象。`,
+6. 必填 \`intent.acq\`（2~3 条，含真实传感器/视觉/算力分工）与 \`intent.hw\`（结合本任务填写 \`inputs\` / \`sensors\` / \`constraint\` / \`shift\`），所有文本 ≤20 字，无多余解释。`,
+    user: `目标硬件：${hwSpec.labelZh}（${hwSpec.id}）\n用户需求：${userPrompt}\n请严格结合该硬件特性完成 Phase 1 推理，直接输出符合极简 Wire 结构的紧凑 JSON 对象。`,
   };
 }

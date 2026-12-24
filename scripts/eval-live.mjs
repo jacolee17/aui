@@ -11,10 +11,12 @@ const baseUrl = (flag("base-url", process.env.EVAL_BASE_URL || "http://localhost
 const provider = flag("provider", "ark");
 const mode = flag("mode", "turbo_2hop");
 const profileFlag = flag("profile", "deepseek-v4.1-flash");
+const hardwareFlag = flag("hardware", "default");
 const llmPolishFlag = flag("polish", "true") !== "false";
 const compare = args.includes("--compare");
 const compareModels = args.includes("--compare-models");
 const compareModes = args.includes("--compare-modes");
+const compareHardware = args.includes("--compare-hardware");
 const includeGa = args.includes("--include-ga");
 const novelOnly = args.includes("--novel");
 const save = args.includes("--save");
@@ -92,9 +94,17 @@ const NOVEL_CASES = [
   },
 ];
 
+const HARDWARE_CASES = [
+  {
+    id: "hw_supermarket_milk",
+    expected: "Q1_TOOL",
+    prompt: "我在超市买鲜牛奶，想快速挑出蛋白质含量最高、配料最干净、性价比最好的那一款。",
+  },
+];
+
 const SOURCE_CASES = novelOnly ? NOVEL_CASES : ALL_CASES;
 const CASES = casesFilter
-  ? [...ALL_CASES, ...NOVEL_CASES].filter((c) =>
+  ? [...ALL_CASES, ...NOVEL_CASES, ...HARDWARE_CASES].filter((c) =>
       casesFilter.split(",").map((s) => s.trim()).includes(c.id),
     )
   : SOURCE_CASES;
@@ -214,9 +224,9 @@ function verifyDynamicJsInBlueprint(bp) {
   }
 }
 
-async function runBatch(batchLabel, executionMode, profileKey, llmPolish) {
+async function runBatch(batchLabel, executionMode, profileKey, llmPolish, hardwareScenario = "default") {
   const prof = MODEL_PROFILES[profileKey] ?? MODEL_PROFILES["deepseek-v4.1-flash"];
-  console.log(`\n▶ 运行评测批次：[${batchLabel}] provider=${provider}, mode=${executionMode}, profile=${profileKey}, llmPolish=${llmPolish}`);
+  console.log(`\n▶ 运行评测批次：[${batchLabel}] provider=${provider}, mode=${executionMode}, hardware=${hardwareScenario}, profile=${profileKey}, llmPolish=${llmPolish}`);
   const results = [];
   for (const c of CASES) {
     const t0 = Date.now();
@@ -227,6 +237,7 @@ async function runBatch(batchLabel, executionMode, profileKey, llmPolish) {
         body: JSON.stringify({
           prompt: c.prompt,
           provider,
+          hardwareScenario,
           executionMode,
           adaptiveThinking: true,
           llmPolish,
@@ -276,16 +287,28 @@ async function runBatch(batchLabel, executionMode, profileKey, llmPolish) {
       const cov = computeDataCoverage(bp);
       const dyn = verifyDynamicJsInBlueprint(bp);
       const q = bp.intent.quadrantAssessment.quadrant;
+      const channels = Array.from(
+        new Set((bp.intent.fiveQuestions?.acquisitionPlan ?? []).map((a) => `${a.channel}/${a.runtime}`)),
+      );
+      const sensors = bp.intent.hardwareAdaptation?.sensorInputs ?? [];
       const row = {
         id: c.id,
         ok: true,
+        hardware: bp.hardwareScenario ?? hardwareScenario,
         expected: c.expected,
         actual: q,
+        eff: bp.intent.quadrantAssessment.efficiencyScore,
+        cnt: bp.intent.quadrantAssessment.contentScore,
         matched: q === c.expected,
         score: bp.integrity.score,
         errors: bp.integrity.errors.length,
         warnings: bp.integrity.warnings.length,
         widgets: bp.widgetPlan.widgets.length,
+        widgetTypes: bp.widgetPlan.widgets.map((w) => w.componentType),
+        archetype: bp.layoutPlan.archetype,
+        channels,
+        sensors,
+        quadrantShiftNote: bp.intent.hardwareAdaptation?.quadrantShiftNote ?? "",
         dataCovered: `${cov.validJsonCount}/${cov.totalWidgets}`,
         dataCoverageRatio: cov.totalWidgets ? cov.validJsonCount / cov.totalWidgets : 1,
         dataFallback,
@@ -312,7 +335,7 @@ async function runBatch(batchLabel, executionMode, profileKey, llmPolish) {
       if (dumpDir) {
         fs.mkdirSync(dumpDir, { recursive: true });
         fs.writeFileSync(
-          path.join(dumpDir, `${profileKey}__${executionMode}__${c.id}.json`),
+          path.join(dumpDir, `${profileKey}__${executionMode}__${hardwareScenario}__${c.id}.json`),
           JSON.stringify(bp, null, 2),
           "utf8",
         );
@@ -323,8 +346,11 @@ async function runBatch(batchLabel, executionMode, profileKey, llmPolish) {
           ? `t123:${intentMs}/d+p:${dataMs}(pol:${polishMs})`
           : `i:${intentMs}/p:${planMs}/d+p:${dataMs}(pol:${polishMs})`;
       console.log(
-        `  ${row.matched && row.score >= 85 && !row.dataFallback ? "✓" : "!"} ${c.id}: ${q} (${row.matched ? "match" : `exp ${c.expected}`}) | score=${row.score} | w=${row.widgets} data=${row.dataCovered} ${row.dynLabel}${row.dataFallback ? " [FB]" : ""} | polish=${row.polishTheme}${polishIsLlm ? "(LLM)" : "(RULE)"} | ${row.latencyMs}ms (${stageStr}) | ${row.tokens}t${retries ? ` retry=${retries}` : ""}`,
+        `  ${row.score >= 85 && !row.dataFallback ? "✓" : "!"} [${hardwareScenario}] ${c.id}: ${q} (eff=${row.eff},cnt=${row.cnt}) | score=${row.score} | w=${row.widgets} (${row.archetype}) data=${row.dataCovered} ${row.dynLabel} | ch=[${channels.join(",")}] | ${row.latencyMs}ms (${stageStr}) | ${row.tokens}t${retries ? ` retry=${retries}` : ""}`,
       );
+      if (sensors.length > 0 || row.quadrantShiftNote) {
+        console.log(`      ↳ sensors=${JSON.stringify(sensors)} | shift="${row.quadrantShiftNote}"`);
+      }
     } catch (err) {
       console.log(`  ✗ ${c.id}: ${err instanceof Error ? err.message : String(err)}`);
       results.push({ id: c.id, ok: false, error: String(err) });
@@ -400,20 +426,21 @@ function toMarkdown(summaries) {
       `- 平均耗时：**${s.avgMs}ms**（P50: ${s.p50Ms}ms / P95: ${s.p95Ms}ms）· 总 Tokens：**${s.tokens}** · 重试：${s.retries} · 回退：${s.fallbacks}`,
       "",
     );
-    lines.push("| Case | 象限 | 完整性 | 控件/数据 | 动态 JS 算力 | Polish 主题 | 总耗时 | Tokens | 备注 |");
+    lines.push("| Case | 象限 (效/内) | 完整性 | 控件/数据 | 采集渠道 | 动态 JS 算力 | 总耗时 | Tokens | 备注 |");
     lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     for (const r of s.rows) {
       if (!r.ok) {
         lines.push(`| \`${r.id}\` | ERROR | - | - | - | - | - | - | ${r.error} |`);
       } else {
         const notes = [];
+        if (r.quadrantShiftNote) notes.push(r.quadrantShiftNote);
         if (r.dynMutated) notes.push(`探针:${r.dynMutated}`);
         if (r.errorCodes.length) notes.push(`err:${r.errorCodes.join(",")}`);
         if (r.warningCodes.length) notes.push(`warn:${r.warningCodes.join(",")}`);
         if (r.retries) notes.push(`retry:${r.retries}`);
         if (r.dataFallback) notes.push("DATA_FALLBACK");
         lines.push(
-          `| \`${r.id}\` | ${r.expected}→${r.actual} ${r.matched ? "✓" : "≠"} | ${r.score} | ${r.widgets} (${r.dataCovered}) | ${r.dynLabel} | ${r.polishTheme} | **${r.latencyMs}ms** | ${r.tokens} | ${notes.join(" · ") || "-"} |`,
+          `| \`${r.id}\` | ${r.actual} (${r.eff}/${r.cnt}) | ${r.score} | ${r.widgets} (${r.dataCovered}) | ${(r.channels ?? []).join(", ")} | ${r.dynLabel} | **${r.latencyMs}ms** | ${r.tokens} | ${notes.join(" · ") || "-"} |`,
         );
       }
     }
@@ -423,24 +450,29 @@ function toMarkdown(summaries) {
 }
 
 const runs = [];
-if (compareModels) {
-  runs.push({ name: `${MODEL_PROFILES["deepseek-v4.1-flash"].label} · ${mode}`, profileKey: "deepseek-v4.1-flash", executionMode: mode, llmPolish: llmPolishFlag });
-  runs.push({ name: `${MODEL_PROFILES["doubao-seed-turbo"].label} · ${mode}`, profileKey: "doubao-seed-turbo", executionMode: mode, llmPolish: llmPolishFlag });
+if (compareHardware) {
+  const prof = MODEL_PROFILES[profileFlag] ?? MODEL_PROFILES["deepseek-v4.1-flash"];
+  runs.push({ name: `${prof.label} · default (默认桌面)`, profileKey: profileFlag, executionMode: mode, llmPolish: llmPolishFlag, hardwareScenario: "default" });
+  runs.push({ name: `${prof.label} · ai_glasses_rgb (AI 眼镜 RGB)`, profileKey: profileFlag, executionMode: mode, llmPolish: llmPolishFlag, hardwareScenario: "ai_glasses_rgb" });
+  runs.push({ name: `${prof.label} · smartphone (手机竖屏)`, profileKey: profileFlag, executionMode: mode, llmPolish: llmPolishFlag, hardwareScenario: "smartphone" });
+} else if (compareModels) {
+  runs.push({ name: `${MODEL_PROFILES["deepseek-v4.1-flash"].label} · ${mode}`, profileKey: "deepseek-v4.1-flash", executionMode: mode, llmPolish: llmPolishFlag, hardwareScenario: hardwareFlag });
+  runs.push({ name: `${MODEL_PROFILES["doubao-seed-turbo"].label} · ${mode}`, profileKey: "doubao-seed-turbo", executionMode: mode, llmPolish: llmPolishFlag, hardwareScenario: hardwareFlag });
   if (includeGa) {
-    runs.push({ name: `${MODEL_PROFILES["deepseek-v4-flash-ga"].label} · ${mode}`, profileKey: "deepseek-v4-flash-ga", executionMode: mode, llmPolish: llmPolishFlag });
+    runs.push({ name: `${MODEL_PROFILES["deepseek-v4-flash-ga"].label} · ${mode}`, profileKey: "deepseek-v4-flash-ga", executionMode: mode, llmPolish: llmPolishFlag, hardwareScenario: hardwareFlag });
   }
 } else if (compareModes || compare) {
   const prof = MODEL_PROFILES[profileFlag] ?? MODEL_PROFILES["deepseek-v4.1-flash"];
-  runs.push({ name: `${prof.label} · fast_merged (3跳)`, profileKey: profileFlag, executionMode: "fast_merged", llmPolish: llmPolishFlag });
-  runs.push({ name: `${prof.label} · turbo_2hop (2跳)`, profileKey: profileFlag, executionMode: "turbo_2hop", llmPolish: llmPolishFlag });
+  runs.push({ name: `${prof.label} · fast_merged (3跳)`, profileKey: profileFlag, executionMode: "fast_merged", llmPolish: llmPolishFlag, hardwareScenario: hardwareFlag });
+  runs.push({ name: `${prof.label} · turbo_2hop (2跳)`, profileKey: profileFlag, executionMode: "turbo_2hop", llmPolish: llmPolishFlag, hardwareScenario: hardwareFlag });
 } else {
   const prof = MODEL_PROFILES[profileFlag] ?? MODEL_PROFILES["deepseek-v4.1-flash"];
-  runs.push({ name: `${prof.label} · ${mode}`, profileKey: profileFlag, executionMode: mode, llmPolish: llmPolishFlag });
+  runs.push({ name: `${prof.label} · ${mode} · ${hardwareFlag}`, profileKey: profileFlag, executionMode: mode, llmPolish: llmPolishFlag, hardwareScenario: hardwareFlag });
 }
 
 const summaries = [];
 for (const r of runs) {
-  summaries.push(summarize(r.name, r.profileKey, r.executionMode, await runBatch(r.name, r.executionMode, r.profileKey, r.llmPolish)));
+  summaries.push(summarize(r.name, r.profileKey, r.executionMode, await runBatch(r.name, r.executionMode, r.profileKey, r.llmPolish, r.hardwareScenario)));
 }
 
 const md = toMarkdown(summaries);
@@ -449,7 +481,7 @@ console.log("\n" + md);
 if (save) {
   const dir = path.resolve(process.cwd(), "docs/eval-reports");
   fs.mkdirSync(dir, { recursive: true });
-  const suffix = novelOnly ? "novel" : compareModels ? "models" : compare || compareModes ? "modes" : profileFlag;
+  const suffix = compareHardware ? "hardware" : novelOnly ? "novel" : compareModels ? "models" : compare || compareModes ? "modes" : profileFlag;
   const filename = `eval-${provider}-${suffix}-${new Date().toISOString().replace(/[:.]/g, "-")}.md`;
   fs.writeFileSync(path.join(dir, filename), md, "utf8");
   console.log(`已保存报告至 docs/eval-reports/${filename}`);

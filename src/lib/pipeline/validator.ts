@@ -1,3 +1,4 @@
+import { HARDWARE_SCENARIOS } from "@/lib/catalog/hardware";
 import {
   QUADRANT_SHELLS,
   resolveQuadrantFromScores,
@@ -9,7 +10,7 @@ import type { IntegrityIssue, IntegrityReport } from "@/lib/schemas/pipeline";
 
 /**
  * Validate cross-stage referential integrity, grid sanity, state bindings,
- * 2x2 quadrant score consistency, allowed macro-shell archetypes, and data contract refs.
+ * 2x2 quadrant score consistency, allowed macro-shell archetypes, hardware ergonomics, and data contract refs.
  */
 export function validatePipelineIntegrity(
   intent: IntentResult,
@@ -18,6 +19,9 @@ export function validatePipelineIntegrity(
 ): IntegrityReport {
   const errors: IntegrityIssue[] = [];
   const warnings: IntegrityIssue[] = [];
+
+  const hardware = intent.hardwareAdaptation?.hardware ?? "default";
+  const hwSpec = HARDWARE_SCENARIOS[hardware];
 
   // Quadrant score & macro-shell conformance
   const q = intent.quadrantAssessment;
@@ -35,7 +39,12 @@ export function validatePipelineIntegrity(
   }
 
   const shell = QUADRANT_SHELLS[q.quadrant];
-  if (!shell.allowedArchetypes.includes(layoutPlan.archetype)) {
+  const glassesSingleColAllowed =
+    hardware === "ai_glasses_rgb" && layoutPlan.archetype === "single_column_flow";
+  if (
+    !glassesSingleColAllowed &&
+    !shell.allowedArchetypes.includes(layoutPlan.archetype)
+  ) {
     warnings.push({
       code: "QUADRANT_ARCHETYPE_MISMATCH",
       severity: "warning",
@@ -44,12 +53,33 @@ export function validatePipelineIntegrity(
   }
 
   const [minW, maxW] = shell.recommendedWidgetRange;
-  if (widgetPlan.widgets.length < minW || widgetPlan.widgets.length > maxW) {
+  const effectiveMinW = hardware === "ai_glasses_rgb" ? 1 : minW;
+  const effectiveMaxW = Math.min(maxW, hwSpec.maxRecommendedWidgets);
+  if (
+    widgetPlan.widgets.length < effectiveMinW ||
+    widgetPlan.widgets.length > effectiveMaxW
+  ) {
     warnings.push({
       code: "QUADRANT_WIDGET_BUDGET",
       severity: "warning",
-      message: `象限 ${shell.id} 建议控件数为 ${minW}~${maxW} 个，当前规划了 ${widgetPlan.widgets.length} 个。`,
+      message:
+        hardware === "default"
+          ? `象限 ${shell.id} 建议控件数为 ${minW}~${maxW} 个，当前规划了 ${widgetPlan.widgets.length} 个。`
+          : `象限 ${shell.id} × ${hwSpec.shortLabel} 建议控件数为 ${effectiveMinW}~${effectiveMaxW} 个，当前规划了 ${widgetPlan.widgets.length} 个。`,
     });
+  }
+
+  if (hwSpec.avoidWidgets.length > 0) {
+    for (const w of widgetPlan.widgets) {
+      if (hwSpec.avoidWidgets.includes(w.componentType)) {
+        warnings.push({
+          code: "HARDWARE_WIDGET_UNSUITABLE",
+          severity: "warning",
+          widgetId: w.id,
+          message: `目标硬件「${hwSpec.shortLabel}」不建议使用桌面重型组件 ${w.componentType}（${w.title}）。`,
+        });
+      }
+    }
   }
 
   if (!intent.uiNeeded && widgetPlan.widgets.length > 3) {

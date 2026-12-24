@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  HARDWARE_SCENARIO_IDS,
+  type HardwareScenarioId,
+} from "@/lib/catalog/hardware";
 import { IntentResultSchema, type IntentResult } from "./intent";
 import { WidgetPlanResultSchema, type WidgetPlanResult } from "./widgets";
 import type { LayoutPlanResult } from "./layout";
@@ -60,6 +64,7 @@ export interface IntegrityIssue {
     | "QUADRANT_SCORE_MISMATCH"
     | "QUADRANT_ARCHETYPE_MISMATCH"
     | "QUADRANT_WIDGET_BUDGET"
+    | "HARDWARE_WIDGET_UNSUITABLE"
     | "UNKNOWN_CONTRACT_WIDGET_REF";
   severity: "error" | "warning";
   message: string;
@@ -93,6 +98,7 @@ export interface UiBlueprint {
   generatedAt: string;
   prompt: string;
   provider: ResolvedProvider;
+  hardwareScenario?: HardwareScenarioId;
   executionMode: ExecutionMode;
   adaptiveThinking: boolean;
   llmPolish?: boolean;
@@ -117,6 +123,7 @@ export interface UiBlueprint {
 export const PipelineRunRequestSchema = z.object({
   prompt: z.string().trim().min(1, "请输入用户需求描述").max(4000),
   provider: z.enum(PROVIDER_MODES).default("auto"),
+  hardwareScenario: z.enum(HARDWARE_SCENARIO_IDS).default("default"),
   executionMode: z.enum(EXECUTION_MODES).default("turbo_2hop"),
   adaptiveThinking: z.boolean().default(true),
   llmPolish: z.boolean().default(true),
@@ -134,6 +141,7 @@ export const PipelineRunRequestSchema = z.object({
 });
 
 export type PipelineRunRequest = z.infer<typeof PipelineRunRequestSchema>;
+export type PipelineRunRequestInput = z.input<typeof PipelineRunRequestSchema>;
 
 export interface PipelineRunResponse {
   ok: true;

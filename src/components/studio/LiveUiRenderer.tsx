@@ -13,7 +13,16 @@ import {
   Square,
   Copy,
   Check,
+  Glasses,
+  Camera,
+  Mic,
+  Monitor,
+  Smartphone,
 } from "lucide-react";
+import {
+  HARDWARE_SCENARIOS,
+  type PreviewDeviceMode,
+} from "@/lib/catalog/hardware";
 import { QUADRANT_SHELLS } from "@/lib/catalog/quadrants";
 import {
   computeLiveWidgetDataWithMeta,
@@ -25,7 +34,7 @@ import type { WidgetSpec } from "@/lib/schemas/widgets";
 
 interface LiveUiRendererProps {
   blueprint: UiBlueprint;
-  device: "desktop" | "mobile";
+  device: PreviewDeviceMode;
   selectedWidgetId: string | null;
   onSelectWidget: (widgetId: string) => void;
 }
@@ -183,7 +192,7 @@ export function LiveUiRenderer({
           (data.items as KpiMetric[] | undefined) ??
           [];
         const cols =
-          device === "mobile"
+          (device === "mobile" || device === "glasses")
             ? "grid-cols-2"
             : metrics.length <= 3
               ? "grid-cols-3"
@@ -780,7 +789,7 @@ export function LiveUiRenderer({
               }>
             | undefined) ?? [];
         return (
-          <div className={`grid gap-2.5 ${device === "mobile" ? "grid-cols-1" : "grid-cols-2"}`}>
+          <div className={`grid gap-2.5 ${(device === "mobile" || device === "glasses") ? "grid-cols-1" : "grid-cols-2"}`}>
             {items.map((it) => (
               <div
                 key={it.title}
@@ -836,7 +845,7 @@ export function LiveUiRenderer({
               }>
             | undefined) ?? [];
         return (
-          <div className={`grid gap-2 ${device === "mobile" ? "grid-cols-1" : "grid-cols-5"}`}>
+          <div className={`grid gap-2 ${(device === "mobile" || device === "glasses") ? "grid-cols-1" : "grid-cols-5"}`}>
             {days.map((day) => {
               const dayEvents = events.filter((ev) => ev.day === day);
               return (
@@ -922,7 +931,7 @@ export function LiveUiRenderer({
             | Array<{ id: string; title: string; status: string; desc?: string }>
             | undefined) ?? [];
         return (
-          <div className={`grid gap-2.5 ${device === "mobile" ? "grid-cols-1" : "grid-cols-3"}`}>
+          <div className={`grid gap-2.5 ${(device === "mobile" || device === "glasses") ? "grid-cols-1" : "grid-cols-3"}`}>
             {steps.map((st, idx) => (
               <div
                 key={st.id}
@@ -999,7 +1008,7 @@ export function LiveUiRenderer({
               }>
             | undefined) ?? [];
         return (
-          <div className={`grid gap-3 ${device === "mobile" ? "grid-cols-1" : "grid-cols-2"}`}>
+          <div className={`grid gap-3 ${(device === "mobile" || device === "glasses") ? "grid-cols-1" : "grid-cols-2"}`}>
             {fields.map((field) => {
               const rawVal = state[field.key];
               const strVal = rawVal === undefined || rawVal === null ? "" : String(rawVal);
@@ -1149,6 +1158,15 @@ export function LiveUiRenderer({
     }
   };
 
+  const resolvedHwId =
+    blueprint.hardwareScenario ??
+    blueprint.intent.hardwareAdaptation?.hardware ??
+    "default";
+  const hwSpec = HARDWARE_SCENARIOS[resolvedHwId];
+  const isGlassesViewport = device === "glasses";
+  const isSingleColumn =
+    device === "mobile" || isGlassesViewport || isInlineCard;
+
   return (
     <div className="flex flex-col gap-3">
       {/* Dual-track runtime bar */}
@@ -1160,6 +1178,25 @@ export function LiveUiRenderer({
           >
             <Sparkles className="h-3 w-3" />
             {shell.shortLabel} · {shell.shellName}
+          </span>
+          <span
+            id="live-hardware-badge"
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
+              resolvedHwId === "ai_glasses_rgb"
+                ? "border-[#a7f3d0] bg-[#ecfdf5] text-[#047857]"
+                : resolvedHwId === "smartphone"
+                  ? "border-[var(--accent-cobalt-border)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]"
+                  : "border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)]"
+            }`}
+          >
+            {resolvedHwId === "ai_glasses_rgb" ? (
+              <Glasses className="h-3 w-3" />
+            ) : resolvedHwId === "smartphone" ? (
+              <Smartphone className="h-3 w-3" />
+            ) : (
+              <Monitor className="h-3 w-3" />
+            )}
+            硬件: {hwSpec.shortLabel}
           </span>
           <span
             id="live-left-track-badge"
@@ -1187,24 +1224,47 @@ export function LiveUiRenderer({
 
       {/* Live UI Artboard */}
       <div
+        id={isGlassesViewport ? "glasses-hud-frame" : undefined}
         className={`mx-auto flex w-full flex-col transition-all duration-200 ${
-          device === "mobile"
-            ? "max-w-[390px] rounded-2xl border border-[var(--border-strong)] bg-white p-3.5 shadow-sm"
-            : isInlineCard
-              ? "max-w-[520px] rounded-2xl border border-[var(--border-strong)] bg-white p-4 shadow-sm"
-              : "w-full"
-        } ${blueprint.polish.density === "spacious" ? "gap-4" : "gap-3"}`}
+          isGlassesViewport
+            ? "max-w-[440px] rounded-[24px] border border-emerald-500/40 bg-[#0b1220] p-4 shadow-[0_14px_34px_rgba(11,18,32,0.26)]"
+            : device === "mobile"
+              ? "max-w-[390px] rounded-2xl border border-[var(--border-strong)] bg-white p-3.5 shadow-sm"
+              : isInlineCard
+                ? "max-w-[520px] rounded-2xl border border-[var(--border-strong)] bg-white p-4 shadow-sm"
+                : "w-full"
+        } ${
+          isGlassesViewport
+            ? "gap-2.5"
+            : blueprint.polish.density === "spacious"
+              ? "gap-4"
+              : "gap-3"
+        }`}
       >
+        {isGlassesViewport ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-400/25 bg-emerald-950/55 px-3 py-1.5 text-[10.5px] text-emerald-200">
+            <span className="inline-flex items-center gap-1.5 font-mono font-medium">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              <Camera className="h-3 w-3 text-emerald-300" />
+              RGB CAM · 第一视角视觉就绪
+            </span>
+            <span className="inline-flex items-center gap-1 font-mono text-[10px] text-emerald-300/90">
+              <Mic className="h-3 w-3" />
+              语音 / 镜腿轻滑 · HUD
+            </span>
+          </div>
+        ) : null}
+
         {blueprint.layoutPlan.sections.map((section) => (
           <div
             key={section.id}
             className={
-              device === "mobile" || isInlineCard
-                ? "flex flex-col gap-3"
+              isSingleColumn
+                ? "flex flex-col gap-2.5"
                 : "grid grid-cols-12 gap-3"
             }
             style={
-              device === "desktop" && !isInlineCard
+              !isSingleColumn
                 ? { gridAutoFlow: "row dense" }
                 : undefined
             }
@@ -1221,7 +1281,7 @@ export function LiveUiRenderer({
                   id={`live-slot-${slot.widgetId}`}
                   onClick={() => onSelectWidget(slot.widgetId)}
                   style={
-                    device === "desktop" && !isInlineCard
+                    !isSingleColumn
                       ? {
                           gridColumn: `span ${Math.min(12, Math.max(1, slot.colSpan))} / span ${Math.min(12, Math.max(1, slot.colSpan))}`,
                           gridRow: `span ${Math.min(4, Math.max(1, slot.rowSpan))} / span ${Math.min(4, Math.max(1, slot.rowSpan))}`,
@@ -1231,13 +1291,21 @@ export function LiveUiRenderer({
                   className={`cursor-pointer rounded-xl transition-all ${
                     isAlert
                       ? ""
-                      : `border bg-white ${
-                          blueprint.polish.density === "spacious" ? "p-4" : "p-3.5"
+                      : `border ${
+                          isGlassesViewport
+                            ? "bg-white/95 border-emerald-200/70 p-3"
+                            : `bg-white ${
+                                blueprint.polish.density === "spacious"
+                                  ? "p-4"
+                                  : "p-3.5"
+                              }`
                         }`
                   } ${
                     isSelected && !isAlert
-                      ? "ring-2 ring-[var(--accent-cobalt)]/25"
-                      : !isAlert
+                      ? isGlassesViewport
+                        ? "ring-2 ring-emerald-400/60"
+                        : "ring-2 ring-[var(--accent-cobalt)]/25"
+                      : !isAlert && !isGlassesViewport
                         ? "border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
                         : ""
                   }`}
@@ -1262,6 +1330,13 @@ export function LiveUiRenderer({
             })}
           </div>
         ))}
+
+        {isGlassesViewport ? (
+          <div className="mt-0.5 flex items-center justify-between border-t border-slate-700/70 pt-2 font-mono text-[10px] text-slate-400">
+            <span>轻点镜腿确认 · 前后滑动切换</span>
+            <span>HUD 模块 {blueprint.widgetPlan.widgets.length}/4</span>
+          </div>
+        ) : null}
       </div>
     </div>
   );

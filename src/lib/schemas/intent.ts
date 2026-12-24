@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { HARDWARE_SCENARIO_IDS } from "@/lib/catalog/hardware";
 import { QUADRANT_IDS } from "@/lib/catalog/quadrants";
 
 export const PRIMARY_INTENTS = [
@@ -30,6 +31,8 @@ export const DATA_SOURCES = [
 
 export const ACQUISITION_CHANNELS = [
   "user_input",
+  "camera_vision",
+  "device_sensor",
   "llm_knowledge",
   "tool_or_api",
   "compute",
@@ -37,6 +40,7 @@ export const ACQUISITION_CHANNELS = [
 
 export const COMPUTE_RUNTIMES = [
   "none",
+  "edge_vlm",
   "browser_js",
   "python_sandbox",
   "external_api",
@@ -105,6 +109,27 @@ export const QuadrantAssessmentSchema = z.object({
   quadrantRationale: z.string().min(1).describe("锁定该象限大框架的理由"),
 });
 
+export const HardwareAdaptationSchema = z.object({
+  hardware: z
+    .enum(HARDWARE_SCENARIO_IDS)
+    .describe("目标硬件场景 ID（default / ai_glasses_rgb / smartphone）"),
+  primaryInputModalities: z
+    .array(z.string().min(1))
+    .min(1)
+    .describe("该硬件最适配的核心输入/交互模态"),
+  sensorInputs: z
+    .array(z.string().min(1))
+    .describe("由硬件传感器自动采集、替代用户手填的信息项（默认桌面可为空数组）"),
+  displayConstraint: z
+    .string()
+    .min(1)
+    .describe("该硬件的显示与信息密度硬约束摘要"),
+  quadrantShiftNote: z
+    .string()
+    .min(1)
+    .describe("硬件特性如何影响本次效率×内容打分或象限/交互形态收敛"),
+});
+
 export const IntentResultSchema = z.object({
   uiNeeded: z
     .boolean()
@@ -118,6 +143,7 @@ export const IntentResultSchema = z.object({
   complexity: z.enum(COMPLEXITY_LEVELS).describe("任务与界面复杂度"),
   fiveQuestions: FiveQuestionsSchema.describe("五问任务拆解结果"),
   quadrantAssessment: QuadrantAssessmentSchema.describe("效率×内容二维评分与象限路由"),
+  hardwareAdaptation: HardwareAdaptationSchema.describe("目标硬件特性与 Phase 1 交互/感知/象限适配推理"),
   entities: z.array(IntentEntitySchema).describe("从 prompt 提取的关键实体与约束参数"),
   dataRequirements: z.array(DataRequirementSchema).describe("界面运行所需的数据清单"),
   suggestedInteractions: z
@@ -135,6 +161,7 @@ export type DecisionToMake = z.infer<typeof DecisionToMakeSchema>;
 export type AcquisitionPlanItem = z.infer<typeof AcquisitionPlanItemSchema>;
 export type FiveQuestions = z.infer<typeof FiveQuestionsSchema>;
 export type QuadrantAssessment = z.infer<typeof QuadrantAssessmentSchema>;
+export type HardwareAdaptation = z.infer<typeof HardwareAdaptationSchema>;
 export type IntentEntity = z.infer<typeof IntentEntitySchema>;
 export type DataRequirement = z.infer<typeof DataRequirementSchema>;
 export type IntentResult = z.infer<typeof IntentResultSchema>;
