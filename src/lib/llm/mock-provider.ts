@@ -969,11 +969,12 @@ export function buildStaticDemoBlueprint(prompt: string): UiBlueprint {
 
   return {
     version: "0.2.0",
-    generatedAt: "2026-12-23T00:00:00.000Z",
+    generatedAt: "2026-12-24T00:00:00.000Z",
     prompt,
     provider: "mock",
     executionMode: "fast_merged",
     adaptiveThinking: true,
+    llmPolish: false,
     totalLatencyMs: 220 + 310 + 38,
     llmHops: 3,
     intent,
@@ -984,9 +985,9 @@ export function buildStaticDemoBlueprint(prompt: string): UiBlueprint {
     markdownSpec,
     integrity,
     telemetry: {
-      intent: { provider: "mock", model: "doubao-seed-2-1-lite-260915 (mock)", thinkingMode: "disabled", latencyMs: 220, promptTokens: ip, completionTokens: ic, totalTokens: ip + ic },
-      widgets: { provider: "mock", model: "doubao-seed-2-2-turbo-261215 (mock·merged)", thinkingMode: "disabled", latencyMs: 310, promptTokens: wp, completionTokens: wc, totalTokens: wp + wc },
-      layout: { provider: "mock", model: "doubao-seed-2-2-turbo-261215 (同跳输出)", thinkingMode: "disabled", latencyMs: 0, promptTokens: 0, completionTokens: lc, totalTokens: lc },
+      intent: { provider: "mock", model: "deepseek-v4-1-flash-261214 (mock)", thinkingMode: "disabled", latencyMs: 220, promptTokens: ip, completionTokens: ic, totalTokens: ip + ic },
+      widgets: { provider: "mock", model: "deepseek-v4-1-flash-261214 (mock·merged)", thinkingMode: "disabled", latencyMs: 310, promptTokens: wp, completionTokens: wc, totalTokens: wp + wc },
+      layout: { provider: "mock", model: "deepseek-v4-1-flash-261214 (同跳输出)", thinkingMode: "disabled", latencyMs: 0, promptTokens: 0, completionTokens: lc, totalTokens: lc },
     },
     assemblyTelemetry: {
       provider: "mock",

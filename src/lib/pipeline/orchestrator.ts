@@ -9,11 +9,15 @@ import {
   type LayoutPlanResult,
 } from "@/lib/schemas/layout";
 import {
-  DataTrackPayloadSchema,
+  NativeDataTrackPayloadSchema,
+  ThemePolishSchema,
+  normalizeNativeDataTrack,
   type DataTrackPayload,
+  type ThemePolish,
 } from "@/lib/schemas/runtime";
 import type {
   ExecutionMode,
+  IntegrityReport,
   ModelPreset,
   PipelineRunRequest,
   PipelineStreamEvent,
@@ -34,7 +38,20 @@ import {
   MergedPlanResultSchema,
   buildMergedPlanPrompt,
 } from "@/lib/prompts/merged-plan-prompt";
-import { buildDataTrackPrompt } from "@/lib/prompts/data-track-prompt";
+import {
+  TURBO_WIRE_COMPACT_SCHEMA_HINT,
+  TurboWireSchema,
+  buildTurboPlanPrompt,
+  hydrateTurboWire,
+} from "@/lib/prompts/turbo-plan-prompt";
+import {
+  DATA_TRACK_COMPACT_SCHEMA_HINT,
+  buildDataTrackPrompt,
+} from "@/lib/prompts/data-track-prompt";
+import {
+  POLISH_COMPACT_SCHEMA_HINT,
+  buildPolishPrompt,
+} from "@/lib/prompts/polish-prompt";
 import { ArkApiError, callArkStructured } from "@/lib/llm/ark-client";
 import {
   resolveMockDataTrack,
@@ -47,30 +64,27 @@ import { buildMarkdownSpec } from "./markdown-spec";
 import { validatePipelineIntegrity } from "./validator";
 import { runDeterministicPolish } from "@/lib/runtime/polish-engine";
 
+export const PRIMARY_MODEL_ID = "deepseek-v4-1-flash-261214";
+export const CONTROL_MODEL_ID = "doubao-seed-2-2-turbo-261215";
+
 export const DOUBAO_SEED_PRESETS: ModelPreset[] = [
-  {
-    id: "doubao-seed-2-2-turbo-261215",
-    label: "Doubao Seed 2.2 Turbo",
-    tier: "豆包 · 均衡主力",
-    description: "1M 上下文，结构化输出与工具编排表现优秀，适合合并规划与 Q2 复杂工作台。",
-  },
-  {
-    id: "doubao-seed-2-1-lite-260915",
-    label: "Doubao Seed 2.1 Lite",
-    tier: "豆包 · 高速低成本",
-    description: "响应延迟低，适合关闭思考后执行阶段 1 五问拆解与左轨轻量数据生成。",
-  },
   {
     id: "deepseek-v4-1-flash-261214",
     label: "DeepSeek V4.1 Flash",
-    tier: "DeepSeek · 极速对比主力",
-    description: "火山方舟最新 261214 版，原生支持 strict json_schema 与思考开关，延迟低、Agent/结构化能力强。",
+    tier: "主力推荐 · 极速高稳",
+    description: "主力默认模型：响应最快、100% 原生 JSON 零回退、结构化排布综合得分最高。",
+  },
+  {
+    id: "doubao-seed-2-2-turbo-261215",
+    label: "Doubao Seed 2.2 Turbo",
+    tier: "对照组 · 豆包主力",
+    description: "1M 上下文，用于与 DeepSeek V4.1 Flash 同 Ark Key 横向对照测试。",
   },
   {
     id: "deepseek-v4-flash-ga-260731",
     label: "DeepSeek V4 Flash GA",
     tier: "DeepSeek · 正式稳定版",
-    description: "火山方舟 260731 正式版，适合与 Doubao Seed / V4.1 Flash 做横向基线对比。",
+    description: "火山方舟 260731 正式版，适合作为 V4.1 Flash 的版本回归对照。",
   },
   {
     id: "doubao-seed-2-1-pro-260915",
@@ -85,12 +99,6 @@ export const DOUBAO_SEED_PRESETS: ModelPreset[] = [
     description: "统一 Model ID 自动追踪火山方舟最新 Seed 迭代版本。",
   },
 ];
-
-const LITE_MODEL_ID = "doubao-seed-2-1-lite-260915";
-
-function isDoubaoSeedModel(modelId: string): boolean {
-  return modelId.toLowerCase().startsWith("doubao-seed");
-}
 
 function parseThinkingEnv(raw: string | undefined, fallback: ThinkingMode): ThinkingMode {
   if (raw === "disabled" || raw === "enabled" || raw === "auto") return raw;
@@ -108,7 +116,9 @@ function parseEffortEnv(
 }
 
 function parseExecutionModeEnv(raw: string | undefined): ExecutionMode {
-  return raw === "debug_staged" ? "debug_staged" : "fast_merged";
+  if (raw === "debug_staged") return "debug_staged";
+  if (raw === "fast_merged") return "fast_merged";
+  return "turbo_2hop";
 }
 
 function parseBoolEnv(raw: string | undefined, fallback: boolean): boolean {
@@ -119,23 +129,24 @@ function parseBoolEnv(raw: string | undefined, fallback: boolean): boolean {
 
 export function resolveServerArkConfig(): PublicStudioConfig {
   const defaultModel =
-    process.env.ARK_DEFAULT_MODEL?.trim() || "doubao-seed-2-2-turbo-261215";
+    process.env.ARK_DEFAULT_MODEL?.trim() || PRIMARY_MODEL_ID;
   const baseUrl = (
     process.env.ARK_BASE_URL?.trim() || "https://ark.cn-beijing.volces.com/api/v3"
   ).replace(/\/+$/, "");
 
   const intentThinking = parseThinkingEnv(process.env.ARK_THINKING_INTENT, "disabled");
-  const widgetsThinking = parseThinkingEnv(process.env.ARK_THINKING_WIDGETS, "enabled");
-  const layoutThinking = parseThinkingEnv(process.env.ARK_THINKING_LAYOUT, "enabled");
+  const widgetsThinking = parseThinkingEnv(process.env.ARK_THINKING_WIDGETS, "disabled");
+  const layoutThinking = parseThinkingEnv(process.env.ARK_THINKING_LAYOUT, "disabled");
 
   return {
     arkConfigured: Boolean(process.env.ARK_API_KEY?.trim()),
     baseUrl,
     defaultExecutionMode: parseExecutionModeEnv(process.env.ARK_EXECUTION_MODE),
     defaultAdaptiveThinking: parseBoolEnv(process.env.ARK_ADAPTIVE_THINKING, true),
-    defaultDataModel: process.env.ARK_MODEL_DATA?.trim() || LITE_MODEL_ID,
+    defaultLlmPolish: parseBoolEnv(process.env.ARK_LLM_POLISH, true),
+    defaultDataModel: process.env.ARK_MODEL_DATA?.trim() || defaultModel,
     defaultModels: {
-      intent: process.env.ARK_MODEL_INTENT?.trim() || LITE_MODEL_ID,
+      intent: process.env.ARK_MODEL_INTENT?.trim() || defaultModel,
       widgets: process.env.ARK_MODEL_WIDGETS?.trim() || defaultModel,
       layout: process.env.ARK_MODEL_LAYOUT?.trim() || defaultModel,
     },
@@ -143,11 +154,11 @@ export function resolveServerArkConfig(): PublicStudioConfig {
       intent: { thinkingMode: intentThinking },
       widgets: {
         thinkingMode: widgetsThinking,
-        reasoningEffort: parseEffortEnv(process.env.ARK_REASONING_EFFORT_WIDGETS, "low"),
+        reasoningEffort: parseEffortEnv(process.env.ARK_REASONING_EFFORT_WIDGETS, "minimal"),
       },
       layout: {
         thinkingMode: layoutThinking,
-        reasoningEffort: parseEffortEnv(process.env.ARK_REASONING_EFFORT_LAYOUT, "medium"),
+        reasoningEffort: parseEffortEnv(process.env.ARK_REASONING_EFFORT_LAYOUT, "minimal"),
       },
     },
     presets: DOUBAO_SEED_PRESETS,
@@ -155,70 +166,35 @@ export function resolveServerArkConfig(): PublicStudioConfig {
 }
 
 /**
- * Quadrant-adaptive model & thinking policy to keep Q1/Q3/Q4 fast (<3-5s)
- * while reserving low-effort reasoning strictly for complex Q2 workbenches.
- * Preserves the caller's model family (e.g. DeepSeek V4 Flash is never silently
- * swapped onto Doubao Seed Lite).
+ * Adaptive speed policy (v0.2.1):
+ * - ALL quadrants default to `thinkingMode: "disabled"` on first pass to hit <8-12s latency
+ *   (Q2 automatically escalates to `minimal` thinking ONLY if integrity validation fails!).
+ * - Never silently swaps model families (removed doubao-seed-2-1-lite completely).
  */
 export function resolveAdaptiveStageConfig(
-  quadrant: QuadrantId,
-  stage: "widgets" | "layout" | "merged" | "data",
+  _quadrant: QuadrantId,
+  stage: "widgets" | "layout" | "merged" | "data" | "polish",
   baseCfg: StageModelConfig,
   adaptive: boolean,
   dataModelOverride?: string,
   forceDataModel?: boolean,
 ): StageModelConfig {
-  if (!adaptive) {
-    if (stage === "data") {
-      return {
-        ...baseCfg,
-        model: forceDataModel && dataModelOverride ? dataModelOverride : baseCfg.model,
-        thinkingMode: "disabled",
-        reasoningEffort: undefined,
-      };
-    }
-    return baseCfg;
-  }
-
-  const sameFamilyDoubao = isDoubaoSeedModel(baseCfg.model);
-
-  if (stage === "data") {
-    let resolvedDataModel = baseCfg.model;
-    if (forceDataModel && dataModelOverride) {
-      resolvedDataModel = dataModelOverride;
-    } else if (sameFamilyDoubao && (quadrant === "Q1_TOOL" || quadrant === "Q4_CARD")) {
-      resolvedDataModel = dataModelOverride || LITE_MODEL_ID;
-    }
+  if (stage === "data" || stage === "polish") {
     return {
       ...baseCfg,
-      model: resolvedDataModel,
+      model: forceDataModel && dataModelOverride ? dataModelOverride : baseCfg.model,
       thinkingMode: "disabled",
       reasoningEffort: undefined,
     };
   }
 
-  if (quadrant === "Q4_CARD") {
-    return {
-      ...baseCfg,
-      model: sameFamilyDoubao ? LITE_MODEL_ID : baseCfg.model,
-      thinkingMode: "disabled",
-      reasoningEffort: undefined,
-    };
-  }
+  if (!adaptive) return baseCfg;
 
-  if (quadrant === "Q1_TOOL" || quadrant === "Q3_BRIEF") {
-    return {
-      ...baseCfg,
-      thinkingMode: "disabled",
-      reasoningEffort: undefined,
-    };
-  }
-
-  // Q2_WORKBENCH keeps lightweight minimal reasoning to balance structure & speed
+  // All quadrants stay fast (`disabled`) on first pass; Q2 escalates to `minimal` only on integrity error
   return {
     ...baseCfg,
-    thinkingMode: "enabled",
-    reasoningEffort: "minimal",
+    thinkingMode: "disabled",
+    reasoningEffort: undefined,
   };
 }
 
@@ -307,9 +283,12 @@ export async function runPipelineStream(
     provider = hasKey ? "ark" : "mock";
   }
 
-  const executionMode: ExecutionMode = req.executionMode ?? serverCfg.defaultExecutionMode;
+  const executionMode: ExecutionMode =
+    req.executionMode ?? serverCfg.defaultExecutionMode;
   const adaptiveThinking: boolean =
     req.adaptiveThinking ?? serverCfg.defaultAdaptiveThinking;
+  const llmPolish: boolean =
+    req.llmPolish ?? serverCfg.defaultLlmPolish;
   const stageConfigs = buildStageConfigs(req, serverCfg);
   const mockDelay = options.mockDelayMs ?? 160;
 
@@ -318,66 +297,26 @@ export async function runPipelineStream(
   const promptsMap = {} as Record<StageName, PromptPair>;
   let llmHops = 0;
 
-  // Stage 1: 5-Question + 2x2 Quadrant Routing
-  const intentPrompt = buildIntentPrompt(req.prompt);
-  promptsMap.intent = intentPrompt;
-  let intent: IntentResult;
-
-  if (req.startFrom !== "intent" && req.overrideIntent) {
-    intent = IntentResultSchema.parse(req.overrideIntent);
-    const t = makeReusedTelemetry(
-      provider,
-      stageConfigs.intent.model,
-      stageConfigs.intent.thinkingMode,
-    );
-    telemetryMap.intent = t;
-    onEvent({ type: "stage_start", stage: "intent", provider, model: stageConfigs.intent.model, reused: true });
-    onEvent({ type: "stage_complete", stage: "intent", data: intent, telemetry: t, promptPair: intentPrompt, reused: true });
-  } else {
-    llmHops += 1;
-    onEvent({ type: "stage_start", stage: "intent", provider, model: stageConfigs.intent.model });
-    const res =
-      provider === "ark"
-        ? await callArkStructured({
-            schemaName: "aui_intent_result",
-            zodSchema: IntentResultSchema,
-            prompt: intentPrompt,
-            config: stageConfigs.intent,
-            baseUrl: serverCfg.baseUrl,
-            apiKey: options.apiKey,
-            fetchImpl: options.fetchImpl,
-          })
-        : await runMockIntent(req.prompt, stageConfigs.intent, mockDelay);
-
-    intent = res.data;
-    telemetryMap.intent = res.telemetry;
-    if (res.reasoningContent) reasoningMap.intent = res.reasoningContent;
-
-    onEvent({
-      type: "stage_complete",
-      stage: "intent",
-      data: intent,
-      telemetry: res.telemetry,
-      reasoningContent: res.reasoningContent,
-      promptPair: intentPrompt,
-    });
-  }
-
-  const quadrant = intent.quadrantAssessment.quadrant;
-  const useMerged = executionMode === "fast_merged" && req.startFrom !== "layout";
-
-  let widgetPlan: WidgetPlanResult;
-  let layoutPlan: LayoutPlanResult;
-  let dataTrack: DataTrackPayload;
+  let intent!: IntentResult;
+  let widgetPlan!: WidgetPlanResult;
+  let layoutPlan!: LayoutPlanResult;
+  let integrity!: IntegrityReport;
+  let dataTrack!: DataTrackPayload;
+  let polish!: ThemePolish;
   let dataTrackTelemetry: StageTelemetry | undefined;
+  let polishTelemetry: StageTelemetry | undefined;
   let assemblyLatencyMs = 0;
 
-  const fetchDataTrack = async (wp: WidgetPlanResult): Promise<{
+  const fetchDataTrack = async (
+    currentIntent: IntentResult,
+    wp: WidgetPlanResult,
+  ): Promise<{
     payload: DataTrackPayload;
     latencyMs: number;
     telemetry?: StageTelemetry;
   }> => {
     const start = Date.now();
+    const quadrant = currentIntent.quadrantAssessment.quadrant;
     if (provider === "ark") {
       const dataCfg = resolveAdaptiveStageConfig(
         quadrant,
@@ -390,53 +329,67 @@ export async function runPipelineStream(
       onEvent({
         type: "assembly_start",
         provider: "ark",
-        model: dataCfg.model,
+        model: llmPolish
+          ? `${dataCfg.model} (Data + Polish 并行)`
+          : dataCfg.model,
       });
+
       const requiredWidgetIds = wp.widgets.map((w) => w.id);
-      const strictDataSchema = DataTrackPayloadSchema.superRefine((val, ctx) => {
-        const covered = new Set<string>();
-        val.widgetData.forEach((entry, idx) => {
-          try {
-            const parsed = JSON.parse(entry.payloadJson) as unknown;
-            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      const strictNativeDataSchema = NativeDataTrackPayloadSchema.superRefine(
+        (val, ctx) => {
+          const normalized = normalizeNativeDataTrack(val);
+          const covered = new Set<string>();
+          normalized.widgetData.forEach((entry, idx) => {
+            try {
+              const parsed = JSON.parse(entry.payloadJson) as unknown;
+              if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+                ctx.addIssue({
+                  code: "custom",
+                  path: ["widgetData", idx, "payload"],
+                  message: `widgetId=${entry.widgetId} 的 payload 必须是合法 JSON 对象`,
+                });
+              } else if (Object.keys(parsed).length === 0) {
+                ctx.addIssue({
+                  code: "custom",
+                  path: ["widgetData", idx, "payload"],
+                  message: `widgetId=${entry.widgetId} 的 payload 不能为空对象`,
+                });
+              } else {
+                covered.add(entry.widgetId);
+              }
+            } catch (e) {
               ctx.addIssue({
                 code: "custom",
-                path: ["widgetData", idx, "payloadJson"],
-                message: `widgetId=${entry.widgetId} 的 payloadJson 必须是合法 JSON 对象`,
+                path: ["widgetData", idx, "payload"],
+                message: `widgetId=${entry.widgetId} 解析失败：${e instanceof Error ? e.message : String(e)}`,
               });
-            } else {
-              covered.add(entry.widgetId);
             }
-          } catch (e) {
+          });
+          const missing = requiredWidgetIds.filter((id) => !covered.has(id));
+          if (missing.length > 0) {
             ctx.addIssue({
               code: "custom",
-              path: ["widgetData", idx, "payloadJson"],
-              message: `widgetId=${entry.widgetId} 的 payloadJson JSON.parse 失败：${e instanceof Error ? e.message : String(e)}`,
+              path: ["widgetData"],
+              message: `遗漏以下 widgetId 的有效数据条目：${missing.join(", ")}`,
             });
           }
-        });
-        const missing = requiredWidgetIds.filter((id) => !covered.has(id));
-        if (missing.length > 0) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["widgetData"],
-            message: `遗漏以下 widgetId 的有效数据条目：${missing.join(", ")}`,
-          });
-        }
-      });
+        },
+      );
+
       try {
         const dtRes = await callArkStructured({
           schemaName: "aui_data_track",
-          zodSchema: strictDataSchema,
-          wireSchema: DataTrackPayloadSchema,
-          prompt: buildDataTrackPrompt(req.prompt, intent, wp),
+          zodSchema: strictNativeDataSchema,
+          preferJsonObject: true,
+          compactSchemaHint: DATA_TRACK_COMPACT_SCHEMA_HINT,
+          prompt: buildDataTrackPrompt(req.prompt, currentIntent, wp),
           config: dataCfg,
           baseUrl: serverCfg.baseUrl,
           apiKey: options.apiKey,
           fetchImpl: options.fetchImpl,
         });
         return {
-          payload: dtRes.data,
+          payload: normalizeNativeDataTrack(dtRes.data),
           latencyMs: dtRes.telemetry.latencyMs,
           telemetry: dtRes.telemetry,
         };
@@ -469,79 +422,196 @@ export async function runPipelineStream(
     };
   };
 
-  if (useMerged) {
-    // Hop 2: Merged Stage 2 + Stage 3 single structured call
-    const mergedCfg = resolveAdaptiveStageConfig(
-      quadrant,
-      "merged",
+  const runPolishPass = async (
+    currentIntent: IntentResult,
+    wp: WidgetPlanResult,
+    lp: LayoutPlanResult,
+    currentIntegrity: IntegrityReport,
+  ): Promise<{ polish: ThemePolish; telemetry?: StageTelemetry }> => {
+    if (provider !== "ark" || !llmPolish) {
+      return {
+        polish: runDeterministicPolish(currentIntent, wp, lp, currentIntegrity),
+        telemetry: {
+          provider: "mock",
+          model: "deterministic-polish",
+          thinkingMode: "disabled",
+          latencyMs: 1,
+          promptTokens: 0,
+          completionTokens: 0,
+          totalTokens: 0,
+        },
+      };
+    }
+
+    const polishCfg = resolveAdaptiveStageConfig(
+      currentIntent.quadrantAssessment.quadrant,
+      "polish",
       stageConfigs.widgets,
       adaptiveThinking,
+      req.dataModel ?? serverCfg.defaultDataModel,
+      Boolean(req.dataModel),
     );
-    const mergedPrompt = buildMergedPlanPrompt(req.prompt, intent);
-    promptsMap.widgets = mergedPrompt;
-    promptsMap.layout = buildLayoutPrompt(
-      req.prompt,
-      intent,
-      // lightweight preview overwritten below once widgetPlan resolves
-      { summary: "", stateModel: [], dataContract: { computeEngine: "none", outputFields: [] }, widgets: [], omittedConsiderations: [] },
-    );
-
-    llmHops += 1;
-    onEvent({ type: "stage_start", stage: "widgets", provider, model: mergedCfg.model });
-    onEvent({ type: "stage_start", stage: "layout", provider, model: mergedCfg.model });
-
-    if (provider === "ark") {
-      const mergedRes = await callArkStructured({
-        schemaName: "aui_merged_plan",
-        zodSchema: MergedPlanResultSchema,
-        prompt: mergedPrompt,
-        config: mergedCfg,
+    try {
+      const polishRes = await callArkStructured({
+        schemaName: "aui_theme_polish",
+        zodSchema: ThemePolishSchema,
+        prompt: buildPolishPrompt(currentIntent, lp, currentIntegrity, wp),
+        config: { ...polishCfg, temperature: 0.2 },
+        preferJsonObject: true,
+        compactSchemaHint: POLISH_COMPACT_SCHEMA_HINT,
         baseUrl: serverCfg.baseUrl,
         apiKey: options.apiKey,
         fetchImpl: options.fetchImpl,
       });
-      widgetPlan = mergedRes.data.widgetPlan;
-      layoutPlan = mergedRes.data.layoutPlan;
-      telemetryMap.widgets = {
-        ...mergedRes.telemetry,
-        model: `${mergedRes.telemetry.model} (merged)`,
+      return {
+        polish: polishRes.data,
+        telemetry: {
+          ...polishRes.telemetry,
+          model: `${polishRes.telemetry.model} (LLM Polish)`,
+        },
       };
-      telemetryMap.layout = {
-        ...mergedRes.telemetry,
-        model: `${mergedRes.telemetry.model} (同跳输出)`,
+    } catch {
+      return {
+        polish: runDeterministicPolish(currentIntent, wp, lp, currentIntegrity),
+        telemetry: {
+          provider: "mock",
+          model: `${polishCfg.model} (deterministic fallback)`,
+          thinkingMode: "disabled",
+          latencyMs: 1,
+          promptTokens: 0,
+          completionTokens: 0,
+          totalTokens: 0,
+        },
+      };
+    }
+  };
+
+  const useTurbo2Hop =
+    executionMode === "turbo_2hop" &&
+    req.startFrom === "intent" &&
+    !req.overrideIntent &&
+    !req.overrideWidgetPlan;
+
+  if (useTurbo2Hop) {
+    // Hop 1: Ultra-compact Wire JSON call hydrated deterministically into intent + widgetPlan + layoutPlan
+    const turboPrompt = buildTurboPlanPrompt(req.prompt);
+    const turboCfg: StageModelConfig = {
+      ...stageConfigs.widgets,
+      thinkingMode: adaptiveThinking ? "disabled" : stageConfigs.widgets.thinkingMode,
+      reasoningEffort: adaptiveThinking ? undefined : stageConfigs.widgets.reasoningEffort,
+    };
+
+    llmHops += 1;
+    onEvent({ type: "stage_start", stage: "intent", provider, model: turboCfg.model });
+    onEvent({ type: "stage_start", stage: "widgets", provider, model: turboCfg.model });
+    onEvent({ type: "stage_start", stage: "layout", provider, model: turboCfg.model });
+
+    if (provider === "ark") {
+      let turboRes = await callArkStructured({
+        schemaName: "aui_turbo_wire",
+        zodSchema: TurboWireSchema,
+        prompt: turboPrompt,
+        config: turboCfg,
+        preferJsonObject: true,
+        compactSchemaHint: TURBO_WIRE_COMPACT_SCHEMA_HINT,
+        baseUrl: serverCfg.baseUrl,
+        apiKey: options.apiKey,
+        fetchImpl: options.fetchImpl,
+      });
+      let hydrated = hydrateTurboWire(turboRes.data);
+      intent = hydrated.intent;
+      widgetPlan = hydrated.widgetPlan;
+      layoutPlan = hydrated.layoutPlan;
+      integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan);
+
+      // Self-healing: escalate to minimal thinking ONLY if hard integrity errors occurred
+      if (!integrity.valid && adaptiveThinking) {
+        const errSummary = integrity.errors.map((e) => e.message).join("; ");
+        turboRes = await callArkStructured({
+          schemaName: "aui_turbo_wire",
+          zodSchema: TurboWireSchema,
+          prompt: {
+            system: turboPrompt.system,
+            user: `${turboPrompt.user}\n\n上次输出存在校验错误，请修复后重新输出：${errSummary}`,
+          },
+          config: {
+            ...turboCfg,
+            thinkingMode: "enabled",
+            reasoningEffort: "minimal",
+          },
+          preferJsonObject: true,
+          compactSchemaHint: TURBO_WIRE_COMPACT_SCHEMA_HINT,
+          baseUrl: serverCfg.baseUrl,
+          apiKey: options.apiKey,
+          fetchImpl: options.fetchImpl,
+        });
+        hydrated = hydrateTurboWire(turboRes.data);
+        intent = hydrated.intent;
+        widgetPlan = hydrated.widgetPlan;
+        layoutPlan = hydrated.layoutPlan;
+        integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan);
+      }
+
+      telemetryMap.intent = {
+        ...turboRes.telemetry,
+        model: `${turboRes.telemetry.model} (turbo wire 1+2+3)`,
+      };
+      telemetryMap.widgets = {
+        ...turboRes.telemetry,
+        model: `${turboRes.telemetry.model} (同跳输出)`,
         latencyMs: 0,
         promptTokens: 0,
         completionTokens: 0,
         totalTokens: 0,
       };
-      if (mergedRes.reasoningContent) {
-        reasoningMap.widgets = mergedRes.reasoningContent;
-        reasoningMap.layout = "与阶段 2 合并单跳生成，省去 1 次串行 LLM 调用。";
+      telemetryMap.layout = {
+        ...turboRes.telemetry,
+        model: `${turboRes.telemetry.model} (同跳输出)`,
+        latencyMs: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+      };
+      if (turboRes.reasoningContent) {
+        reasoningMap.intent = turboRes.reasoningContent;
       }
     } else {
-      const mergedMock = await runMockMergedPlan(
-        req.prompt,
-        intent,
-        mergedCfg,
-        mockDelay + 40,
-      );
+      const intentRes = await runMockIntent(req.prompt, turboCfg, mockDelay);
+      intent = intentRes.data;
+      const mergedMock = await runMockMergedPlan(req.prompt, intent, turboCfg, mockDelay);
       widgetPlan = mergedMock.widgetPlan;
       layoutPlan = mergedMock.layoutPlan;
+      integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan);
+      telemetryMap.intent = {
+        ...intentRes.telemetry,
+        model: `${turboCfg.model} (turbo mock)`,
+      };
       telemetryMap.widgets = mergedMock.widgetTelemetry;
       telemetryMap.layout = mergedMock.layoutTelemetry;
+      reasoningMap.intent = intentRes.reasoningContent;
       reasoningMap.widgets = mergedMock.widgetReasoning;
       reasoningMap.layout = mergedMock.layoutReasoning;
     }
 
+    promptsMap.intent = turboPrompt;
+    promptsMap.widgets = buildMergedPlanPrompt(req.prompt, intent);
     promptsMap.layout = buildLayoutPrompt(req.prompt, intent, widgetPlan);
 
+    onEvent({
+      type: "stage_complete",
+      stage: "intent",
+      data: intent,
+      telemetry: telemetryMap.intent,
+      reasoningContent: reasoningMap.intent,
+      promptPair: promptsMap.intent,
+    });
     onEvent({
       type: "stage_complete",
       stage: "widgets",
       data: widgetPlan,
       telemetry: telemetryMap.widgets,
       reasoningContent: reasoningMap.widgets,
-      promptPair: mergedPrompt,
+      promptPair: promptsMap.widgets,
     });
     onEvent({
       type: "stage_complete",
@@ -552,110 +622,285 @@ export async function runPipelineStream(
       promptPair: promptsMap.layout,
     });
 
-    // Hop 3: Left-Track data generation
+    // Hop 2: PARALLEL Left-Track Data (native JSON) + Merge/Polish Agent (LLM Critic)
     llmHops += 1;
-    const dt = await fetchDataTrack(widgetPlan);
+    const hop2Start = Date.now();
+    const [dt, polishRes] = await Promise.all([
+      fetchDataTrack(intent, widgetPlan),
+      runPolishPass(intent, widgetPlan, layoutPlan, integrity),
+    ]);
     dataTrack = dt.payload;
-    assemblyLatencyMs = dt.latencyMs;
     dataTrackTelemetry = dt.telemetry;
+    polish = polishRes.polish;
+    polishTelemetry = polishRes.telemetry;
+    assemblyLatencyMs = Math.max(1, Date.now() - hop2Start);
   } else {
-    // debug_staged (or partial rerun from layout): Stage 2 -> PARALLEL(Stage 3 layout, Stage 4 dataTrack)
-    const widgetsPrompt = buildWidgetsPrompt(req.prompt, intent);
-    promptsMap.widgets = widgetsPrompt;
-    const widgetsCfg = resolveAdaptiveStageConfig(
-      quadrant,
-      "widgets",
-      stageConfigs.widgets,
-      adaptiveThinking,
-    );
+    // Stage 1: 5-Question + 2x2 Quadrant Routing
+    const intentPrompt = buildIntentPrompt(req.prompt);
+    promptsMap.intent = intentPrompt;
 
-    if (req.startFrom === "layout" && req.overrideWidgetPlan) {
-      widgetPlan = WidgetPlanResultSchema.parse(req.overrideWidgetPlan);
+    if (req.startFrom !== "intent" && req.overrideIntent) {
+      intent = IntentResultSchema.parse(req.overrideIntent);
       const t = makeReusedTelemetry(
         provider,
-        widgetsCfg.model,
-        widgetsCfg.thinkingMode,
+        stageConfigs.intent.model,
+        stageConfigs.intent.thinkingMode,
       );
-      telemetryMap.widgets = t;
-      onEvent({ type: "stage_start", stage: "widgets", provider, model: widgetsCfg.model, reused: true });
-      onEvent({ type: "stage_complete", stage: "widgets", data: widgetPlan, telemetry: t, promptPair: widgetsPrompt, reused: true });
+      telemetryMap.intent = t;
+      onEvent({ type: "stage_start", stage: "intent", provider, model: stageConfigs.intent.model, reused: true });
+      onEvent({ type: "stage_complete", stage: "intent", data: intent, telemetry: t, promptPair: intentPrompt, reused: true });
     } else {
       llmHops += 1;
-      onEvent({ type: "stage_start", stage: "widgets", provider, model: widgetsCfg.model });
+      onEvent({ type: "stage_start", stage: "intent", provider, model: stageConfigs.intent.model });
       const res =
         provider === "ark"
           ? await callArkStructured({
-              schemaName: "aui_widget_plan",
-              zodSchema: WidgetPlanResultSchema,
-              prompt: widgetsPrompt,
-              config: widgetsCfg,
+              schemaName: "aui_intent_result",
+              zodSchema: IntentResultSchema,
+              prompt: intentPrompt,
+              config: stageConfigs.intent,
               baseUrl: serverCfg.baseUrl,
               apiKey: options.apiKey,
               fetchImpl: options.fetchImpl,
             })
-          : await runMockWidgets(req.prompt, intent, widgetsCfg, mockDelay + 40);
+          : await runMockIntent(req.prompt, stageConfigs.intent, mockDelay);
 
-      widgetPlan = res.data;
-      telemetryMap.widgets = res.telemetry;
-      if (res.reasoningContent) reasoningMap.widgets = res.reasoningContent;
+      intent = res.data;
+      telemetryMap.intent = res.telemetry;
+      if (res.reasoningContent) reasoningMap.intent = res.reasoningContent;
+
+      onEvent({
+        type: "stage_complete",
+        stage: "intent",
+        data: intent,
+        telemetry: res.telemetry,
+        reasoningContent: res.reasoningContent,
+        promptPair: intentPrompt,
+      });
+    }
+
+    const quadrant = intent.quadrantAssessment.quadrant;
+    const useMerged = executionMode === "fast_merged" && req.startFrom !== "layout";
+
+    if (useMerged) {
+      // Hop 2: Merged Stage 2 + Stage 3 single structured call
+      const mergedCfg = resolveAdaptiveStageConfig(
+        quadrant,
+        "merged",
+        stageConfigs.widgets,
+        adaptiveThinking,
+      );
+      const mergedPrompt = buildMergedPlanPrompt(req.prompt, intent);
+      promptsMap.widgets = mergedPrompt;
+
+      llmHops += 1;
+      onEvent({ type: "stage_start", stage: "widgets", provider, model: mergedCfg.model });
+      onEvent({ type: "stage_start", stage: "layout", provider, model: mergedCfg.model });
+
+      if (provider === "ark") {
+        let mergedRes = await callArkStructured({
+          schemaName: "aui_merged_plan",
+          zodSchema: MergedPlanResultSchema,
+          prompt: mergedPrompt,
+          config: mergedCfg,
+          baseUrl: serverCfg.baseUrl,
+          apiKey: options.apiKey,
+          fetchImpl: options.fetchImpl,
+        });
+        widgetPlan = mergedRes.data.widgetPlan;
+        layoutPlan = mergedRes.data.layoutPlan;
+        integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan);
+
+        // Self-healing: escalate to minimal thinking ONLY if hard integrity errors occurred
+        if (!integrity.valid && adaptiveThinking) {
+          const errSummary = integrity.errors.map((e) => e.message).join("; ");
+          mergedRes = await callArkStructured({
+            schemaName: "aui_merged_plan",
+            zodSchema: MergedPlanResultSchema,
+            prompt: {
+              system: mergedPrompt.system,
+              user: `${mergedPrompt.user}\n\n上次输出存在校验错误，请修复后重新输出：${errSummary}`,
+            },
+            config: {
+              ...mergedCfg,
+              thinkingMode: "enabled",
+              reasoningEffort: "minimal",
+            },
+            baseUrl: serverCfg.baseUrl,
+            apiKey: options.apiKey,
+            fetchImpl: options.fetchImpl,
+          });
+          widgetPlan = mergedRes.data.widgetPlan;
+          layoutPlan = mergedRes.data.layoutPlan;
+          integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan);
+        }
+
+        telemetryMap.widgets = {
+          ...mergedRes.telemetry,
+          model: `${mergedRes.telemetry.model} (merged)`,
+        };
+        telemetryMap.layout = {
+          ...mergedRes.telemetry,
+          model: `${mergedRes.telemetry.model} (同跳输出)`,
+          latencyMs: 0,
+          promptTokens: 0,
+          completionTokens: 0,
+          totalTokens: 0,
+        };
+        if (mergedRes.reasoningContent) {
+          reasoningMap.widgets = mergedRes.reasoningContent;
+          reasoningMap.layout = "与阶段 2 合并单跳生成，省去 1 次串行 LLM 调用。";
+        }
+      } else {
+        const mergedMock = await runMockMergedPlan(
+          req.prompt,
+          intent,
+          mergedCfg,
+          mockDelay + 40,
+        );
+        widgetPlan = mergedMock.widgetPlan;
+        layoutPlan = mergedMock.layoutPlan;
+        integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan);
+        telemetryMap.widgets = mergedMock.widgetTelemetry;
+        telemetryMap.layout = mergedMock.layoutTelemetry;
+        reasoningMap.widgets = mergedMock.widgetReasoning;
+        reasoningMap.layout = mergedMock.layoutReasoning;
+      }
+
+      promptsMap.layout = buildLayoutPrompt(req.prompt, intent, widgetPlan);
 
       onEvent({
         type: "stage_complete",
         stage: "widgets",
         data: widgetPlan,
-        telemetry: res.telemetry,
-        reasoningContent: res.reasoningContent,
-        promptPair: widgetsPrompt,
+        telemetry: telemetryMap.widgets,
+        reasoningContent: reasoningMap.widgets,
+        promptPair: mergedPrompt,
       });
+      onEvent({
+        type: "stage_complete",
+        stage: "layout",
+        data: layoutPlan,
+        telemetry: telemetryMap.layout,
+        reasoningContent: reasoningMap.layout,
+        promptPair: promptsMap.layout,
+      });
+
+      // Hop 3: PARALLEL Left-Track Data (native JSON) + Merge/Polish Agent (LLM Critic)
+      llmHops += 1;
+      const hop3Start = Date.now();
+      const [dt, polishRes] = await Promise.all([
+        fetchDataTrack(intent, widgetPlan),
+        runPolishPass(intent, widgetPlan, layoutPlan, integrity),
+      ]);
+      dataTrack = dt.payload;
+      dataTrackTelemetry = dt.telemetry;
+      polish = polishRes.polish;
+      polishTelemetry = polishRes.telemetry;
+      assemblyLatencyMs = Math.max(1, Date.now() - hop3Start);
+    } else {
+      // debug_staged (or partial rerun from layout): Stage 2 -> PARALLEL(Stage 3 layout, Stage 4 dataTrack) -> Polish
+      const widgetsPrompt = buildWidgetsPrompt(req.prompt, intent);
+      promptsMap.widgets = widgetsPrompt;
+      const widgetsCfg = resolveAdaptiveStageConfig(
+        quadrant,
+        "widgets",
+        stageConfigs.widgets,
+        adaptiveThinking,
+      );
+
+      if (req.startFrom === "layout" && req.overrideWidgetPlan) {
+        widgetPlan = WidgetPlanResultSchema.parse(req.overrideWidgetPlan);
+        const t = makeReusedTelemetry(
+          provider,
+          widgetsCfg.model,
+          widgetsCfg.thinkingMode,
+        );
+        telemetryMap.widgets = t;
+        onEvent({ type: "stage_start", stage: "widgets", provider, model: widgetsCfg.model, reused: true });
+        onEvent({ type: "stage_complete", stage: "widgets", data: widgetPlan, telemetry: t, promptPair: widgetsPrompt, reused: true });
+      } else {
+        llmHops += 1;
+        onEvent({ type: "stage_start", stage: "widgets", provider, model: widgetsCfg.model });
+        const res =
+          provider === "ark"
+            ? await callArkStructured({
+                schemaName: "aui_widget_plan",
+                zodSchema: WidgetPlanResultSchema,
+                prompt: widgetsPrompt,
+                config: widgetsCfg,
+                baseUrl: serverCfg.baseUrl,
+                apiKey: options.apiKey,
+                fetchImpl: options.fetchImpl,
+              })
+            : await runMockWidgets(req.prompt, intent, widgetsCfg, mockDelay + 40);
+
+        widgetPlan = res.data;
+        telemetryMap.widgets = res.telemetry;
+        if (res.reasoningContent) reasoningMap.widgets = res.reasoningContent;
+
+        onEvent({
+          type: "stage_complete",
+          stage: "widgets",
+          data: widgetPlan,
+          telemetry: res.telemetry,
+          reasoningContent: res.reasoningContent,
+          promptPair: widgetsPrompt,
+        });
+      }
+
+      // Parallel Hop: Stage 3 Layout + Stage 4 Left-Track Data concurrently
+      const layoutPrompt = buildLayoutPrompt(req.prompt, intent, widgetPlan);
+      promptsMap.layout = layoutPrompt;
+      const layoutCfg = resolveAdaptiveStageConfig(
+        quadrant,
+        "layout",
+        stageConfigs.layout,
+        adaptiveThinking,
+      );
+
+      llmHops += 1;
+      onEvent({ type: "stage_start", stage: "layout", provider, model: layoutCfg.model });
+
+      const [layoutRes, dt] = await Promise.all([
+        provider === "ark"
+          ? callArkStructured({
+              schemaName: "aui_layout_plan",
+              zodSchema: LayoutPlanResultSchema,
+              prompt: layoutPrompt,
+              config: layoutCfg,
+              baseUrl: serverCfg.baseUrl,
+              apiKey: options.apiKey,
+              fetchImpl: options.fetchImpl,
+            })
+          : runMockLayout(req.prompt, intent, widgetPlan, layoutCfg, mockDelay + 20),
+        fetchDataTrack(intent, widgetPlan),
+      ]);
+
+      layoutPlan = layoutRes.data;
+      telemetryMap.layout = layoutRes.telemetry;
+      if (layoutRes.reasoningContent) reasoningMap.layout = layoutRes.reasoningContent;
+      dataTrack = dt.payload;
+      dataTrackTelemetry = dt.telemetry;
+      assemblyLatencyMs = dt.latencyMs;
+
+      onEvent({
+        type: "stage_complete",
+        stage: "layout",
+        data: layoutPlan,
+        telemetry: layoutRes.telemetry,
+        reasoningContent: layoutRes.reasoningContent,
+        promptPair: layoutPrompt,
+      });
+
+      integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan);
+      const polishRes = await runPolishPass(intent, widgetPlan, layoutPlan, integrity);
+      polish = polishRes.polish;
+      polishTelemetry = polishRes.telemetry;
     }
-
-    // Parallel Hop: Stage 3 Layout + Stage 4 Left-Track Data concurrently
-    const layoutPrompt = buildLayoutPrompt(req.prompt, intent, widgetPlan);
-    promptsMap.layout = layoutPrompt;
-    const layoutCfg = resolveAdaptiveStageConfig(
-      quadrant,
-      "layout",
-      stageConfigs.layout,
-      adaptiveThinking,
-    );
-
-    llmHops += 1;
-    onEvent({ type: "stage_start", stage: "layout", provider, model: layoutCfg.model });
-
-    const [layoutRes, dt] = await Promise.all([
-      provider === "ark"
-        ? callArkStructured({
-            schemaName: "aui_layout_plan",
-            zodSchema: LayoutPlanResultSchema,
-            prompt: layoutPrompt,
-            config: layoutCfg,
-            baseUrl: serverCfg.baseUrl,
-            apiKey: options.apiKey,
-            fetchImpl: options.fetchImpl,
-          })
-        : runMockLayout(req.prompt, intent, widgetPlan, layoutCfg, mockDelay + 20),
-      fetchDataTrack(widgetPlan),
-    ]);
-
-    layoutPlan = layoutRes.data;
-    telemetryMap.layout = layoutRes.telemetry;
-    if (layoutRes.reasoningContent) reasoningMap.layout = layoutRes.reasoningContent;
-    dataTrack = dt.payload;
-    assemblyLatencyMs = dt.latencyMs;
-    dataTrackTelemetry = dt.telemetry;
-
-    onEvent({
-      type: "stage_complete",
-      stage: "layout",
-      data: layoutPlan,
-      telemetry: layoutRes.telemetry,
-      reasoningContent: layoutRes.reasoningContent,
-      promptPair: layoutPrompt,
-    });
   }
 
-  const integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan);
-  const polish = runDeterministicPolish(intent, widgetPlan, layoutPlan, integrity);
+  const quadrant = intent.quadrantAssessment.quadrant;
   const markdownSpec = buildMarkdownSpec(
     intent,
     widgetPlan,
@@ -667,6 +912,7 @@ export async function runPipelineStream(
   const assemblyTelemetry: StageTelemetry = dataTrackTelemetry
     ? {
         ...dataTrackTelemetry,
+        latencyMs: Math.max(dataTrackTelemetry.latencyMs, assemblyLatencyMs),
         model: `${dataTrackTelemetry.model} · ${dataTrack.engine}`,
       }
     : {
@@ -684,6 +930,7 @@ export async function runPipelineStream(
     dataTrack,
     polish,
     telemetry: assemblyTelemetry,
+    polishTelemetry,
   });
 
   const totalLatencyMs = Math.max(1, Date.now() - pipelineStartedAt);
@@ -695,6 +942,7 @@ export async function runPipelineStream(
     provider,
     executionMode,
     adaptiveThinking,
+    llmPolish,
     totalLatencyMs,
     llmHops,
     intent,
@@ -706,6 +954,7 @@ export async function runPipelineStream(
     integrity,
     telemetry: telemetryMap,
     assemblyTelemetry,
+    polishTelemetry,
     reasoning: reasoningMap,
     prompts: promptsMap,
   };

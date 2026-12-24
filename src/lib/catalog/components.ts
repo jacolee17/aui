@@ -333,3 +333,13 @@ export function formatCatalogForPrompt(): string {
     })
     .join("\n\n");
 }
+
+/**
+ * Ultra-compact single-line-per-widget catalog (~350 tokens vs ~1,400 tokens)
+ * to minimize TTFT in fast_merged and turbo_2hop planning calls.
+ */
+export function formatCompactCatalogForPrompt(): string {
+  return WIDGET_CATALOG.map(
+    (w) => `- \`${w.type}\`(${w.defaultSizeHint}): ${w.labelZh}—${w.description.replace(/。$/, "")}`,
+  ).join("\n");
+}

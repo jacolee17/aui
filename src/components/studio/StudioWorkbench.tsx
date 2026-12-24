@@ -47,20 +47,20 @@ import { ArkSettingsModal } from "./ArkSettingsModal";
 
 const DEFAULT_STAGE_CONFIGS: Record<StageName, StageModelConfig> = {
   intent: {
-    model: "doubao-seed-2-1-lite-260915",
+    model: "deepseek-v4-1-flash-261214",
     thinkingMode: "disabled",
     temperature: 0.15,
   },
   widgets: {
-    model: "doubao-seed-2-2-turbo-261215",
-    thinkingMode: "enabled",
-    reasoningEffort: "low",
+    model: "deepseek-v4-1-flash-261214",
+    thinkingMode: "disabled",
+    reasoningEffort: "minimal",
     temperature: 0.25,
   },
   layout: {
-    model: "doubao-seed-2-2-turbo-261215",
-    thinkingMode: "enabled",
-    reasoningEffort: "medium",
+    model: "deepseek-v4-1-flash-261214",
+    thinkingMode: "disabled",
+    reasoningEffort: "minimal",
     temperature: 0.2,
   },
 };
@@ -85,7 +85,10 @@ export function StudioWorkbench({
   const [adaptiveThinking, setAdaptiveThinking] = useState<boolean>(
     initialBlueprint.adaptiveThinking ?? true,
   );
-  const [dataModel, setDataModel] = useState<string>("doubao-seed-2-2-turbo-261215");
+  const [llmPolish, setLlmPolish] = useState<boolean>(
+    initialBlueprint.llmPolish ?? true,
+  );
+  const [dataModel, setDataModel] = useState<string>("deepseek-v4-1-flash-261214");
   const [arkConfigured, setArkConfigured] = useState(false);
   const [baseUrl, setBaseUrl] = useState("https://ark.cn-beijing.volces.com/api/v3");
   const [presets, setPresets] = useState<ModelPreset[]>([]);
@@ -145,27 +148,19 @@ export function StudioWorkbench({
   );
 
   const applyModelProfile = useCallback(
-    (profileId: "doubao_seed" | "deepseek_v4_1_flash" | "deepseek_v4_flash_ga") => {
-      if (profileId === "doubao_seed") {
-        setStageConfigs(DEFAULT_STAGE_CONFIGS);
-        setDataModel("doubao-seed-2-2-turbo-261215");
-      } else if (profileId === "deepseek_v4_1_flash") {
-        const m = "deepseek-v4-1-flash-261214";
-        setStageConfigs({
-          intent: { model: m, thinkingMode: "disabled", temperature: 0.15 },
-          widgets: { model: m, thinkingMode: "enabled", reasoningEffort: "low", temperature: 0.25 },
-          layout: { model: m, thinkingMode: "enabled", reasoningEffort: "low", temperature: 0.2 },
-        });
-        setDataModel(m);
-      } else {
-        const m = "deepseek-v4-flash-ga-260731";
-        setStageConfigs({
-          intent: { model: m, thinkingMode: "disabled", temperature: 0.15 },
-          widgets: { model: m, thinkingMode: "enabled", reasoningEffort: "low", temperature: 0.25 },
-          layout: { model: m, thinkingMode: "enabled", reasoningEffort: "low", temperature: 0.2 },
-        });
-        setDataModel(m);
-      }
+    (profileId: "deepseek_v4_1_flash" | "doubao_seed_turbo" | "deepseek_v4_flash_ga") => {
+      const modelId =
+        profileId === "deepseek_v4_1_flash"
+          ? "deepseek-v4-1-flash-261214"
+          : profileId === "doubao_seed_turbo"
+            ? "doubao-seed-2-2-turbo-261215"
+            : "deepseek-v4-flash-ga-260731";
+      setStageConfigs({
+        intent: { model: modelId, thinkingMode: "disabled", temperature: 0.15 },
+        widgets: { model: modelId, thinkingMode: "disabled", reasoningEffort: "minimal", temperature: 0.25 },
+        layout: { model: modelId, thinkingMode: "disabled", reasoningEffort: "minimal", temperature: 0.2 },
+      });
+      setDataModel(modelId);
     },
     [],
   );
@@ -184,6 +179,9 @@ export function StudioWorkbench({
         }
         if (typeof data.defaultAdaptiveThinking === "boolean") {
           setAdaptiveThinking(data.defaultAdaptiveThinking);
+        }
+        if (typeof data.defaultLlmPolish === "boolean") {
+          setLlmPolish(data.defaultLlmPolish);
         }
         if (data.defaultDataModel) {
           setDataModel(data.defaultDataModel);
@@ -299,6 +297,7 @@ export function StudioWorkbench({
             provider: providerMode,
             executionMode,
             adaptiveThinking,
+            llmPolish,
             dataModel,
             startFrom,
             overrideIntent,
@@ -419,6 +418,7 @@ export function StudioWorkbench({
                 dataTrack: event.dataTrack,
                 polish: event.polish,
                 assemblyTelemetry: event.telemetry,
+                polishTelemetry: event.polishTelemetry,
               }));
             } else if (event.type === "pipeline_complete") {
               setBlueprint(event.blueprint);
@@ -457,6 +457,7 @@ export function StudioWorkbench({
       providerMode,
       executionMode,
       adaptiveThinking,
+      llmPolish,
       dataModel,
       stageConfigs,
     ],
@@ -558,18 +559,6 @@ export function StudioWorkbench({
                 aria-label="火山方舟模型快捷切换"
               >
                 <button
-                  id="quick-model-seed-btn"
-                  type="button"
-                  onClick={() => applyModelProfile("doubao_seed")}
-                  className={`rounded-md px-2 py-1 text-[11px] font-medium transition ${
-                    !isDeepSeekActive
-                      ? "bg-white text-[var(--accent-cobalt)] shadow-xs"
-                      : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                  }`}
-                >
-                  Doubao Seed
-                </button>
-                <button
                   id="quick-model-deepseek-btn"
                   type="button"
                   onClick={() => applyModelProfile("deepseek_v4_1_flash")}
@@ -580,6 +569,18 @@ export function StudioWorkbench({
                   }`}
                 >
                   DeepSeek V4.1
+                </button>
+                <button
+                  id="quick-model-turbo-btn"
+                  type="button"
+                  onClick={() => applyModelProfile("doubao_seed_turbo")}
+                  className={`rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                    !isDeepSeekActive
+                      ? "bg-white text-[var(--accent-cobalt)] shadow-xs"
+                      : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  Seed 2.2 Turbo
                 </button>
               </div>
             ) : null}
@@ -823,14 +824,22 @@ export function StudioWorkbench({
                         className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-2 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]"
                       >
                         <span>
-                          {blueprint.executionMode === "fast_merged" ? "极速合并" : "分步并行"}
+                          {blueprint.executionMode === "turbo_2hop"
+                            ? "极限2跳"
+                            : blueprint.executionMode === "fast_merged"
+                              ? "极速合并"
+                              : "分步并行"}
                         </span>
                         <span className="text-[var(--border-strong)]">·</span>
                         <span>{blueprint.llmHops}跳</span>
                         <span className="text-[var(--border-strong)]">·</span>
                         <span>{blueprint.totalLatencyMs}ms</span>
-                        <span className="text-[var(--border-strong)]">·</span>
-                        <span>自适应:{blueprint.adaptiveThinking ? "开" : "关"}</span>
+                        {blueprint.polishTelemetry?.provider === "ark" ? (
+                          <>
+                            <span className="text-[var(--border-strong)]">·</span>
+                            <span className="text-[var(--accent-cobalt)]">LLM融合</span>
+                          </>
+                        ) : null}
                       </span>
                     </>
                   )}
@@ -991,9 +1000,11 @@ export function StudioWorkbench({
         presets={presets}
         executionMode={executionMode}
         adaptiveThinking={adaptiveThinking}
+        llmPolish={llmPolish}
         dataModel={dataModel}
         onChangeExecutionMode={setExecutionMode}
         onChangeAdaptiveThinking={setAdaptiveThinking}
+        onChangeLlmPolish={setLlmPolish}
         onChangeDataModel={setDataModel}
         onApplyProfile={applyModelProfile}
         stageConfigs={stageConfigs}

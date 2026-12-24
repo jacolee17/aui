@@ -20,14 +20,10 @@ export function buildIntentSystemPrompt(): string {
 ## 三、四象限固定宏观框架
 ${formatQuadrantsForPrompt()}
 
-## 四、通用约束
-- 所有文本默认使用简体中文，\`key\` 使用 snake_case 英文。
-- 当落点为 \`Q4_CARD\` 且无需交互控制时，\`uiNeeded\` 可设为 \`false\` 或轻量微卡片。
-- \`entities\` 提取明确的数字、时间、地点、约束，可能由用户动态修改的参数标注 \`editable: true\`。
-
-## 五、极简输出预算（降低首跳延迟）
-- 保持高信息密度、零套话：\`uiRationale\` / \`coreProblem\` / \`userGoal\` / \`efficiencyReason\` / \`contentReason\` / \`quadrantRationale\` 均控制在 **15~35 字**以内。
-- \`nextActions\` 2~3 条（每条 ≤15 字）；\`decisionsToMake\` 仅留 1~3 个真正核心的可调决策（\`impact\` ≤20 字）；\`requiredInfo\` 2~4 条（≤15 字）；\`acquisitionPlan\` 2~4 条（\`detail\` ≤20 字）；\`entities\` 1~4 项；\`dataRequirements\` 1~3 项；\`suggestedInteractions\` 2~3 条。`;
+## 四、极简输出预算（压低首跳延迟）
+- 全文简体中文，\`key\` 用 snake_case；\`Q4_CARD\` 无需交互时 \`uiNeeded\` 可为 \`false\`；可调参数标 \`editable: true\`。
+- 零套话、极致精炼：\`uiRationale\` / \`coreProblem\` / \`userGoal\` / \`efficiencyReason\` / \`contentReason\` / \`quadrantRationale\` 每项 **10~22 字**。
+- \`nextActions\` 2 条（≤12 字）；\`decisionsToMake\` 1~3 条（\`impact\` ≤14 字）；\`requiredInfo\` 2~3 条（≤12 字）；\`acquisitionPlan\` 2~3 条（\`detail\` ≤14 字）；\`entities\` 1~3 项；\`dataRequirements\` 1~2 项；\`suggestedInteractions\` 2 条。`;
 }
 
 export function buildIntentPrompt(userPrompt: string): PromptPair {

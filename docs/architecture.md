@@ -1,45 +1,42 @@
-# AUI 架构设计说明（v0.2.0）
+# AUI 架构设计说明（v0.2.1）
 
-AUI（AI-Generated UI System）将自然语言 Prompt 拆解为 **4 个低耦合、可校验、可局部重跑的阶段**：先通过「五问拆解 + 效率×内容 2×2 象限」锁定宏观 UX 大框架，再规划标准控件清单与双轨数据契约，最后按 **左轨（Data / Compute）+ 右轨（UI / Theme）** 解耦组装并做轻量视觉融合优化。
+AUI（AI-Generated UI System）将自然语言 Prompt 拆解为 **4 个低耦合、可校验、可局部重跑的阶段**：先通过「五问拆解 + 效率×内容 2×2 象限」锁定宏观 UX 大框架，再规划标准控件清单与双轨数据契约，最后按 **左轨（原生 JSON Data / Compute）+ 右轨（20 个确定性标准 React 组件）** 解耦组装，并由与左轨并发运行的 **合二为一 Polish Agent** 输出主题、密度、材质与节奏融合配置。
 
-## 总体管线与两种执行模式
+## 总体管线与三种执行模式
 
 ```text
 用户输入 Prompt
       │
-      ▼
-[阶段 1] 五问拆解与 2×2 象限路由 (intent)
-  ├─ 五问：coreProblem / nextActions / decisionsToMake / requiredInfo / acquisitionPlan
-  ├─ 效率分 (1–10) × 内容分 (1–10) → 阈值 5.5 + 边界 [4.5, 6.5] 决策点防抖
-  └─ 锁定 4 象限固定大框架之一：Q1_TOOL / Q2_WORKBENCH / Q3_BRIEF / Q4_CARD
+      ├─► turbo_2hop（极限 2 跳，最低总延迟）
+      │     [Hop 1] 单次合并输出 intent + widgetPlan + layoutPlan (turbo-plan-prompt.ts)
+      │     └─► [Hop 2] Promise.all([左轨 Native JSON dataTrack, 融合 Polish Agent])
       │
-      ├─► fast_merged（默认生产模式，3 跳，目标 3–5s）
-      │     [阶段 2+3 合并单跳] widgetPlan + layoutPlan (merged-plan-prompt.ts)
-      │     └─► [阶段 4] 左轨 dataTrack (lite 模型，关闭思考)
+      ├─► fast_merged（默认 3 跳，兼顾前端分步流式可视化）
+      │     [Hop 1] 阶段 1 五问拆解与 2×2 象限路由 (intent) → 画布立刻亮出象限卡
+      │     [Hop 2] 阶段 2+3 合并单跳 (widgetPlan + layoutPlan) → 画布立刻亮出 12 栅格线框
+      │     └─► [Hop 3] Promise.all([左轨 Native JSON dataTrack, 融合 Polish Agent]) → 灌入实景 UI
       │
-      └─► debug_staged（调试并行模式，4 次调用 / 3 墙钟跳）
-            [阶段 2] widgetPlan (widgets)
-            └─► Promise.all([阶段 3 layout, 阶段 4 dataTrack]) 并行执行
+      └─► debug_staged（分步并行调试模式，4 次调用 / 3 墙钟跳）
+            [Hop 1] intent → [Hop 2] widgets → [Hop 3] Promise.all([layout, dataTrack, polish])
       │
-      ├─────────────────────────────┬─────────────────────────────┐
-      ▼ 左轨（数据与算力，不碰 DOM）   ▼ 右轨（界面与交互，标准组件库）
-[Data / Compute Track]          [LiveUiRenderer + Theme Polish]
-• browser_js：实时公式/排序/过滤  • 确定性渲染全部 20 个标准控件
-• python_sandbox：重优化求解      • 应用象限默认材质/密度/强调色 Token
-• static_json：结构化知识与简报   • 轻量融合优化（不重写代码）
-      └─────────────────────────────┴─────────────────────────────┘
+      ├──────────────────────────────┬──────────────────────────────┐
+      ▼ 左轨（数据与算力，不碰 DOM）    ▼ 右轨（标准组件库 + 融合优化）
+[Native JSON Data / Compute]     [LiveUiRenderer (20 组件) + Merge Polish Agent]
+• response_format: json_object   • 右轨由 20 个预置标准 React 组件直接渲染，0 幻觉代码
+• 原生嵌套对象 payload（无转义）   • 融合 Polish Agent 与左轨 Promise.all 并发，0 额外墙钟等待
+• browser_js / python_sandbox    • 输出 accent / density / surfaceTone / visualRhythm / auditNotes
+      └──────────────────────────────┴──────────────────────────────┘
 ```
 
-## 象限自适应思考策略（`ARK_ADAPTIVE_THINKING=true`）
+## 模型策略与全象限首遍关闭思考（`ARK_ADAPTIVE_THINKING=true`）
 
-| 象限 | `intent` | `widgets` / 合并规划 | `layout`（调试模式） | `data`（左轨） |
-| --- | --- | --- | --- | --- |
-| `Q4_CARD` | `disabled` | `lite` + `disabled` | `lite` + `disabled` | `lite` + `disabled` |
-| `Q1_TOOL` | `disabled` | 配置模型（Turbo）+ `disabled` | 配置模型（Turbo）+ `disabled` | `lite` + `disabled` |
-| `Q3_BRIEF` | `disabled` | 配置模型（Turbo）+ `disabled` | 配置模型（Turbo）+ `disabled` | 配置模型（Turbo）+ `disabled` |
-| `Q2_WORKBENCH` | `disabled` | 配置模型（Turbo / DeepSeek）+ `enabled` / `minimal` | 配置模型（Turbo / DeepSeek）+ `enabled` / `minimal` | 配置模型（Turbo / DeepSeek）+ `disabled` |
+- **主力模型**：全阶段默认 `deepseek-v4-1-flash-261214`（彻底移除易破坏 JSON 的 `doubao-seed-2-1-lite`）。
+- **对照组模型**：全阶段 `doubao-seed-2-2-turbo-261215`（保留模型族隔离，不跨族混拼）。
+- **思考策略**：全象限（含 `Q2_WORKBENCH`）首遍均以 `thinking: disabled` 极速直出，配合极简组件目录提示词（~350 tokens）；仅当 `validatePipelineIntegrity` 出现硬错误时，自动将规划阶段升级为 `thinking: enabled` + `reasoning_effort: minimal` 重试自愈一次。
+- **左轨原生 JSON**：`fetchDataTrack` 直接走 `response_format: { type: "json_object" }` + 原生对象 `payload`，彻底消除旧版 `payloadJson` 字符串二次转义的 Token 浪费与解析失败。
+- **合二为一 Polish Agent（`ARK_LLM_POLISH=true`）**：与左轨 `fetchDataTrack` 通过 `Promise.all` 并发执行，约 1–2s 内返回领域匹配的视觉 Token 与微调清单，完全被左轨耗时掩盖；若关闭或在 Mock 模式下自动退回 0ms 确定性 `runDeterministicPolish`。
 
-在 `ArkSettingsModal` 中可实时切换 **Doubao Seed 组合 / DeepSeek V4.1 Flash / DeepSeek V4 Flash GA**、`fast_merged` / `debug_staged` 与「象限自适应思考」开关（且保留模型族隔离，DeepSeek 不会被静默降级为 Doubao Lite），并在 `StudioWorkbench` 右侧工具栏查看总耗时、执行模式与 LLM 跳数（`totalLatencyMs` / `llmHops`）。
+在 `ArkSettingsModal` 中可实时切换 **DeepSeek V4.1（主力）/ Seed 2.2 Turbo（对照）/ DeepSeek V4 GA**、`fast_merged` / `turbo_2hop` / `debug_staged`、「首遍免思考自愈」与「合二为一 Polish Agent」开关，并在 `StudioWorkbench` 右侧工具栏和 Tab 04 查看真实模型、耗时、跳数与 Polish 遥测。
 
 ## 6 个全链路实测波次（`src/lib/eval/simulated-waves.ts`）
 
@@ -59,9 +56,10 @@ AUI（AI-Generated UI System）将自然语言 Prompt 拆解为 **4 个低耦合
 - `edge_boundary_coffee`：手冲咖啡与全自动咖啡机选购对比（边界防抖 / 决策工作台路由验证）。
 - `edge_simple_fact`：`"什么是 REST API？"`（简短概念问答，验证克制退回 `Q4_CARD`、不滥用交互控件）。
 
-## 火山方舟 Ark 真机评测与调优命令
+## 火山方舟 Ark 真机评测命令
 
-1. **配置环境变量**：`cp .env.example .env.local` 并填入 `ARK_API_KEY`（同一个 Key 同时支持 Doubao Seed 与 DeepSeek V4 Flash 系列）。
-2. **重启服务并验证 Mock 基线**：重启 `npm run dev`，确认顶部「火山方舟 Ark」指示灯变绿；先跑 `npm run eval:mock` 确认 8/8 基线全绿。
-3. **横向对比 Doubao Seed vs DeepSeek V4.1 Flash**：执行 `npm run eval:ark:models`（或加 `-- --include-ga --save` 同时纳入 `deepseek-v4-flash-ga-260731` 并保存报告）；执行 `npm run eval:ark:compare` 对比 `fast_merged` 与 `debug_staged`。
+1. **配置环境变量**：`cp .env.example .env.local` 并填入 `ARK_API_KEY`。
+2. **重启服务并验证 Mock 基线**：重启 `npm run dev`，先跑 `npm run eval:mock` 确认 8/8 基线全绿。
+3. **对比执行模式（3 跳 vs 2 跳）**：`npm run eval:ark:modes`。
+4. **横向对比主力 DeepSeek V4.1 Flash vs 对照 Seed 2.2 Turbo**：`npm run eval:ark:models`（支持 `-- --mode=turbo_2hop` 与 `-- --polish=false`）。
 

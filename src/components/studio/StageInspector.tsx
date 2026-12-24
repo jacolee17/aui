@@ -734,17 +734,22 @@ export function StageInspector({
               ) : null}
             </div>
 
-            {/* Right Track + Polish */}
+            {/* Right Track + Merge/Polish Agent */}
             <div className="rounded-lg border border-[var(--border-hairline)] bg-white p-3">
               <div className="flex items-center justify-between">
                 <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--ink-primary)]">
                   <Sparkles className="h-4 w-4 text-[var(--status-ok)]" />
-                  右轨 · 主题融合与优化 (Theme Polish)
+                  右轨标准组件 + 融合优化 Agent (Merge Polish)
                 </span>
                 <span className="font-mono text-[12px] font-semibold text-[var(--status-ok)]">
                   {blueprint.polish.polishScore}/100
                 </span>
               </div>
+              {blueprint.polishTelemetry ? (
+                <div className="mt-2">
+                  <TelemetryStrip telemetry={blueprint.polishTelemetry} />
+                </div>
+              ) : null}
               <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[10.5px]">
                 <span className="rounded bg-[var(--surface-muted)] px-2 py-0.5">
                   accent: {blueprint.polish.accent}

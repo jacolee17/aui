@@ -53,6 +53,81 @@ export const ThemePolishSchema = z.object({
     .describe("轻量优化 Pass 执行的定向微调记录"),
 });
 
+export const NativeWidgetDataEntrySchema = z.object({
+  widgetId: z.string().min(1),
+  payload: z.record(z.string(), z.unknown()).optional(),
+  payloadJson: z.string().optional(),
+});
+
+export const NativeStateEntrySchema = z.object({
+  key: z.string().min(1),
+  value: z.unknown().optional(),
+  valueJson: z.string().optional(),
+});
+
+/**
+ * Flexible native JSON schema for Left-Track LLM output (`response_format: json_object`).
+ * Accepts native objects (`payload: { ... }`, `initialState: { k: v }`) without escaped JSON strings,
+ * while remaining backward-compatible with legacy `{ widgetId, payloadJson }` arrays.
+ */
+export const NativeDataTrackPayloadSchema = z.object({
+  engine: z.enum(DATA_TRACK_ENGINES).default("static_json"),
+  computeProfile: z.enum(COMPUTE_PROFILES).default("none"),
+  initialState: z
+    .union([
+      z.record(z.string(), z.unknown()),
+      z.array(NativeStateEntrySchema),
+    ])
+    .default({}),
+  widgetData: z.union([
+    z.array(NativeWidgetDataEntrySchema),
+    z.record(z.string(), z.record(z.string(), z.unknown())),
+  ]),
+  pythonScript: z.string().optional().default(""),
+  pythonOutputNote: z.string().optional().default(""),
+});
+
+export type NativeDataTrackPayload = z.infer<typeof NativeDataTrackPayloadSchema>;
+
+export function normalizeNativeDataTrack(
+  raw: NativeDataTrackPayload,
+): DataTrackPayload {
+  const initialState: StateEntry[] = Array.isArray(raw.initialState)
+    ? raw.initialState.map((entry) => ({
+        key: entry.key,
+        valueJson:
+          typeof entry.valueJson === "string"
+            ? entry.valueJson
+            : JSON.stringify(entry.value ?? null),
+      }))
+    : Object.entries(raw.initialState).map(([key, value]) => ({
+        key,
+        valueJson: JSON.stringify(value ?? null),
+      }));
+
+  const widgetData: WidgetDataEntry[] = Array.isArray(raw.widgetData)
+    ? raw.widgetData.map((entry) => ({
+        widgetId: entry.widgetId,
+        payloadJson:
+          entry.payload && typeof entry.payload === "object"
+            ? JSON.stringify(entry.payload)
+            : (entry.payloadJson ?? "{}"),
+      }))
+    : Object.entries(raw.widgetData).map(([widgetId, payload]) => ({
+        widgetId,
+        payloadJson: JSON.stringify(payload ?? {}),
+      }));
+
+  return {
+    engine: raw.engine,
+    computeProfile: raw.computeProfile,
+    initialState,
+    widgetData,
+    pythonScript: raw.pythonScript ?? "",
+    pythonOutputNote: raw.pythonOutputNote ?? "",
+  };
+}
+
 export type ComputeProfile = (typeof COMPUTE_PROFILES)[number];
 export type DataTrackEngine = (typeof DATA_TRACK_ENGINES)[number];
 export type ThemeAccent = (typeof THEME_ACCENTS)[number];

@@ -10,6 +10,7 @@ import {
   Copy,
   Check,
   Zap,
+  Sparkles,
 } from "lucide-react";
 import type {
   ExecutionMode,
@@ -28,30 +29,35 @@ interface ArkSettingsModalProps {
   presets: ModelPreset[];
   executionMode: ExecutionMode;
   adaptiveThinking: boolean;
+  llmPolish: boolean;
   dataModel: string;
   onChangeExecutionMode: (mode: ExecutionMode) => void;
   onChangeAdaptiveThinking: (enabled: boolean) => void;
+  onChangeLlmPolish: (enabled: boolean) => void;
   onChangeDataModel: (model: string) => void;
-  onApplyProfile: (profileId: "doubao_seed" | "deepseek_v4_1_flash" | "deepseek_v4_flash_ga") => void;
+  onApplyProfile: (
+    profileId: "deepseek_v4_1_flash" | "doubao_seed_turbo" | "deepseek_v4_flash_ga",
+  ) => void;
   stageConfigs: Record<StageName, StageModelConfig>;
   onChangeStageConfig: (stage: StageName, next: StageModelConfig) => void;
 }
 
 const STAGE_LABELS: Record<StageName, string> = {
-  intent: "01 五问与象限路由",
-  widgets: "02 控件与契约（合并模式兼排布）",
+  intent: "01 五问与象限路由（2跳模式合并）",
+  widgets: "02 控件与契约（合并/2跳主力模型）",
   layout: "03 12 栅格排布（仅分步模式）",
 };
 
 const ENV_LOCAL_TEMPLATE = `ARK_API_KEY=请填入你的火山方舟API_KEY
 ARK_BASE_URL=https://ark.cn-beijing.volces.com/api/v3
-ARK_EXECUTION_MODE=fast_merged
+ARK_EXECUTION_MODE=turbo_2hop
 ARK_ADAPTIVE_THINKING=true
-ARK_DEFAULT_MODEL=doubao-seed-2-2-turbo-261215
-ARK_MODEL_INTENT=doubao-seed-2-1-lite-260915
-ARK_MODEL_WIDGETS=doubao-seed-2-2-turbo-261215
-ARK_MODEL_LAYOUT=doubao-seed-2-2-turbo-261215
-ARK_MODEL_DATA=doubao-seed-2-1-lite-260915`;
+ARK_LLM_POLISH=true
+ARK_DEFAULT_MODEL=deepseek-v4-1-flash-261214
+ARK_MODEL_INTENT=deepseek-v4-1-flash-261214
+ARK_MODEL_WIDGETS=deepseek-v4-1-flash-261214
+ARK_MODEL_LAYOUT=deepseek-v4-1-flash-261214
+ARK_MODEL_DATA=deepseek-v4-1-flash-261214`;
 
 export function ArkSettingsModal({
   open,
@@ -61,9 +67,11 @@ export function ArkSettingsModal({
   presets,
   executionMode,
   adaptiveThinking,
+  llmPolish,
   dataModel,
   onChangeExecutionMode,
   onChangeAdaptiveThinking,
+  onChangeLlmPolish,
   onChangeDataModel,
   onApplyProfile,
   stageConfigs,
@@ -76,10 +84,10 @@ export function ArkSettingsModal({
   const activeProfile =
     stageConfigs.widgets.model === "deepseek-v4-1-flash-261214"
       ? "deepseek_v4_1_flash"
-      : stageConfigs.widgets.model === "deepseek-v4-flash-ga-260731"
-        ? "deepseek_v4_flash_ga"
-        : stageConfigs.widgets.model.startsWith("doubao-seed")
-          ? "doubao_seed"
+      : stageConfigs.widgets.model === "doubao-seed-2-2-turbo-261215"
+        ? "doubao_seed_turbo"
+        : stageConfigs.widgets.model === "deepseek-v4-flash-ga-260731"
+          ? "deepseek_v4_flash_ga"
           : "custom";
 
   const handleCopyEnv = async () => {
@@ -99,7 +107,7 @@ export function ArkSettingsModal({
       aria-modal="true"
       aria-label="火山方舟模型配置"
     >
-      <div className="flex max-h-[90vh] w-full max-w-[680px] flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] shadow-2xl">
+      <div className="flex max-h-[90vh] w-full max-w-[690px] flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] shadow-2xl">
         <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-5 py-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]">
@@ -107,7 +115,7 @@ export function ArkSettingsModal({
             </div>
             <div>
               <h2 className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                火山方舟模型调优配置（Doubao Seed / DeepSeek V4 Flash）
+                火山方舟模型调优配置（DeepSeek V4.1 主力 / Seed 2.2 Turbo 对照）
               </h2>
               <p className="font-mono text-[11px] text-[var(--ink-muted)]">
                 {baseUrl}
@@ -144,7 +152,7 @@ export function ArkSettingsModal({
                 <div className="space-y-1">
                   <div className="font-semibold text-[var(--ink-primary)]">
                     {arkConfigured
-                      ? "服务端已接入 ARK_API_KEY（支持 Doubao Seed 与 DeepSeek V4 Flash 同 Key 切换）"
+                      ? "服务端已接入 ARK_API_KEY（DeepSeek V4.1 主力 + Seed 2.2 Turbo 对照）"
                       : "填入 ARK_API_KEY 后，10 秒即可接入实测"}
                   </div>
                   {!arkConfigured ? (
@@ -154,11 +162,11 @@ export function ArkSettingsModal({
                     </p>
                   ) : (
                     <p className="text-[var(--ink-secondary)]">
-                      API Key 仅在服务端读取，绝不下发浏览器；终端运行{" "}
+                      API Key 仅在服务端读取，绝不下发浏览器；运行{" "}
                       <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px]">
                         npm run eval:ark:models
                       </code>{" "}
-                      即可一键对比 Doubao Seed 与 DeepSeek V4.1 Flash。
+                      可横向对比 DeepSeek V4.1 Flash 与 Seed 2.2 Turbo。
                     </p>
                   )}
                 </div>
@@ -188,28 +196,13 @@ export function ArkSettingsModal({
           <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] p-3.5">
             <div className="mb-2 flex items-center justify-between">
               <span className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
-                一键切换模型方案（同 Ark Key 对比）
+                一键切换模型方案（同 Ark Key 对照）
               </span>
               <span className="font-mono text-[10px] text-[var(--ink-muted)]">
-                左轨数据模型：{dataModel}
+                左轨 / 融合模型：{dataModel}
               </span>
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-              <button
-                id="profile-doubao-seed-btn"
-                type="button"
-                onClick={() => onApplyProfile("doubao_seed")}
-                className={`rounded-lg border px-3 py-2 text-left transition ${
-                  activeProfile === "doubao_seed"
-                    ? "border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]"
-                    : "border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)] hover:border-[var(--border-strong)]"
-                }`}
-              >
-                <div className="text-[12px] font-semibold">Doubao Seed 组合</div>
-                <div className="mt-0.5 font-mono text-[10px] opacity-80">
-                  2.1-lite + 2.2-turbo
-                </div>
-              </button>
               <button
                 id="profile-deepseek-v4-1-btn"
                 type="button"
@@ -220,9 +213,24 @@ export function ArkSettingsModal({
                     : "border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)] hover:border-[var(--border-strong)]"
                 }`}
               >
-                <div className="text-[12px] font-semibold">DeepSeek V4.1 Flash</div>
+                <div className="text-[12px] font-semibold">DeepSeek V4.1 · 主力</div>
                 <div className="mt-0.5 font-mono text-[10px] opacity-80">
                   deepseek-v4-1-flash-261214
+                </div>
+              </button>
+              <button
+                id="profile-doubao-turbo-btn"
+                type="button"
+                onClick={() => onApplyProfile("doubao_seed_turbo")}
+                className={`rounded-lg border px-3 py-2 text-left transition ${
+                  activeProfile === "doubao_seed_turbo"
+                    ? "border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]"
+                    : "border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)] hover:border-[var(--border-strong)]"
+                }`}
+              >
+                <div className="text-[12px] font-semibold">Seed 2.2 Turbo · 对照</div>
+                <div className="mt-0.5 font-mono text-[10px] opacity-80">
+                  doubao-seed-2-2-turbo-261215
                 </div>
               </button>
               <button
@@ -235,7 +243,7 @@ export function ArkSettingsModal({
                     : "border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)] hover:border-[var(--border-strong)]"
                 }`}
               >
-                <div className="text-[12px] font-semibold">DeepSeek V4 Flash GA</div>
+                <div className="text-[12px] font-semibold">DeepSeek V4 GA</div>
                 <div className="mt-0.5 font-mono text-[10px] opacity-80">
                   deepseek-v4-flash-ga-260731
                 </div>
@@ -247,7 +255,7 @@ export function ArkSettingsModal({
                 htmlFor="ark-data-model-input"
                 className="shrink-0 text-[11px] text-[var(--ink-muted)]"
               >
-                04 左轨数据模型:
+                04 左轨与融合模型:
               </label>
               <input
                 id="ark-data-model-input"
@@ -260,81 +268,129 @@ export function ArkSettingsModal({
             </div>
           </div>
 
-          {/* Execution Strategy & Adaptive Thinking */}
-          <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] p-3.5">
-            <div className="mb-2.5 flex items-center gap-1.5 text-[13px] font-semibold text-[var(--ink-primary)]">
+          {/* Execution Strategy, Adaptive Thinking & Parallel LLM Polish */}
+          <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] p-3.5 space-y-3">
+            <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--ink-primary)]">
               <Zap className="h-4 w-4 text-[var(--accent-cobalt)]" />
-              延迟与思考调优策略
+              延迟与双轨融合调优策略
+            </div>
+
+            <div>
+              <div className="mb-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
+                管线执行模式
+              </div>
+              <div className="grid grid-cols-3 gap-1 rounded-lg bg-[var(--surface-muted)] p-1">
+                <button
+                  id="mode-fast-merged-btn"
+                  type="button"
+                  onClick={() => onChangeExecutionMode("fast_merged")}
+                  className={`rounded-md px-2 py-1.5 text-[11px] font-medium transition ${
+                    executionMode === "fast_merged"
+                      ? "bg-white text-[var(--accent-cobalt)] shadow-xs"
+                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  极速合并 (3跳)
+                </button>
+                <button
+                  id="mode-turbo-2hop-btn"
+                  type="button"
+                  onClick={() => onChangeExecutionMode("turbo_2hop")}
+                  className={`rounded-md px-2 py-1.5 text-[11px] font-medium transition ${
+                    executionMode === "turbo_2hop"
+                      ? "bg-white text-[var(--accent-cobalt)] shadow-xs"
+                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  极限直出 (2跳)
+                </button>
+                <button
+                  id="mode-debug-staged-btn"
+                  type="button"
+                  onClick={() => onChangeExecutionMode("debug_staged")}
+                  className={`rounded-md px-2 py-1.5 text-[11px] font-medium transition ${
+                    executionMode === "debug_staged"
+                      ? "bg-white text-[var(--accent-cobalt)] shadow-xs"
+                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  分步并行 (调试)
+                </button>
+              </div>
+              <p className="mt-1 text-[10.5px] text-[var(--ink-muted)]">
+                {executionMode === "turbo_2hop"
+                  ? "阶段 1+2+3 单跳合并直出 → 左轨原生 JSON 与融合优化并行，总延迟压到最低（目标 ~6~10s）。"
+                  : executionMode === "fast_merged"
+                    ? "阶段 1 先锁定象限壳子（~2.5s 首屏）→ 阶段 2+3 合并 → 左轨原生 JSON 与融合优化并行。"
+                    : "阶段 2 独立，阶段 3 排布与左轨数据并行，方便逐阶段编辑 JSON 重跑。"}
+              </p>
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <div className="mb-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
-                  管线执行模式
-                </div>
-                <div className="grid grid-cols-2 gap-1 rounded-lg bg-[var(--surface-muted)] p-1">
-                  <button
-                    id="mode-fast-merged-btn"
-                    type="button"
-                    onClick={() => onChangeExecutionMode("fast_merged")}
-                    className={`rounded-md px-2 py-1.5 text-[11.5px] font-medium transition ${
-                      executionMode === "fast_merged"
-                        ? "bg-white text-[var(--accent-cobalt)] shadow-xs"
-                        : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                    }`}
-                  >
-                    极速合并 (3跳)
-                  </button>
-                  <button
-                    id="mode-debug-staged-btn"
-                    type="button"
-                    onClick={() => onChangeExecutionMode("debug_staged")}
-                    className={`rounded-md px-2 py-1.5 text-[11.5px] font-medium transition ${
-                      executionMode === "debug_staged"
-                        ? "bg-white text-[var(--accent-cobalt)] shadow-xs"
-                        : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                    }`}
-                  >
-                    分步并行 (调试)
-                  </button>
-                </div>
-                <p className="mt-1 text-[10.5px] text-[var(--ink-muted)]">
-                  {executionMode === "fast_merged"
-                    ? "阶段 2+3 单跳合并输出，砍掉 1 次串行 LLM 调用（目标 3~5s）。"
-                    : "阶段 2 独立，阶段 3 排布与左轨数据 Promise.all 并行执行。"}
-                </p>
-              </div>
-
               <div className="flex flex-col justify-between">
                 <div>
                   <div className="mb-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
-                    象限自适应思考
+                    自适应思考（失败自愈）
                   </div>
                   <button
                     id="toggle-adaptive-thinking-btn"
                     type="button"
                     aria-pressed={adaptiveThinking}
                     onClick={() => onChangeAdaptiveThinking(!adaptiveThinking)}
-                    className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-[12px] font-medium transition ${
+                    className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-[11.5px] font-medium transition ${
                       adaptiveThinking
                         ? "border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]"
                         : "border-[var(--border-strong)] bg-white text-[var(--ink-secondary)]"
                     }`}
                   >
                     <span>
-                      {adaptiveThinking ? "已开启 · 按象限自动降档" : "已关闭 · 按下方固定值"}
+                      {adaptiveThinking ? "默认关思考 · 出错自动升级" : "已关闭 · 按下方固定值"}
                     </span>
-                    <span className="font-mono text-[10.5px]">
+                    <span className="font-mono text-[10px]">
                       {adaptiveThinking ? "ON" : "OFF"}
                     </span>
                   </button>
                 </div>
                 <p className="mt-1 text-[10.5px] text-[var(--ink-muted)]">
-                  Q1/Q3/Q4 自动关思考提速；仅 Q2 复杂工作台保留{" "}
+                  全象限首遍关闭思考提速；仅校验出现硬错误时自动以{" "}
                   <code className="rounded bg-[var(--surface-muted)] px-1 font-mono text-[10px]">
                     minimal
                   </code>{" "}
-                  轻思考。
+                  重跑自愈。
+                </p>
+              </div>
+
+              <div className="flex flex-col justify-between">
+                <div>
+                  <div className="mb-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
+                    合二为一 Polish Agent（LLM 融合）
+                  </div>
+                  <button
+                    id="toggle-llm-polish-btn"
+                    type="button"
+                    aria-pressed={llmPolish}
+                    onClick={() => onChangeLlmPolish(!llmPolish)}
+                    className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-[11.5px] font-medium transition ${
+                      llmPolish
+                        ? "border-[#10b981] bg-[#ecfdf5] text-[#047857]"
+                        : "border-[var(--border-strong)] bg-white text-[var(--ink-secondary)]"
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      <Sparkles className="h-3.5 w-3.5" />
+                      {llmPolish ? "真实 LLM 并行融合" : "确定性规则 (0ms)"}
+                    </span>
+                    <span className="font-mono text-[10px]">
+                      {llmPolish ? "LLM" : "RULE"}
+                    </span>
+                  </button>
+                </div>
+                <p className="mt-1 text-[10.5px] text-[var(--ink-muted)]">
+                  与左轨数据通过{" "}
+                  <code className="rounded bg-[var(--surface-muted)] px-1 font-mono text-[10px]">
+                    Promise.all
+                  </code>{" "}
+                  并发执行，不增加墙钟跳数，按领域动态决策色系/材质/排版建议。
                 </p>
               </div>
             </div>
@@ -403,7 +459,7 @@ export function ArkSettingsModal({
                       </label>
                       <select
                         disabled={cfg.thinkingMode === "disabled"}
-                        value={cfg.reasoningEffort ?? "low"}
+                        value={cfg.reasoningEffort ?? "minimal"}
                         onChange={(e) =>
                           onChangeStageConfig(stage, {
                             ...cfg,
@@ -435,7 +491,7 @@ export function ArkSettingsModal({
           <div className="rounded-lg border border-[var(--border-hairline)] p-3">
             <div className="mb-2 flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--ink-secondary)]">
               <Info className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" />
-              常用 Doubao Seed 模型预设
+              火山方舟可用模型预设（已移除 2.1 Lite）
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {presets.map((p) => (

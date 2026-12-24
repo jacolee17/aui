@@ -10,31 +10,33 @@ const flag = (name, fallback) => {
 const baseUrl = (flag("base-url", process.env.EVAL_BASE_URL || "http://localhost:3000")).replace(/\/+$/, "");
 const provider = flag("provider", "ark");
 const mode = flag("mode", "fast_merged");
-const profileFlag = flag("profile", "doubao-seed");
+const profileFlag = flag("profile", "deepseek-v4.1-flash");
+const llmPolishFlag = flag("polish", "true") !== "false";
 const compare = args.includes("--compare");
 const compareModels = args.includes("--compare-models");
+const compareModes = args.includes("--compare-modes");
 const includeGa = args.includes("--include-ga");
 const save = args.includes("--save");
 const casesFilter = flag("cases", "");
 const dumpDir = flag("dump-dir", "");
 
 const MODEL_PROFILES = {
-  "doubao-seed": {
-    label: "Doubao Seed (2.1-lite + 2.2-turbo)",
-    dataModel: "doubao-seed-2-2-turbo-261215",
-    stageConfigs: {
-      intent: { model: "doubao-seed-2-1-lite-260915", thinkingMode: "disabled", temperature: 0.15 },
-      widgets: { model: "doubao-seed-2-2-turbo-261215", thinkingMode: "enabled", reasoningEffort: "low", temperature: 0.25 },
-      layout: { model: "doubao-seed-2-2-turbo-261215", thinkingMode: "enabled", reasoningEffort: "low", temperature: 0.2 },
-    },
-  },
   "deepseek-v4.1-flash": {
-    label: "DeepSeek V4.1 Flash (261214)",
+    label: "DeepSeek V4.1 Flash (主力)",
     dataModel: "deepseek-v4-1-flash-261214",
     stageConfigs: {
       intent: { model: "deepseek-v4-1-flash-261214", thinkingMode: "disabled", temperature: 0.15 },
-      widgets: { model: "deepseek-v4-1-flash-261214", thinkingMode: "enabled", reasoningEffort: "low", temperature: 0.25 },
-      layout: { model: "deepseek-v4-1-flash-261214", thinkingMode: "enabled", reasoningEffort: "low", temperature: 0.2 },
+      widgets: { model: "deepseek-v4-1-flash-261214", thinkingMode: "disabled", reasoningEffort: "minimal", temperature: 0.25 },
+      layout: { model: "deepseek-v4-1-flash-261214", thinkingMode: "disabled", reasoningEffort: "minimal", temperature: 0.2 },
+    },
+  },
+  "doubao-seed-turbo": {
+    label: "Doubao Seed 2.2 Turbo (对照)",
+    dataModel: "doubao-seed-2-2-turbo-261215",
+    stageConfigs: {
+      intent: { model: "doubao-seed-2-2-turbo-261215", thinkingMode: "disabled", temperature: 0.15 },
+      widgets: { model: "doubao-seed-2-2-turbo-261215", thinkingMode: "disabled", reasoningEffort: "minimal", temperature: 0.25 },
+      layout: { model: "doubao-seed-2-2-turbo-261215", thinkingMode: "disabled", reasoningEffort: "minimal", temperature: 0.2 },
     },
   },
   "deepseek-v4-flash-ga": {
@@ -42,13 +44,14 @@ const MODEL_PROFILES = {
     dataModel: "deepseek-v4-flash-ga-260731",
     stageConfigs: {
       intent: { model: "deepseek-v4-flash-ga-260731", thinkingMode: "disabled", temperature: 0.15 },
-      widgets: { model: "deepseek-v4-flash-ga-260731", thinkingMode: "enabled", reasoningEffort: "low", temperature: 0.25 },
-      layout: { model: "deepseek-v4-flash-ga-260731", thinkingMode: "enabled", reasoningEffort: "low", temperature: 0.2 },
+      widgets: { model: "deepseek-v4-flash-ga-260731", thinkingMode: "disabled", reasoningEffort: "minimal", temperature: 0.25 },
+      layout: { model: "deepseek-v4-flash-ga-260731", thinkingMode: "disabled", reasoningEffort: "minimal", temperature: 0.2 },
     },
   },
 };
+// Backwards-compatible alias
+MODEL_PROFILES["doubao-seed"] = MODEL_PROFILES["doubao-seed-turbo"];
 
-// Check .env.local purely to show readiness note (actual key is read by Next.js server)
 const envLocalPath = path.resolve(process.cwd(), ".env.local");
 if (fs.existsSync(envLocalPath)) {
   const raw = fs.readFileSync(envLocalPath, "utf8");
@@ -91,9 +94,9 @@ function computeDataCoverage(bp) {
   return { validJsonCount: coveredIds.size, totalWidgets: widgetIds.size };
 }
 
-async function runBatch(batchLabel, executionMode, profileKey) {
-  const prof = MODEL_PROFILES[profileKey] ?? MODEL_PROFILES["doubao-seed"];
-  console.log(`\n▶ 运行评测批次：[${batchLabel}] provider=${provider}, mode=${executionMode}, profile=${profileKey}`);
+async function runBatch(batchLabel, executionMode, profileKey, llmPolish) {
+  const prof = MODEL_PROFILES[profileKey] ?? MODEL_PROFILES["deepseek-v4.1-flash"];
+  console.log(`\n▶ 运行评测批次：[${batchLabel}] provider=${provider}, mode=${executionMode}, profile=${profileKey}, llmPolish=${llmPolish}`);
   const results = [];
   for (const c of CASES) {
     const t0 = Date.now();
@@ -106,6 +109,7 @@ async function runBatch(batchLabel, executionMode, profileKey) {
           provider,
           executionMode,
           adaptiveThinking: true,
+          llmPolish,
           startFrom: "intent",
           dataModel: prof.dataModel,
           stageConfigs: prof.stageConfigs,
@@ -121,15 +125,20 @@ async function runBatch(batchLabel, executionMode, profileKey) {
       const wallMs = Date.now() - t0;
       const intentMs = bp.telemetry.intent.latencyMs ?? 0;
       const planMs =
-        executionMode === "fast_merged"
-          ? bp.telemetry.widgets.latencyMs ?? 0
-          : (bp.telemetry.widgets.latencyMs ?? 0) + (bp.telemetry.layout.latencyMs ?? 0);
+        executionMode === "turbo_2hop"
+          ? 0
+          : executionMode === "fast_merged"
+            ? bp.telemetry.widgets.latencyMs ?? 0
+            : (bp.telemetry.widgets.latencyMs ?? 0) + (bp.telemetry.layout.latencyMs ?? 0);
       const dataMs = bp.assemblyTelemetry?.latencyMs ?? 0;
+      const polishMs = bp.polishTelemetry?.latencyMs ?? 0;
+      const polishIsLlm = bp.polishTelemetry?.provider === "ark";
       const tokens =
         bp.telemetry.intent.totalTokens +
         bp.telemetry.widgets.totalTokens +
         bp.telemetry.layout.totalTokens +
-        (bp.assemblyTelemetry?.totalTokens ?? 0);
+        (bp.assemblyTelemetry?.totalTokens ?? 0) +
+        (bp.polishTelemetry?.totalTokens ?? 0);
       const reasoningTokens =
         (bp.telemetry.intent.reasoningTokens ?? 0) +
         (bp.telemetry.widgets.reasoningTokens ?? 0) +
@@ -139,7 +148,8 @@ async function runBatch(batchLabel, executionMode, profileKey) {
         (bp.telemetry.intent.repairedByRetry ? 1 : 0) +
         (bp.telemetry.widgets.repairedByRetry ? 1 : 0) +
         (bp.telemetry.layout.repairedByRetry ? 1 : 0) +
-        (bp.assemblyTelemetry?.repairedByRetry ? 1 : 0);
+        (bp.assemblyTelemetry?.repairedByRetry ? 1 : 0) +
+        (bp.polishTelemetry?.repairedByRetry ? 1 : 0);
       const dataFallback = Boolean(
         bp.assemblyTelemetry?.model?.includes("mock fallback"),
       );
@@ -162,13 +172,13 @@ async function runBatch(batchLabel, executionMode, profileKey) {
         intentMs,
         planMs,
         dataMs,
+        polishMs,
+        polishIsLlm,
+        polishTheme: `${bp.polish.accent}/${bp.polish.density}/${bp.polish.surfaceTone}`,
         latencyMs: bp.totalLatencyMs ?? wallMs,
         tokens,
         reasoningTokens,
         retries,
-        taskTitle: bp.intent.taskTitle,
-        engine: bp.dataTrack.engine,
-        widgetTypes: bp.widgetPlan.widgets.map((w) => w.componentType),
         warningCodes: bp.integrity.warnings.map((w) => w.code),
         errorCodes: bp.integrity.errors.map((e) => e.code),
       };
@@ -183,8 +193,12 @@ async function runBatch(batchLabel, executionMode, profileKey) {
         );
       }
 
+      const stageStr =
+        executionMode === "turbo_2hop"
+          ? `t123:${intentMs}/d+p:${dataMs}(pol:${polishMs})`
+          : `i:${intentMs}/p:${planMs}/d+p:${dataMs}(pol:${polishMs})`;
       console.log(
-        `  ${row.matched && row.score >= 85 && !row.dataFallback ? "✓" : "!"} ${c.id}: ${q} (${row.matched ? "match" : `exp ${c.expected}`}) | score=${row.score} (w=${row.warnings},e=${row.errors}) | widgets=${row.widgets} data=${row.dataCovered}${row.dataFallback ? " [FALLBACK]" : ""} | ${row.latencyMs}ms (i:${intentMs}/p:${planMs}/d:${dataMs}) | ${row.tokens}t${retries ? ` retry=${retries}` : ""}`,
+        `  ${row.matched && row.score >= 85 && !row.dataFallback ? "✓" : "!"} ${c.id}: ${q} (${row.matched ? "match" : `exp ${c.expected}`}) | score=${row.score} | w=${row.widgets} data=${row.dataCovered}${row.dataFallback ? " [FB]" : ""} | polish=${row.polishTheme}${polishIsLlm ? "(LLM)" : "(RULE)"} | ${row.latencyMs}ms (${stageStr}) | ${row.tokens}t${retries ? ` retry=${retries}` : ""}`,
       );
     } catch (err) {
       console.log(`  ✗ ${c.id}: ${err instanceof Error ? err.message : String(err)}`);
@@ -206,9 +220,9 @@ function summarize(name, profileKey, executionMode, rows) {
     : "0";
   const matchCount = okRows.filter((r) => r.matched).length;
   const tokens = okRows.reduce((a, b) => a + b.tokens, 0);
-  const reasoningTokens = okRows.reduce((a, b) => a + b.reasoningTokens, 0);
   const retries = okRows.reduce((a, b) => a + b.retries, 0);
   const fallbacks = okRows.filter((r) => r.dataFallback).length;
+  const llmPolishCount = okRows.filter((r) => r.polishIsLlm).length;
   return {
     name,
     profileKey,
@@ -224,10 +238,11 @@ function summarize(name, profileKey, executionMode, rows) {
     avgIntentMs: avg(okRows.map((r) => r.intentMs)),
     avgPlanMs: avg(okRows.map((r) => r.planMs)),
     avgDataMs: avg(okRows.map((r) => r.dataMs)),
+    avgPolishMs: avg(okRows.map((r) => r.polishMs)),
     tokens,
-    reasoningTokens,
     retries,
     fallbacks,
+    llmPolishCount,
     rows,
   };
 }
@@ -237,11 +252,11 @@ function toMarkdown(summaries) {
 
   if (summaries.length > 1) {
     lines.push("## 汇总对比（Head-to-Head）", "");
-    lines.push("| 方案 | 成功 | 象限命中 | 平均完整性 | 左轨数据覆盖 | 平均耗时 (P50 / P95) | 分段耗时 (意图/规划/数据) | 总 Tokens | 重试 / 回退 |");
+    lines.push("| 方案 | 成功 | 象限命中 | 完整性 | 左轨覆盖 | LLM融合 | 平均耗时 (P50 / P95) | 总 Tokens | 重试/回退 |");
     lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     for (const s of summaries) {
       lines.push(
-        `| **${s.name}** | ${s.okCount}/${s.total} | ${s.matchCount}/${s.total} | ${s.avgScore}/100 | ${s.avgCov}% | **${s.avgMs}ms** (${s.p50Ms}/${s.p95Ms}ms) | ${s.avgIntentMs}/${s.avgPlanMs}/${s.avgDataMs}ms | ${s.tokens} | ${s.retries} / ${s.fallbacks} |`,
+        `| **${s.name}** | ${s.okCount}/${s.total} | ${s.matchCount}/${s.total} | ${s.avgScore}/100 | ${s.avgCov}% | ${s.llmPolishCount}/${s.total} | **${s.avgMs}ms** (${s.p50Ms}/${s.p95Ms}ms) | ${s.tokens} | ${s.retries}/${s.fallbacks} |`,
       );
     }
     lines.push("");
@@ -250,13 +265,13 @@ function toMarkdown(summaries) {
   for (const s of summaries) {
     lines.push(`## 明细：${s.name}（provider=\`${provider}\`, mode=\`${s.executionMode}\`）`);
     lines.push(
-      `- 成功：**${s.okCount}/${s.total}** · 象限命中：**${s.matchCount}/${s.total}** · 平均完整性：**${s.avgScore}/100** · 左轨覆盖：**${s.avgCov}%**`,
+      `- 成功：**${s.okCount}/${s.total}** · 象限命中：**${s.matchCount}/${s.total}** · 完整性：**${s.avgScore}/100** · 左轨覆盖：**${s.avgCov}%** · LLM Polish：**${s.llmPolishCount}/${s.total}** (均耗 ${s.avgPolishMs}ms 并行)`,
     );
     lines.push(
-      `- 平均耗时：**${s.avgMs}ms**（P50: ${s.p50Ms}ms / P95: ${s.p95Ms}ms）· 总 Tokens：**${s.tokens}**（推理: ${s.reasoningTokens}）· 重试：${s.retries} · 数据回退：${s.fallbacks}`,
+      `- 平均耗时：**${s.avgMs}ms**（P50: ${s.p50Ms}ms / P95: ${s.p95Ms}ms）· 总 Tokens：**${s.tokens}** · 重试：${s.retries} · 回退：${s.fallbacks}`,
       "",
     );
-    lines.push("| Case | 象限 | 完整性 | 控件数 | 左轨数据 | 耗时 (i/p/d) | Tokens | 备注 |");
+    lines.push("| Case | 象限 | 完整性 | 控件/数据 | Polish 主题 | 总耗时 | Tokens | 备注 |");
     lines.push("| --- | --- | --- | --- | --- | --- | --- | --- |");
     for (const r of s.rows) {
       if (!r.ok) {
@@ -268,7 +283,7 @@ function toMarkdown(summaries) {
         if (r.retries) notes.push(`retry:${r.retries}`);
         if (r.dataFallback) notes.push("DATA_FALLBACK");
         lines.push(
-          `| \`${r.id}\` | ${r.expected}→${r.actual} ${r.matched ? "✓" : "≠"} | ${r.score} | ${r.widgets} | ${r.dataCovered} | ${r.latencyMs}ms (${r.intentMs}/${r.planMs}/${r.dataMs}) | ${r.tokens} | ${notes.join(" · ") || "-"} |`,
+          `| \`${r.id}\` | ${r.expected}→${r.actual} ${r.matched ? "✓" : "≠"} | ${r.score} | ${r.widgets} (${r.dataCovered}) | ${r.polishTheme} | **${r.latencyMs}ms** | ${r.tokens} | ${notes.join(" · ") || "-"} |`,
         );
       }
     }
@@ -279,23 +294,23 @@ function toMarkdown(summaries) {
 
 const runs = [];
 if (compareModels) {
-  runs.push({ name: MODEL_PROFILES["doubao-seed"].label, profileKey: "doubao-seed", executionMode: mode });
-  runs.push({ name: MODEL_PROFILES["deepseek-v4.1-flash"].label, profileKey: "deepseek-v4.1-flash", executionMode: mode });
+  runs.push({ name: `${MODEL_PROFILES["deepseek-v4.1-flash"].label} · ${mode}`, profileKey: "deepseek-v4.1-flash", executionMode: mode, llmPolish: llmPolishFlag });
+  runs.push({ name: `${MODEL_PROFILES["doubao-seed-turbo"].label} · ${mode}`, profileKey: "doubao-seed-turbo", executionMode: mode, llmPolish: llmPolishFlag });
   if (includeGa) {
-    runs.push({ name: MODEL_PROFILES["deepseek-v4-flash-ga"].label, profileKey: "deepseek-v4-flash-ga", executionMode: mode });
+    runs.push({ name: `${MODEL_PROFILES["deepseek-v4-flash-ga"].label} · ${mode}`, profileKey: "deepseek-v4-flash-ga", executionMode: mode, llmPolish: llmPolishFlag });
   }
-} else if (compare) {
-  const prof = MODEL_PROFILES[profileFlag] ?? MODEL_PROFILES["doubao-seed"];
-  runs.push({ name: `${prof.label} · fast_merged`, profileKey: profileFlag, executionMode: "fast_merged" });
-  runs.push({ name: `${prof.label} · debug_staged`, profileKey: profileFlag, executionMode: "debug_staged" });
+} else if (compareModes || compare) {
+  const prof = MODEL_PROFILES[profileFlag] ?? MODEL_PROFILES["deepseek-v4.1-flash"];
+  runs.push({ name: `${prof.label} · fast_merged (3跳)`, profileKey: profileFlag, executionMode: "fast_merged", llmPolish: llmPolishFlag });
+  runs.push({ name: `${prof.label} · turbo_2hop (2跳)`, profileKey: profileFlag, executionMode: "turbo_2hop", llmPolish: llmPolishFlag });
 } else {
-  const prof = MODEL_PROFILES[profileFlag] ?? MODEL_PROFILES["doubao-seed"];
-  runs.push({ name: `${prof.label} · ${mode}`, profileKey: profileFlag, executionMode: mode });
+  const prof = MODEL_PROFILES[profileFlag] ?? MODEL_PROFILES["deepseek-v4.1-flash"];
+  runs.push({ name: `${prof.label} · ${mode}`, profileKey: profileFlag, executionMode: mode, llmPolish: llmPolishFlag });
 }
 
 const summaries = [];
 for (const r of runs) {
-  summaries.push(summarize(r.name, r.profileKey, r.executionMode, await runBatch(r.name, r.executionMode, r.profileKey)));
+  summaries.push(summarize(r.name, r.profileKey, r.executionMode, await runBatch(r.name, r.executionMode, r.profileKey, r.llmPolish)));
 }
 
 const md = toMarkdown(summaries);
@@ -304,7 +319,7 @@ console.log("\n" + md);
 if (save) {
   const dir = path.resolve(process.cwd(), "docs/eval-reports");
   fs.mkdirSync(dir, { recursive: true });
-  const suffix = compareModels ? "models" : compare ? "modes" : profileFlag;
+  const suffix = compareModels ? "models" : compare || compareModes ? "modes" : profileFlag;
   const filename = `eval-${provider}-${suffix}-${new Date().toISOString().replace(/[:.]/g, "-")}.md`;
   fs.writeFileSync(path.join(dir, filename), md, "utf8");
   console.log(`已保存报告至 docs/eval-reports/${filename}`);

@@ -85,7 +85,7 @@ export interface PromptPair {
   user: string;
 }
 
-export const EXECUTION_MODES = ["fast_merged", "debug_staged"] as const;
+export const EXECUTION_MODES = ["fast_merged", "turbo_2hop", "debug_staged"] as const;
 export type ExecutionMode = (typeof EXECUTION_MODES)[number];
 
 export interface UiBlueprint {
@@ -95,6 +95,7 @@ export interface UiBlueprint {
   provider: ResolvedProvider;
   executionMode: ExecutionMode;
   adaptiveThinking: boolean;
+  llmPolish?: boolean;
   totalLatencyMs: number;
   llmHops: number;
   waveId?: string;
@@ -108,6 +109,7 @@ export interface UiBlueprint {
   integrity: IntegrityReport;
   telemetry: Record<StageName, StageTelemetry>;
   assemblyTelemetry?: StageTelemetry;
+  polishTelemetry?: StageTelemetry;
   reasoning: Partial<Record<StageName, string>>;
   prompts: Record<StageName, PromptPair>;
 }
@@ -115,8 +117,9 @@ export interface UiBlueprint {
 export const PipelineRunRequestSchema = z.object({
   prompt: z.string().trim().min(1, "请输入用户需求描述").max(4000),
   provider: z.enum(PROVIDER_MODES).default("auto"),
-  executionMode: z.enum(EXECUTION_MODES).default("fast_merged"),
+  executionMode: z.enum(EXECUTION_MODES).default("turbo_2hop"),
   adaptiveThinking: z.boolean().default(true),
+  llmPolish: z.boolean().default(true),
   startFrom: z.enum(STAGE_NAMES).default("intent"),
   dataModel: z.string().min(1).optional(),
   overrideIntent: IntentResultSchema.optional(),
@@ -164,6 +167,7 @@ export type PipelineStreamEvent =
       dataTrack: DataTrackPayload;
       polish: ThemePolish;
       telemetry: StageTelemetry;
+      polishTelemetry?: StageTelemetry;
     }
   | {
       type: "pipeline_complete";
@@ -188,6 +192,7 @@ export interface PublicStudioConfig {
   baseUrl: string;
   defaultExecutionMode: ExecutionMode;
   defaultAdaptiveThinking: boolean;
+  defaultLlmPolish: boolean;
   defaultDataModel: string;
   defaultModels: Record<StageName, string>;
   defaultThinking: Record<

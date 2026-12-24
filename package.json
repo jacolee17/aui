@@ -1,6 +1,6 @@
 {
   "name": "aui",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -11,6 +11,8 @@
     "test": "vitest run",
     "eval:mock": "vitest run src/lib/__tests__/benchmark-eval.test.ts",
     "eval:ark": "node scripts/eval-live.mjs --provider=ark --mode=fast_merged",
+    "eval:ark:turbo": "node scripts/eval-live.mjs --provider=ark --mode=turbo_2hop",
+    "eval:ark:modes": "node scripts/eval-live.mjs --provider=ark --compare-modes",
     "eval:ark:compare": "node scripts/eval-live.mjs --provider=ark --compare",
     "eval:ark:models": "node scripts/eval-live.mjs --provider=ark --compare-models"
   },

@@ -1835,11 +1835,12 @@ export function buildWaveBlueprint(waveId: EvalWaveId): UiBlueprint {
 
   return {
     version: "0.2.0",
-    generatedAt: "2026-12-23T00:00:00.000Z",
+    generatedAt: "2026-12-24T00:00:00.000Z",
     prompt: wave.prompt,
     provider: "mock",
     executionMode: "fast_merged",
     adaptiveThinking: true,
+    llmPolish: false,
     totalLatencyMs: 210 + 310 + (dataTrack.engine === "python_sandbox" ? 185 : 42),
     llmHops: 3,
     waveId: wave.id,
@@ -1854,7 +1855,7 @@ export function buildWaveBlueprint(waveId: EvalWaveId): UiBlueprint {
     telemetry: {
       intent: {
         provider: "mock",
-        model: "doubao-seed-2-1-lite-260915 (波次实测)",
+        model: "deepseek-v4-1-flash-261214 (波次实测)",
         thinkingMode: "disabled",
         latencyMs: 210,
         promptTokens: ip,
@@ -1863,20 +1864,17 @@ export function buildWaveBlueprint(waveId: EvalWaveId): UiBlueprint {
       },
       widgets: {
         provider: "mock",
-        model: "doubao-seed-2-2-turbo-261215 (波次·合并)",
-        thinkingMode: wave.quadrant === "Q2_WORKBENCH" ? "enabled" : "disabled",
-        reasoningEffort: wave.quadrant === "Q2_WORKBENCH" ? "low" : undefined,
+        model: "deepseek-v4-1-flash-261214 (波次·合并)",
+        thinkingMode: "disabled",
         latencyMs: 310,
         promptTokens: wp,
         completionTokens: wc,
-        reasoningTokens: wave.quadrant === "Q2_WORKBENCH" ? 110 : undefined,
         totalTokens: wp + wc,
       },
       layout: {
         provider: "mock",
-        model: "doubao-seed-2-2-turbo-261215 (同跳输出)",
-        thinkingMode: wave.quadrant === "Q2_WORKBENCH" ? "enabled" : "disabled",
-        reasoningEffort: wave.quadrant === "Q2_WORKBENCH" ? "low" : undefined,
+        model: "deepseek-v4-1-flash-261214 (同跳输出)",
+        thinkingMode: "disabled",
         latencyMs: 0,
         promptTokens: 0,
         completionTokens: lc,

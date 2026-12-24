@@ -36,6 +36,10 @@ export interface ArkStructuredRequest<T> {
   zodSchema: ZodType<T>;
   /** Optional base schema used for wire response_format.json_schema when zodSchema includes runtime superRefine checks */
   wireSchema?: ZodType<unknown>;
+  /** Start directly in response_format: json_object (avoids strict-schema stringification for arbitrary native JSON objects) */
+  preferJsonObject?: boolean;
+  /** Optional concise schema hint appended in json_object mode instead of dumping the full raw JSON Schema */
+  compactSchemaHint?: string;
   prompt: PromptPair;
   config: StageModelConfig;
   baseUrl?: string;
@@ -115,11 +119,16 @@ function buildRequestBody(args: {
   useThinkingParams: boolean;
   responseFormatMode: "json_schema" | "json_object";
   schemaName: string;
-  strictSchema: Record<string, unknown>;
+  strictSchema?: Record<string, unknown>;
+  compactSchemaHint?: string;
 }): Record<string, unknown> {
   const schemaInstruction =
     args.responseFormatMode === "json_object"
-      ? `\n\n请务必仅输出一个合法的 JSON 对象，并严格满足以下 JSON Schema：\n${JSON.stringify(args.strictSchema)}`
+      ? args.compactSchemaHint
+        ? `\n\n${args.compactSchemaHint}`
+        : args.strictSchema
+          ? `\n\n请务必仅输出一个合法的 JSON 对象，并严格满足以下 JSON Schema：\n${JSON.stringify(args.strictSchema)}`
+          : "\n\n请务必仅输出一个合法的 JSON 对象。"
       : "";
 
   const body: Record<string, unknown> = {
@@ -130,7 +139,7 @@ function buildRequestBody(args: {
     ],
     temperature: args.temperature,
     response_format:
-      args.responseFormatMode === "json_schema"
+      args.responseFormatMode === "json_schema" && args.strictSchema
         ? {
             type: "json_schema",
             json_schema: {
@@ -153,8 +162,8 @@ function buildRequestBody(args: {
 }
 
 /**
- * Call Volcengine Ark OpenAI-compatible Chat Completions endpoint for Doubao Seed models
- * with strict JSON Schema output, thinking controls, resilience fallbacks, and Zod repair.
+ * Call Volcengine Ark OpenAI-compatible Chat Completions endpoint (DeepSeek V4 Flash / Doubao Seed)
+ * with strict JSON Schema or native json_object output, thinking controls, resilience fallbacks, and Zod repair.
  */
 export async function callArkStructured<T>(
   request: ArkStructuredRequest<T>,
@@ -175,13 +184,16 @@ export async function callArkStructured<T>(
   const timeoutMs = request.timeoutMs ?? 90_000;
   const temperature = request.config.temperature ?? 0.2;
 
-  const strictFormat = zodToStrictJsonSchema(
-    request.wireSchema ?? request.zodSchema,
-    request.schemaName,
-  );
+  const strictFormat = request.preferJsonObject
+    ? undefined
+    : zodToStrictJsonSchema(
+        request.wireSchema ?? request.zodSchema,
+        request.schemaName,
+      );
 
   const startedAt = Date.now();
-  let responseFormatMode: "json_schema" | "json_object" = "json_schema";
+  let responseFormatMode: "json_schema" | "json_object" =
+    request.preferJsonObject ? "json_object" : "json_schema";
   let useThinkingParams = true;
   let structuredOutputFallback = false;
   let thinkingParamOmitted = false;
@@ -208,8 +220,9 @@ export async function callArkStructured<T>(
         reasoningEffort: request.config.reasoningEffort,
         useThinkingParams,
         responseFormatMode,
-        schemaName: strictFormat.name,
-        strictSchema: strictFormat.schema,
+        schemaName: strictFormat?.name ?? request.schemaName,
+        strictSchema: strictFormat?.schema,
+        compactSchemaHint: request.compactSchemaHint,
       });
 
       const controller = new AbortController();
