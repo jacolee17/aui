@@ -17,8 +17,22 @@ import {
   Mic,
   Monitor,
   Smartphone,
+  CloudSun,
+  RefreshCw,
+  Radio,
+  Coins,
+  Loader2,
 } from "lucide-react";
 import { InteractiveMap2D } from "@/components/studio/InteractiveMap2D";
+import {
+  fetchClientFx,
+  fetchClientWeather,
+} from "@/lib/connectors/client-tools";
+import { detectTargetCity } from "@/lib/connectors/grounding";
+import type {
+  LiveFxResponse,
+  LiveWeatherResponse,
+} from "@/lib/connectors/types";
 import type {
   MapStopInput,
   MapWaterFeatureInput,
@@ -120,7 +134,160 @@ export function LiveUiRenderer({
       baseWidgetData,
     ],
   );
-  const liveData = computeOutcome.data;
+
+  const detectedCity = useMemo(
+    () => detectTargetCity(blueprint.prompt, blueprint.intent),
+    [blueprint.prompt, blueprint.intent],
+  );
+
+  const isWeatherBlueprint = useMemo(() => {
+    const combined = `${blueprint.prompt} ${blueprint.intent.taskTitle} ${blueprint.intent.taskDomain}`;
+    return /天气|气温|降雨|带伞|穿衣|气象|weather|forecast/i.test(combined);
+  }, [blueprint.prompt, blueprint.intent.taskTitle, blueprint.intent.taskDomain]);
+
+  const fxCurrency = useMemo(() => {
+    const combined = `${blueprint.prompt} ${blueprint.intent.taskTitle}`;
+    if (/东京|京都|大阪|日本|日元|JPY/i.test(combined)) return "JPY";
+    if (/台北|台湾|台币|TWD/i.test(combined)) return "TWD";
+    if (/香港|港币|HKD/i.test(combined)) return "HKD";
+    if (/新加坡|SGD/i.test(combined)) return "SGD";
+    if (/美国|美元|USD|汇率/i.test(combined)) return "USD";
+    return null;
+  }, [blueprint.prompt, blueprint.intent.taskTitle]);
+
+  const [weatherCityInput, setWeatherCityInput] = useState(
+    detectedCity ?? "台北",
+  );
+  const [liveWeather, setLiveWeather] = useState<{
+    data: LiveWeatherResponse | null;
+    loading: boolean;
+    error: string | null;
+    latencyMs: number;
+  }>({ data: null, loading: false, error: null, latencyMs: 0 });
+
+  const [liveFx, setLiveFx] = useState<{
+    data: LiveFxResponse | null;
+    loading: boolean;
+    error: string | null;
+  }>({ data: null, loading: false, error: null });
+
+  const handleFetchLiveWeather = async (cityOverride?: string) => {
+    const target = (cityOverride ?? weatherCityInput).trim() || "台北";
+    if (cityOverride !== undefined) setWeatherCityInput(cityOverride);
+    setLiveWeather((prev) => ({ ...prev, loading: true, error: null }));
+    try {
+      const { data, latencyMs } = await fetchClientWeather(target);
+      setLiveWeather({ data, loading: false, error: null, latencyMs });
+    } catch (err) {
+      setLiveWeather((prev) => ({
+        ...prev,
+        loading: false,
+        error: err instanceof Error ? err.message : "实时天气查询失败",
+      }));
+    }
+  };
+
+  const handleFetchLiveFx = async () => {
+    setLiveFx((prev) => ({ ...prev, loading: true, error: null }));
+    try {
+      const { data } = await fetchClientFx("CNY");
+      setLiveFx({ data, loading: false, error: null });
+    } catch (err) {
+      setLiveFx((prev) => ({
+        ...prev,
+        loading: false,
+        error: err instanceof Error ? err.message : "汇率查询失败",
+      }));
+    }
+  };
+
+  // Overlay live weather API response directly onto weather blueprint widgets
+  const liveData = useMemo(() => {
+    const base = computeOutcome.data;
+    if (!isWeatherBlueprint || !liveWeather.data) return base;
+    const w = liveWeather.data;
+    const patched: Record<string, Record<string, unknown>> = { ...base };
+    const forecastBullets = w.daily.map(
+      (d) =>
+        `${d.date}：${d.condition}，${d.minC}~${d.maxC}°C（降水概率 ${d.precipProbPct}%）`,
+    );
+
+    for (const widget of blueprint.widgetPlan.widgets) {
+      if (widget.componentType === "header_summary") {
+        patched[widget.id] = {
+          ...(patched[widget.id] ?? {}),
+          title: `${w.resolvedName} 实时天气与穿衣建议`,
+          subtitle: `真实联网数据（${w.providerLabel} · 观测 ${w.observedAt}）`,
+          tags: [
+            w.condition,
+            `${w.tempC}°C`,
+            w.rainWarning ? "建议带伞" : "无需带伞",
+          ],
+        };
+      } else if (widget.componentType === "kpi_metric_row") {
+        patched[widget.id] = {
+          metrics: [
+            {
+              label: "实测气温",
+              value: `${w.tempC}°C`,
+              delta: `体感 ${w.feelsLikeC}°C`,
+              tone: "accent",
+            },
+            {
+              label: "天气与降水",
+              value: w.condition,
+              delta: `降水 ${w.precipProbPct}%`,
+              tone: w.rainWarning ? "warning" : "positive",
+            },
+            {
+              label: "湿度 / 风速",
+              value: `${w.humidityPct}%`,
+              delta: `${w.windKmh} km/h`,
+              tone: "neutral",
+            },
+            {
+              label: "今日温差",
+              value: w.daily[0]
+                ? `${w.daily[0].minC}~${w.daily[0].maxC}°C`
+                : `${Math.round(w.tempC)}°C`,
+              delta: w.provider === "amap" ? "高德实况" : "Open-Meteo",
+              tone: "neutral",
+            },
+          ],
+        };
+      } else if (widget.componentType === "alert_callout") {
+        patched[widget.id] = {
+          severity: w.rainWarning ? "warning" : "info",
+          title: w.rainWarning
+            ? `${w.resolvedName} 实况降水提醒（${w.precipProbPct}%）`
+            : `${w.resolvedName} 实况降水风险低（${w.precipProbPct}%）`,
+          message: w.umbrellaAdvice,
+        };
+      } else if (widget.componentType === "markdown_brief") {
+        patched[widget.id] = {
+          heading: `${w.resolvedName} 实时穿衣与未来 3 日预报`,
+          bullets: [w.clothingAdvice, ...forecastBullets],
+          conclusion: `实时来源：${w.providerLabel}（经纬度 ${w.lat.toFixed(2)}°N, ${w.lng.toFixed(2)}°E）`,
+        };
+      } else if (widget.componentType === "key_value_details") {
+        patched[widget.id] = {
+          pairs: [
+            { label: "实测城市", value: w.resolvedName, hint: w.providerLabel },
+            { label: "当前气温 / 体感", value: `${w.tempC}°C / ${w.feelsLikeC}°C` },
+            { label: "湿度 / 风速", value: `${w.humidityPct}% · ${w.windKmh} km/h` },
+            { label: "带伞建议", value: w.rainWarning ? "建议带伞" : "无需带伞", hint: `降水概率 ${w.precipProbPct}%` },
+            { label: "穿衣建议", value: w.clothingAdvice },
+          ],
+        };
+      }
+    }
+    return patched;
+  }, [
+    computeOutcome.data,
+    isWeatherBlueprint,
+    liveWeather.data,
+    blueprint.widgetPlan.widgets,
+  ]);
 
   const accent = ACCENT_HEX[blueprint.polish.accent] ?? "#1d4ed8";
   const accentSoft = ACCENT_SOFT[blueprint.polish.accent] ?? "#eef3ff";
@@ -1204,6 +1371,172 @@ export function LiveUiRenderer({
           {blueprint.polish.surfaceTone}
         </div>
       </div>
+
+      {/* Live External API Grounding Traces (when real APIs grounded generation) */}
+      {blueprint.liveDataSources && blueprint.liveDataSources.length > 0 ? (
+        <div
+          id="live-grounding-trace-bar"
+          className="flex flex-wrap items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/75 px-3 py-1.5 text-[11px] text-emerald-900"
+        >
+          <span className="inline-flex items-center gap-1 font-semibold text-emerald-800">
+            <Radio className="h-3 w-3 animate-pulse text-emerald-600" />
+            生成期已注入真实 API：
+          </span>
+          {blueprint.liveDataSources.map((src, idx) => (
+            <span
+              key={`${src.kind}-${idx}`}
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] ${
+                src.ok
+                  ? "border-emerald-300 bg-white text-emerald-800"
+                  : "border-amber-200 bg-amber-50 text-amber-800"
+              }`}
+            >
+              {src.providerLabel} · {src.summary} ({src.latencyMs}ms)
+            </span>
+          ))}
+        </div>
+      ) : null}
+
+      {/* Interactive Live External API Bar (real weather refresh / destination weather & FX) */}
+      {isWeatherBlueprint ? (
+        <div
+          id="live-weather-api-bar"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200/80 bg-sky-50/65 px-3 py-2 text-[11.5px]"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 font-semibold text-sky-900">
+              <CloudSun className="h-3.5 w-3.5 text-sky-600" />
+              真实气象 API 互动
+            </span>
+            {(["台北", "大理", "东京", "上海", "北京"] as const).map((c) => (
+              <button
+                key={c}
+                type="button"
+                data-weather-city-pill={c}
+                disabled={liveWeather.loading}
+                onClick={() => handleFetchLiveWeather(c)}
+                className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition ${
+                  weatherCityInput === c && liveWeather.data
+                    ? "border-sky-600 bg-sky-600 text-white"
+                    : "border-sky-200 bg-white text-sky-900 hover:border-sky-400"
+                }`}
+              >
+                {c}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={weatherCityInput}
+              data-weather-city-input="true"
+              onChange={(e) => setWeatherCityInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  handleFetchLiveWeather();
+                }
+              }}
+              placeholder="输入任意城市..."
+              className="w-24 rounded-md border border-sky-200 bg-white px-2 py-1 text-[11px] text-[var(--ink-primary)] focus:border-sky-500 focus:outline-none"
+            />
+            <button
+              id="fetch-live-weather-btn"
+              type="button"
+              disabled={liveWeather.loading}
+              onClick={() => handleFetchLiveWeather()}
+              className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white shadow-2xs transition hover:bg-sky-700 disabled:opacity-50"
+            >
+              {liveWeather.loading ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3 w-3" />
+              )}
+              拉取实时天气
+            </button>
+          </div>
+
+          {liveWeather.data ? (
+            <div
+              data-live-weather-status="true"
+              className="w-full font-mono text-[10px] text-emerald-700"
+            >
+              ✓ 已实时刷新：{liveWeather.data.resolvedName} {liveWeather.data.tempC}°C{" "}
+              {liveWeather.data.condition}（降水 {liveWeather.data.precipProbPct}% ·{" "}
+              {liveWeather.data.providerLabel} · {liveWeather.latencyMs}ms）
+            </div>
+          ) : liveWeather.error ? (
+            <div className="w-full text-[10.5px] text-amber-700">
+              {liveWeather.error}
+            </div>
+          ) : null}
+        </div>
+      ) : detectedCity || fxCurrency ? (
+        <div
+          id="live-destination-api-bar"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-3 py-1.5 text-[11px]"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 font-medium text-[var(--ink-secondary)]">
+              <Radio className="h-3 w-3 text-emerald-600" />
+              真实 API 快捷联动：
+            </span>
+            {detectedCity ? (
+              <button
+                type="button"
+                data-live-api="fetch-city-weather"
+                disabled={liveWeather.loading}
+                onClick={() => handleFetchLiveWeather(detectedCity)}
+                className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-white px-2.5 py-0.5 text-[10.5px] font-medium text-sky-800 transition hover:border-sky-400 hover:bg-sky-50"
+              >
+                {liveWeather.loading ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <CloudSun className="h-3 w-3 text-sky-600" />
+                )}
+                查{detectedCity}实况天气
+              </button>
+            ) : null}
+            {fxCurrency ? (
+              <button
+                type="button"
+                data-live-api="fetch-fx"
+                disabled={liveFx.loading}
+                onClick={handleFetchLiveFx}
+                className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-white px-2.5 py-0.5 text-[10.5px] font-medium text-amber-800 transition hover:border-amber-400 hover:bg-amber-50"
+              >
+                {liveFx.loading ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Coins className="h-3 w-3 text-amber-600" />
+                )}
+                查 CNY→{fxCurrency} 实时汇率
+              </button>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
+            {liveWeather.data ? (
+              <span
+                data-live-weather-pill="true"
+                className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-emerald-800"
+              >
+                {liveWeather.data.resolvedName} {liveWeather.data.tempC}°C ·{" "}
+                {liveWeather.data.condition} · 降水 {liveWeather.data.precipProbPct}%
+              </span>
+            ) : null}
+            {liveFx.data && fxCurrency && liveFx.data.rates[fxCurrency] ? (
+              <span
+                data-live-fx-pill="true"
+                className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-amber-800"
+              >
+                1 CNY ≈ {liveFx.data.rates[fxCurrency]} {fxCurrency}
+              </span>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
 
       {/* Live UI Artboard */}
       <div

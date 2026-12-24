@@ -29,9 +29,15 @@ export async function POST(request: Request) {
   }
 
   const headerApiKey = request.headers.get("x-ark-api-key")?.trim() || undefined;
+  const amapKey = request.headers.get("x-amap-key")?.trim() || undefined;
+  const dianpingProxyUrl =
+    request.headers.get("x-dianping-proxy-url")?.trim() || undefined;
 
   try {
-    const blueprint = await runPipeline(parsed.data, { apiKey: headerApiKey });
+    const blueprint = await runPipeline(parsed.data, {
+      apiKey: headerApiKey,
+      connectorCredentials: { amapKey, dianpingProxyUrl },
+    });
     return NextResponse.json({ ok: true, blueprint });
   } catch (err) {
     if (err instanceof ArkApiError) {

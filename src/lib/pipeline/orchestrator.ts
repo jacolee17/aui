@@ -74,6 +74,11 @@ import {
   executeDynamicCompute,
   verifyDynamicComputeScript,
 } from "@/lib/runtime/dynamic-compute";
+import { gatherLiveGrounding } from "@/lib/connectors/grounding";
+import type {
+  ConnectorCredentials,
+  LiveDataSourceTrace,
+} from "@/lib/connectors/types";
 
 export const PRIMARY_MODEL_ID = "deepseek-v4-1-flash-261214";
 export const CONTROL_MODEL_ID = "doubao-seed-2-2-turbo-261215";
@@ -173,6 +178,16 @@ export function resolveServerArkConfig(): PublicStudioConfig {
       },
     },
     presets: DOUBAO_SEED_PRESETS,
+    connectors: {
+      amapConfigured: Boolean(process.env.AMAP_WEB_KEY?.trim()),
+      dianpingConfigured: Boolean(process.env.DIANPING_PROXY_URL?.trim()),
+      zeroKeyApis: [
+        "Open-Meteo 实时天气",
+        "OSM Nominatim 真实 POI",
+        "OSRM 真实道路导航",
+        "Open Exchange Rates 实时汇率",
+      ],
+    },
   };
 }
 
@@ -267,6 +282,7 @@ export interface OrchestratorOptions {
   fetchImpl?: typeof fetch;
   mockDelayMs?: number;
   apiKey?: string;
+  connectorCredentials?: ConnectorCredentials;
 }
 
 export async function runPipelineStream(
@@ -320,6 +336,7 @@ export async function runPipelineStream(
   let polish!: ThemePolish;
   let dataTrackTelemetry: StageTelemetry | undefined;
   let polishTelemetry: StageTelemetry | undefined;
+  let liveDataSources: LiveDataSourceTrace[] = [];
   let assemblyLatencyMs = 0;
 
   const fetchDataTrack = async (
@@ -448,6 +465,21 @@ export async function runPipelineStream(
       );
 
       try {
+        let groundingSnippet = "";
+        if (!options.fetchImpl) {
+          const grounding = await gatherLiveGrounding(
+            req.prompt,
+            currentIntent,
+            wp,
+            {
+              credentials: options.connectorCredentials,
+              timeoutMs: 2800,
+            },
+          );
+          groundingSnippet = grounding.promptSnippet;
+          liveDataSources = grounding.traces;
+        }
+
         const dtRes = await callArkStructured({
           schemaName: "aui_data_track",
           zodSchema: strictNativeDataSchema,
@@ -455,7 +487,12 @@ export async function runPipelineStream(
           compactSchemaHint: needsDynamicCompute
             ? DYNAMIC_DATA_TRACK_COMPACT_SCHEMA_HINT
             : DATA_TRACK_COMPACT_SCHEMA_HINT,
-          prompt: buildDataTrackPrompt(req.prompt, currentIntent, wp),
+          prompt: buildDataTrackPrompt(
+            req.prompt,
+            currentIntent,
+            wp,
+            groundingSnippet,
+          ),
           config: dataCfg,
           baseUrl: serverCfg.baseUrl,
           apiKey: options.apiKey,
@@ -1057,12 +1094,16 @@ export async function runPipelineStream(
         totalTokens: 0,
       };
 
+  const activeLiveSources =
+    liveDataSources.length > 0 ? liveDataSources : undefined;
+
   onEvent({
     type: "assembly_complete",
     dataTrack,
     polish,
     telemetry: assemblyTelemetry,
     polishTelemetry,
+    liveDataSources: activeLiveSources,
   });
 
   const totalLatencyMs = Math.max(1, Date.now() - pipelineStartedAt);
@@ -1083,6 +1124,7 @@ export async function runPipelineStream(
     layoutPlan,
     dataTrack,
     polish,
+    liveDataSources: activeLiveSources,
     markdownSpec,
     integrity,
     telemetry: telemetryMap,

@@ -1,0 +1,791 @@
+import { haversineKm } from "@/lib/runtime/map-projection";
+import {
+  downsamplePolyline,
+  gcj02ToWgs84,
+  wgs84ToGcj02,
+} from "./geo-coords";
+import type {
+  ConnectorCredentials,
+  LiveFxResponse,
+  LivePlaceResult,
+  LivePlacesResponse,
+  LiveRouteResponse,
+  LiveWeatherDay,
+  LiveWeatherResponse,
+  RouteTravelMode,
+} from "./types";
+
+const USER_AGENT = "AUI-Studio/0.3 (+https://github.com/jacolee17/aui)";
+
+interface CityPreset {
+  name: string;
+  lat: number;
+  lng: number;
+  amapCity?: string;
+}
+
+const CITY_GEO_ALIASES: Record<string, CityPreset> = {
+  台北: { name: "台北", lat: 25.033, lng: 121.565 },
+  臺北: { name: "台北", lat: 25.033, lng: 121.565 },
+  taipei: { name: "台北", lat: 25.033, lng: 121.565 },
+  大理: { name: "大理", lat: 25.691, lng: 100.163, amapCity: "532901" },
+  dali: { name: "大理", lat: 25.691, lng: 100.163, amapCity: "532901" },
+  东京: { name: "东京", lat: 35.676, lng: 139.65 },
+  tokyo: { name: "东京", lat: 35.676, lng: 139.65 },
+  北京: { name: "北京", lat: 39.904, lng: 116.407, amapCity: "110000" },
+  beijing: { name: "北京", lat: 39.904, lng: 116.407, amapCity: "110000" },
+  上海: { name: "上海", lat: 31.23, lng: 121.474, amapCity: "310000" },
+  shanghai: { name: "上海", lat: 31.23, lng: 121.474, amapCity: "310000" },
+  深圳: { name: "深圳", lat: 22.543, lng: 114.058, amapCity: "440300" },
+  广州: { name: "广州", lat: 23.129, lng: 113.264, amapCity: "440100" },
+  杭州: { name: "杭州", lat: 30.274, lng: 120.155, amapCity: "330100" },
+  成都: { name: "成都", lat: 30.573, lng: 104.067, amapCity: "510100" },
+  重庆: { name: "重庆", lat: 29.563, lng: 106.552, amapCity: "500000" },
+  西安: { name: "西安", lat: 34.342, lng: 108.94, amapCity: "610100" },
+  香港: { name: "香港", lat: 22.319, lng: 114.169 },
+  京都: { name: "京都", lat: 35.012, lng: 135.768 },
+  大阪: { name: "大阪", lat: 34.694, lng: 135.502 },
+  首尔: { name: "首尔", lat: 37.566, lng: 126.978 },
+  新加坡: { name: "新加坡", lat: 1.352, lng: 103.82 },
+  丽江: { name: "丽江", lat: 26.872, lng: 100.233, amapCity: "530700" },
+  三亚: { name: "三亚", lat: 18.253, lng: 109.512, amapCity: "460200" },
+  厦门: { name: "厦门", lat: 24.479, lng: 118.089, amapCity: "350200" },
+};
+
+export function resolveConnectorCredentials(
+  overrides?: ConnectorCredentials,
+): ConnectorCredentials {
+  return {
+    amapKey: overrides?.amapKey?.trim() || process.env.AMAP_WEB_KEY?.trim() || undefined,
+    dianpingProxyUrl:
+      overrides?.dianpingProxyUrl?.trim() ||
+      process.env.DIANPING_PROXY_URL?.trim() ||
+      undefined,
+    dianpingApiKey:
+      overrides?.dianpingApiKey?.trim() ||
+      process.env.DIANPING_API_KEY?.trim() ||
+      undefined,
+  };
+}
+
+export function wmoCodeToZh(code: number): { label: string; isRainy: boolean } {
+  if (code === 0) return { label: "晴朗", isRainy: false };
+  if (code === 1) return { label: "大部晴朗", isRainy: false };
+  if (code === 2) return { label: "局部多云", isRainy: false };
+  if (code === 3) return { label: "阴天", isRainy: false };
+  if (code === 45 || code === 48) return { label: "有雾", isRainy: false };
+  if (code >= 51 && code <= 57) return { label: "毛毛雨", isRainy: true };
+  if (code >= 61 && code <= 63) return { label: "小到中雨", isRainy: true };
+  if (code >= 65 && code <= 67) return { label: "大雨/冻雨", isRainy: true };
+  if (code >= 71 && code <= 77) return { label: "降雪", isRainy: true };
+  if (code >= 80 && code <= 82) return { label: "阵雨", isRainy: true };
+  if (code >= 95) return { label: "雷阵雨", isRainy: true };
+  return { label: "多云", isRainy: false };
+}
+
+function buildClothingAdvice(tempC: number, windKmh: number, rainWarning: boolean): string {
+  const windNote = windKmh >= 22 ? "风力较大建议防风外层" : "";
+  const rainNote = rainWarning ? "外搭防泼水外套并备折伞" : "无需厚重雨具";
+  if (tempC <= 8) {
+    return `气温偏冷（${Math.round(tempC)}°C），建议羽绒服/厚大衣 + 保暖内搭，${windNote || rainNote}。`;
+  }
+  if (tempC <= 16) {
+    return `体感微凉（${Math.round(tempC)}°C），建议长袖卫衣/针织衫 + 轻薄风衣洋葱式穿搭，${windNote || rainNote}。`;
+  }
+  if (tempC <= 24) {
+    return `温度舒适（${Math.round(tempC)}°C），建议透气长袖或短袖叠穿薄开衫，${rainNote}。`;
+  }
+  return `气温偏热（${Math.round(tempC)}°C），建议轻薄速干短袖与防晒装备，${rainNote}。`;
+}
+
+async function fetchJsonWithTimeout<T>(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 6000,
+  fetchImpl: typeof fetch = fetch,
+): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(url, {
+      ...init,
+      signal: controller.signal,
+      headers: {
+        "User-Agent": USER_AGENT,
+        Accept: "application/json",
+        ...(init.headers ?? {}),
+      },
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} from ${new URL(url).hostname}`);
+    }
+    return (await res.json()) as T;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function resolveCityGeo(
+  city: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<CityPreset> {
+  const cleaned = city.trim().replace(/[市省区县]$/, "");
+  const alias =
+    CITY_GEO_ALIASES[cleaned] ?? CITY_GEO_ALIASES[cleaned.toLowerCase()];
+  if (alias) return alias;
+
+  const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(
+    cleaned,
+  )}&count=1&language=zh&format=json`;
+  const data = await fetchJsonWithTimeout<{
+    results?: Array<{ name: string; latitude: number; longitude: number }>;
+  }>(url, {}, 5000, fetchImpl);
+  const first = data.results?.[0];
+  if (!first) {
+    throw new Error(`未找到城市「${city}」的地理坐标`);
+  }
+  return {
+    name: first.name,
+    lat: first.latitude,
+    lng: first.longitude,
+  };
+}
+
+/**
+ * Fetches live real-time weather & 3-day forecast.
+ * Priority: AMap Weather (if amapKey set and mainland city) -> Open-Meteo (zero-key global).
+ */
+export async function fetchLiveWeather(
+  params: {
+    city: string;
+    lat?: number;
+    lng?: number;
+    credentials?: ConnectorCredentials;
+    fetchImpl?: typeof fetch;
+  },
+): Promise<LiveWeatherResponse> {
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const creds = resolveConnectorCredentials(params.credentials);
+  const cityText = params.city.trim() || "台北";
+
+  let lat = params.lat;
+  let lng = params.lng;
+  let resolvedName = cityText;
+  let amapCity: string | undefined;
+
+  if (lat === undefined || lng === undefined) {
+    const preset = await resolveCityGeo(cityText, fetchImpl);
+    lat = preset.lat;
+    lng = preset.lng;
+    resolvedName = preset.name;
+    amapCity = preset.amapCity;
+  }
+
+  // Optional Tier 1: AMap Weather when key is explicitly configured for a mainland China city
+  if (creds.amapKey && amapCity) {
+    try {
+      const amapLiveUrl = `https://restapi.amap.com/v3/weather/weatherInfo?key=${encodeURIComponent(
+        creds.amapKey,
+      )}&city=${encodeURIComponent(amapCity)}&extensions=base`;
+      const amapForecastUrl = `https://restapi.amap.com/v3/weather/weatherInfo?key=${encodeURIComponent(
+        creds.amapKey,
+      )}&city=${encodeURIComponent(amapCity)}&extensions=all`;
+
+      const [liveData, forecastData] = await Promise.all([
+        fetchJsonWithTimeout<{
+          status: string;
+          lives?: Array<{
+            city: string;
+            weather: string;
+            temperature: string;
+            humidity: string;
+            windpower: string;
+            reporttime: string;
+          }>;
+        }>(amapLiveUrl, {}, 4500, fetchImpl),
+        fetchJsonWithTimeout<{
+          status: string;
+          forecasts?: Array<{
+            casts?: Array<{
+              date: string;
+              dayweather: string;
+              daytemp: string;
+              nighttemp: string;
+            }>;
+          }>;
+        }>(amapForecastUrl, {}, 4500, fetchImpl),
+      ]);
+
+      const live = liveData.status === "1" ? liveData.lives?.[0] : undefined;
+      if (live) {
+        const tempC = Number(live.temperature) || 20;
+        const humidityPct = Number(live.humidity) || 60;
+        const rainWarning = /雨|雪|雷/.test(live.weather);
+        const precipProbPct = rainWarning ? 75 : /阴|多云/.test(live.weather) ? 25 : 10;
+        const casts = forecastData.forecasts?.[0]?.casts ?? [];
+        const daily: LiveWeatherDay[] = casts.slice(0, 3).map((c) => ({
+          date: c.date,
+          minC: Number(c.nighttemp) || tempC - 4,
+          maxC: Number(c.daytemp) || tempC + 4,
+          condition: c.dayweather,
+          precipProbPct: /雨|雪|雷/.test(c.dayweather) ? 70 : 15,
+        }));
+        return {
+          city: cityText,
+          resolvedName: live.city || resolvedName,
+          lat,
+          lng,
+          provider: "amap",
+          providerLabel: "高德实况天气 API",
+          tempC,
+          feelsLikeC: tempC,
+          humidityPct,
+          windKmh: 12,
+          precipProbPct,
+          condition: live.weather,
+          rainWarning,
+          umbrellaAdvice: rainWarning
+            ? `高德实况「${live.weather}」，外出建议随身携带晴雨伞。`
+            : `高德实况「${live.weather}」，降水风险低，可轻装出行。`,
+          clothingAdvice: buildClothingAdvice(tempC, 12, rainWarning),
+          daily,
+          observedAt: live.reporttime || new Date().toISOString(),
+        };
+      }
+    } catch {
+      // Gracefully fall back to Open-Meteo
+    }
+  }
+
+  // Zero-Key Global Standard: Open-Meteo
+  const meteoUrl =
+    `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}` +
+    `&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code` +
+    `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max` +
+    `&forecast_days=3&timezone=auto`;
+
+  const meteo = await fetchJsonWithTimeout<{
+    current: {
+      time: string;
+      temperature_2m: number;
+      apparent_temperature: number;
+      relative_humidity_2m: number;
+      wind_speed_10m: number;
+      weather_code: number;
+    };
+    daily: {
+      time: string[];
+      weather_code: number[];
+      temperature_2m_max: number[];
+      temperature_2m_min: number[];
+      precipitation_probability_max: number[];
+    };
+  }>(meteoUrl, {}, 6000, fetchImpl);
+
+  const cur = meteo.current;
+  const wmo = wmoCodeToZh(cur.weather_code);
+  const daily: LiveWeatherDay[] = (meteo.daily?.time ?? []).slice(0, 3).map((d, i) => ({
+    date: d,
+    minC: Math.round(meteo.daily.temperature_2m_min[i] ?? cur.temperature_2m - 3),
+    maxC: Math.round(meteo.daily.temperature_2m_max[i] ?? cur.temperature_2m + 3),
+    condition: wmoCodeToZh(meteo.daily.weather_code[i] ?? cur.weather_code).label,
+    precipProbPct: Math.round(meteo.daily.precipitation_probability_max[i] ?? 0),
+  }));
+
+  const todayPrecip = daily[0]?.precipProbPct ?? (wmo.isRainy ? 70 : 10);
+  const rainWarning = wmo.isRainy || todayPrecip >= 40;
+
+  return {
+    city: cityText,
+    resolvedName,
+    lat,
+    lng,
+    provider: "open_meteo",
+    providerLabel: "Open-Meteo 实时气象 API",
+    tempC: Number(cur.temperature_2m.toFixed(1)),
+    feelsLikeC: Number(cur.apparent_temperature.toFixed(1)),
+    humidityPct: Math.round(cur.relative_humidity_2m),
+    windKmh: Number(cur.wind_speed_10m.toFixed(1)),
+    precipProbPct: todayPrecip,
+    condition: wmo.label,
+    rainWarning,
+    umbrellaAdvice: rainWarning
+      ? `今日降水概率约 ${todayPrecip}%（${wmo.label}），强烈建议携带折伞或防风防水外层。`
+      : `当前「${wmo.label}」，降水概率仅 ${todayPrecip}%，一般无需带伞。`,
+    clothingAdvice: buildClothingAdvice(cur.apparent_temperature, cur.wind_speed_10m, rainWarning),
+    daily,
+    observedAt: cur.time || new Date().toISOString(),
+  };
+}
+
+/**
+ * Searches real nearby or city POIs / shops / cafes / restaurants / landmarks.
+ * Tier 1: Dianping/Meituan enterprise proxy (if DIANPING_PROXY_URL set)
+ * Tier 2: AMap POI v3 with extensions=all (real rating + avg cost + GCJ-02->WGS84)
+ * Tier 3: Zero-key OpenStreetMap Nominatim real POI search
+ */
+export async function fetchLivePlaces(params: {
+  query: string;
+  city?: string;
+  lat?: number;
+  lng?: number;
+  limit?: number;
+  credentials?: ConnectorCredentials;
+  fetchImpl?: typeof fetch;
+}): Promise<LivePlacesResponse> {
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const creds = resolveConnectorCredentials(params.credentials);
+  const query = params.query.trim();
+  const limit = Math.min(8, Math.max(1, params.limit ?? 5));
+  const fetchedAt = new Date().toISOString();
+
+  if (!query) {
+    return {
+      query: "",
+      city: params.city,
+      provider: "osm",
+      providerLabel: "OpenStreetMap POI",
+      places: [],
+      fetchedAt,
+    };
+  }
+
+  // Tier 1: Enterprise Dianping / Meituan proxy adapter
+  if (creds.dianpingProxyUrl) {
+    try {
+      const target = new URL(creds.dianpingProxyUrl);
+      target.searchParams.set("q", query);
+      if (params.city) target.searchParams.set("city", params.city);
+      if (params.lat !== undefined && params.lng !== undefined) {
+        target.searchParams.set("lat", String(params.lat));
+        target.searchParams.set("lng", String(params.lng));
+      }
+      target.searchParams.set("limit", String(limit));
+
+      const data = await fetchJsonWithTimeout<{
+        places?: Array<{
+          id?: string;
+          name: string;
+          address?: string;
+          category?: string;
+          lat: number;
+          lng: number;
+          rating?: string | number;
+          cost?: string | number;
+          tel?: string;
+        }>;
+      }>(
+        target.toString(),
+        {
+          headers: creds.dianpingApiKey
+            ? { Authorization: `Bearer ${creds.dianpingApiKey}` }
+            : undefined,
+        },
+        5000,
+        fetchImpl,
+      );
+
+      if (Array.isArray(data.places) && data.places.length > 0) {
+        return {
+          query,
+          city: params.city,
+          provider: "dianping_proxy",
+          providerLabel: "大众点评/美团企业代理 API",
+          places: data.places.slice(0, limit).map((p, idx) => ({
+            id: p.id || `dp-${idx}`,
+            name: p.name,
+            address: p.address || "",
+            category: p.category || "商户",
+            lat: Number(p.lat),
+            lng: Number(p.lng),
+            rating: p.rating !== undefined ? String(p.rating) : undefined,
+            cost: p.cost !== undefined ? `¥${p.cost}/人` : undefined,
+            tel: p.tel,
+            distanceM:
+              params.lat !== undefined && params.lng !== undefined
+                ? Math.round(haversineKm(params.lat, params.lng, p.lat, p.lng) * 1000)
+                : undefined,
+            source: "dianping_proxy",
+            sourceLabel: "大众点评",
+          })),
+          fetchedAt,
+        };
+      }
+    } catch {
+      // Fall through to AMap or OSM
+    }
+  }
+
+  // Tier 2: AMap POI v3 (official Gaode Web Service with real rating & avg cost)
+  if (creds.amapKey) {
+    try {
+      const useAround = params.lat !== undefined && params.lng !== undefined;
+      let amapUrl: string;
+      if (useAround) {
+        const gcj = wgs84ToGcj02(params.lat!, params.lng!);
+        amapUrl =
+          `https://restapi.amap.com/v3/place/around?key=${encodeURIComponent(creds.amapKey)}` +
+          `&location=${gcj.lng.toFixed(6)},${gcj.lat.toFixed(6)}&keywords=${encodeURIComponent(query)}` +
+          `&radius=8000&offset=${limit}&extensions=all`;
+      } else {
+        amapUrl =
+          `https://restapi.amap.com/v3/place/text?key=${encodeURIComponent(creds.amapKey)}` +
+          `&keywords=${encodeURIComponent(query)}` +
+          (params.city ? `&city=${encodeURIComponent(params.city)}` : "") +
+          `&offset=${limit}&extensions=all`;
+      }
+
+      const data = await fetchJsonWithTimeout<{
+        status: string;
+        pois?: Array<{
+          id: string;
+          name: string;
+          type?: string;
+          address?: string | string[];
+          location?: string;
+          tel?: string | string[];
+          distance?: string | string[];
+          biz_ext?: {
+            rating?: string | string[];
+            cost?: string | string[];
+          };
+        }>;
+      }>(amapUrl, {}, 5500, fetchImpl);
+
+      if (data.status === "1" && Array.isArray(data.pois) && data.pois.length > 0) {
+        const places: LivePlaceResult[] = [];
+        for (const poi of data.pois.slice(0, limit)) {
+          const [lngStr, latStr] = (poi.location || "").split(",");
+          const gcjLat = Number(latStr);
+          const gcjLng = Number(lngStr);
+          if (!Number.isFinite(gcjLat) || !Number.isFinite(gcjLng)) continue;
+          const wgs = gcj02ToWgs84(gcjLat, gcjLng);
+          const ratingRaw = Array.isArray(poi.biz_ext?.rating)
+            ? poi.biz_ext?.rating[0]
+            : poi.biz_ext?.rating;
+          const costRaw = Array.isArray(poi.biz_ext?.cost)
+            ? poi.biz_ext?.cost[0]
+            : poi.biz_ext?.cost;
+          const addrRaw = Array.isArray(poi.address) ? poi.address[0] : poi.address;
+          const telRaw = Array.isArray(poi.tel) ? poi.tel[0] : poi.tel;
+          const distRaw = Array.isArray(poi.distance) ? poi.distance[0] : poi.distance;
+
+          places.push({
+            id: poi.id || `amap-${places.length}`,
+            name: poi.name,
+            address: addrRaw || params.city || "",
+            category: (poi.type || "POI").split(";").slice(-1)[0] || "POI",
+            lat: wgs.lat,
+            lng: wgs.lng,
+            rating: ratingRaw && ratingRaw !== "[]" ? `${ratingRaw}分` : undefined,
+            cost: costRaw && costRaw !== "[]" ? `人均 ¥${Math.round(Number(costRaw))}` : undefined,
+            tel: telRaw && telRaw !== "[]" ? telRaw : undefined,
+            distanceM:
+              distRaw && Number.isFinite(Number(distRaw))
+                ? Math.round(Number(distRaw))
+                : params.lat !== undefined && params.lng !== undefined
+                  ? Math.round(haversineKm(params.lat, params.lng, wgs.lat, wgs.lng) * 1000)
+                  : undefined,
+            source: "amap",
+            sourceLabel: "高德 POI",
+          });
+        }
+
+        if (places.length > 0) {
+          return {
+            query,
+            city: params.city,
+            provider: "amap",
+            providerLabel: "高德地图 POI API",
+            places,
+            fetchedAt,
+          };
+        }
+      }
+    } catch {
+      // Fall back to OSM Nominatim
+    }
+  }
+
+  // Tier 3: Zero-Key OpenStreetMap Nominatim search
+  type NominatimItem = {
+    place_id: number;
+    name?: string;
+    display_name: string;
+    lat: string;
+    lon: string;
+    category?: string;
+    type?: string;
+    address?: Record<string, string>;
+  };
+
+  const runNominatim = async (bounded: boolean): Promise<NominatimItem[]> => {
+    const searchText =
+      params.city && !query.includes(params.city) ? `${params.city} ${query}` : query;
+    const url = new URL("https://nominatim.openstreetmap.org/search");
+    url.searchParams.set("q", bounded && params.lat !== undefined ? query : searchText);
+    url.searchParams.set("format", "jsonv2");
+    url.searchParams.set("addressdetails", "1");
+    url.searchParams.set("limit", String(limit));
+    url.searchParams.set("accept-language", "zh-CN,zh,en");
+    if (params.lat !== undefined && params.lng !== undefined) {
+      const dLng = 0.14;
+      const dLat = 0.12;
+      url.searchParams.set(
+        "viewbox",
+        `${(params.lng - dLng).toFixed(4)},${(params.lat + dLat).toFixed(4)},${(
+          params.lng + dLng
+        ).toFixed(4)},${(params.lat - dLat).toFixed(4)}`,
+      );
+      if (bounded) {
+        url.searchParams.set("bounded", "1");
+      }
+    }
+    return fetchJsonWithTimeout<NominatimItem[]>(url.toString(), {}, 6000, fetchImpl);
+  };
+
+  let items =
+    params.lat !== undefined && params.lng !== undefined
+      ? await runNominatim(true)
+      : await runNominatim(false);
+
+  if (items.length === 0 && params.lat !== undefined && params.lng !== undefined) {
+    items = await runNominatim(false);
+  }
+
+  const places: LivePlaceResult[] = items.slice(0, limit).map((item) => {
+    const lat = Number(item.lat);
+    const lng = Number(item.lon);
+    const shortName = item.name?.trim() || item.display_name.split(",")[0].trim();
+    const shortAddr = item.display_name
+      .split(",")
+      .slice(1, 4)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .join(" · ");
+
+    return {
+      id: `osm-${item.place_id}`,
+      name: shortName,
+      address: shortAddr || item.display_name,
+      category: item.type || item.category || "地标",
+      lat: Number(lat.toFixed(6)),
+      lng: Number(lng.toFixed(6)),
+      distanceM:
+        params.lat !== undefined && params.lng !== undefined
+          ? Math.round(haversineKm(params.lat, params.lng, lat, lng) * 1000)
+          : undefined,
+      source: "osm",
+      sourceLabel: "OSM 真实地标",
+    };
+  });
+
+  return {
+    query,
+    city: params.city,
+    provider: "osm",
+    providerLabel: "OpenStreetMap Nominatim (免 Key)",
+    places,
+    fetchedAt,
+    note: creds.amapKey
+      ? undefined
+      : "当前使用免 Key 开放地理数据；在「模型与数据源配置」填入高德 Web Key 即可解锁国内商户评分与人均消费。",
+  };
+}
+
+/**
+ * Computes real road-network routing geometry, distance (km), and ETA (min).
+ * Tier 1: AMap Direction v3 (driving/walking) when amapKey is configured.
+ * Tier 2: Zero-key OSRM Public Router (driving/foot/bike) with real road polyline.
+ */
+export async function fetchLiveRoute(params: {
+  points: Array<{ lat: number; lng: number }>;
+  mode?: RouteTravelMode;
+  credentials?: ConnectorCredentials;
+  fetchImpl?: typeof fetch;
+}): Promise<LiveRouteResponse> {
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const creds = resolveConnectorCredentials(params.credentials);
+  const mode: RouteTravelMode = params.mode ?? "driving";
+  const points = params.points.filter(
+    (p) => Number.isFinite(p.lat) && Number.isFinite(p.lng),
+  );
+  if (points.length < 2) {
+    throw new Error("路径规划至少需要 2 个有效经纬度点位");
+  }
+  const fetchedAt = new Date().toISOString();
+
+  // Tier 1: AMap Direction v3 when key is set (driving or walking)
+  if (creds.amapKey && mode !== "cycling") {
+    try {
+      const gcjPts = points.map((p) => wgs84ToGcj02(p.lat, p.lng));
+      const origin = `${gcjPts[0].lng.toFixed(6)},${gcjPts[0].lat.toFixed(6)}`;
+      const destination = `${gcjPts[gcjPts.length - 1].lng.toFixed(6)},${gcjPts[
+        gcjPts.length - 1
+      ].lat.toFixed(6)}`;
+      const waypoints =
+        gcjPts.length > 2
+          ? gcjPts
+              .slice(1, -1)
+              .map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`)
+              .join(";")
+          : "";
+
+      const endpoint = mode === "walking" ? "walking" : "driving";
+      const amapUrl =
+        `https://restapi.amap.com/v3/direction/${endpoint}?key=${encodeURIComponent(
+          creds.amapKey,
+        )}&origin=${origin}&destination=${destination}` +
+        (waypoints && mode === "driving" ? `&waypoints=${waypoints}` : "");
+
+      const data = await fetchJsonWithTimeout<{
+        status: string;
+        route?: {
+          paths?: Array<{
+            distance: string;
+            duration: string;
+            steps?: Array<{ polyline?: string }>;
+          }>;
+        };
+      }>(amapUrl, {}, 6000, fetchImpl);
+
+      const path = data.status === "1" ? data.route?.paths?.[0] : undefined;
+      if (path) {
+        const rawPolyline: Array<{ lat: number; lng: number }> = [];
+        for (const step of path.steps ?? []) {
+          for (const pair of (step.polyline || "").split(";")) {
+            const [lngStr, latStr] = pair.split(",");
+            const lat = Number(latStr);
+            const lng = Number(lngStr);
+            if (Number.isFinite(lat) && Number.isFinite(lng)) {
+              rawPolyline.push(gcj02ToWgs84(lat, lng));
+            }
+          }
+        }
+        const distanceKm = Number((Number(path.distance) / 1000).toFixed(1));
+        const durationMin = Math.max(1, Math.round(Number(path.duration) / 60));
+        return {
+          mode,
+          provider: "amap",
+          providerLabel: "高德地图实时路网 API",
+          distanceKm,
+          durationMin,
+          legs: [{ distanceKm, durationMin }],
+          polyline:
+            rawPolyline.length >= 2 ? downsamplePolyline(rawPolyline, 90) : points,
+          fetchedAt,
+        };
+      }
+    } catch {
+      // Fall back to OSRM
+    }
+  }
+
+  // Tier 2: Zero-key OSRM public router
+  const profile =
+    mode === "walking" ? "foot" : mode === "cycling" ? "bike" : "driving";
+  const coordPath = points
+    .map((p) => `${p.lng.toFixed(5)},${p.lat.toFixed(5)}`)
+    .join(";");
+  const osrmUrl = `https://router.project-osrm.org/route/v1/${profile}/${coordPath}?overview=full&geometries=geojson`;
+
+  const data = await fetchJsonWithTimeout<{
+    code: string;
+    routes?: Array<{
+      distance: number;
+      duration: number;
+      legs?: Array<{ distance: number; duration: number }>;
+      geometry?: { coordinates?: Array<[number, number]> };
+    }>;
+  }>(osrmUrl, {}, 6500, fetchImpl);
+
+  const route = data.code === "Ok" ? data.routes?.[0] : undefined;
+  if (!route) {
+    throw new Error("真实路网服务暂未返回可行路径");
+  }
+
+  const rawCoords = (route.geometry?.coordinates ?? []).map(([lng, lat]) => ({
+    lat: Number(lat.toFixed(6)),
+    lng: Number(lng.toFixed(6)),
+  }));
+
+  const distanceKm = Number((route.distance / 1000).toFixed(1));
+  // OSRM public server defaults all profiles to car speed on router.project-osrm.org;
+  // normalize realistic walking (~4.8 km/h) and cycling (~15 km/h) ETAs when needed.
+  const durationMin =
+    mode === "walking"
+      ? Math.max(1, Math.round((distanceKm / 4.8) * 60))
+      : mode === "cycling"
+        ? Math.max(1, Math.round((distanceKm / 15) * 60))
+        : Math.max(1, Math.round(route.duration / 60));
+
+  const legs = (route.legs ?? []).map((l) => {
+    const legKm = Number((l.distance / 1000).toFixed(1));
+    const legMin =
+      mode === "walking"
+        ? Math.max(1, Math.round((legKm / 4.8) * 60))
+        : mode === "cycling"
+          ? Math.max(1, Math.round((legKm / 15) * 60))
+          : Math.max(1, Math.round(l.duration / 60));
+    return { distanceKm: legKm, durationMin: legMin };
+  });
+
+  return {
+    mode,
+    provider: "osrm",
+    providerLabel: "OSRM 真实道路导航 (免 Key)",
+    distanceKm,
+    durationMin,
+    legs,
+    polyline:
+      rawCoords.length >= 2 ? downsamplePolyline(rawCoords, 90) : points,
+    fetchedAt,
+  };
+}
+
+const fxCache = new Map<string, { expiresAt: number; data: LiveFxResponse }>();
+
+/**
+ * Fetches live real-time foreign exchange rates (zero API key, 15-minute in-memory cache).
+ */
+export async function fetchLiveFx(params?: {
+  base?: string;
+  fetchImpl?: typeof fetch;
+}): Promise<LiveFxResponse> {
+  const base = (params?.base ?? "CNY").toUpperCase().replace(/[^A-Z]/g, "") || "CNY";
+  const cached = fxCache.get(base);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  const fetchImpl = params?.fetchImpl ?? fetch;
+  const url = `https://open.er-api.com/v6/latest/${encodeURIComponent(base)}`;
+  const raw = await fetchJsonWithTimeout<{
+    result: string;
+    time_last_update_utc?: string;
+    rates?: Record<string, number>;
+  }>(url, {}, 5000, fetchImpl);
+
+  if (raw.result !== "success" || !raw.rates) {
+    throw new Error("实时汇率服务返回异常");
+  }
+
+  const pickedKeys = ["CNY", "USD", "JPY", "TWD", "HKD", "EUR", "GBP", "KRW", "SGD"];
+  const rates: Record<string, number> = {};
+  for (const k of pickedKeys) {
+    if (typeof raw.rates[k] === "number") {
+      rates[k] = Number(raw.rates[k].toFixed(4));
+    }
+  }
+
+  const data: LiveFxResponse = {
+    base,
+    provider: "open_er_api",
+    providerLabel: "Open Exchange Rates 实时汇率 (免 Key)",
+    rates,
+    updatedAt: raw.time_last_update_utc || new Date().toISOString(),
+  };
+
+  fxCache.set(base, { expiresAt: Date.now() + 15 * 60 * 1000, data });
+  return data;
+}

@@ -2,13 +2,21 @@
 
 import { useMemo, useRef, useState } from "react";
 import {
+  Bike,
+  Car,
   Compass,
+  Footprints,
+  Loader2,
   LocateFixed,
   MapPin,
   Minus,
   Navigation,
   Plus,
+  PlusCircle,
   Route,
+  Search,
+  Star,
+  X,
 } from "lucide-react";
 import {
   computeScaleBar,
@@ -16,6 +24,15 @@ import {
   type MapStopInput,
   type MapWaterFeatureInput,
 } from "@/lib/runtime/map-projection";
+import {
+  fetchClientPlaces,
+  fetchClientRoute,
+} from "@/lib/connectors/client-tools";
+import type {
+  LivePlaceResult,
+  LiveRouteResponse,
+  RouteTravelMode,
+} from "@/lib/connectors/types";
 import type { PreviewDeviceMode } from "@/lib/catalog/hardware";
 
 interface InteractiveMap2DProps {
@@ -31,6 +48,8 @@ const VIEW_H = 236;
 const MIN_ZOOM = 0.85;
 const MAX_ZOOM = 2.8;
 
+type MapRouteDisplayMode = "direct" | RouteTravelMode;
+
 function formatCoord(lat?: number, lng?: number): string | null {
   if (lat === undefined || lng === undefined) return null;
   const ns = lat >= 0 ? "N" : "S";
@@ -38,9 +57,6 @@ function formatCoord(lat?: number, lng?: number): string | null {
   return `${Math.abs(lat).toFixed(3)}°${ns}, ${Math.abs(lng).toFixed(3)}°${ew}`;
 }
 
-/**
- * Builds a gentle rounded SVG path connecting projected route stops.
- */
 function buildRoutePath(points: Array<{ px: number; py: number }>): string {
   if (points.length === 0) return "";
   if (points.length === 1) return `M ${points[0].px} ${points[0].py}`;
@@ -60,6 +76,13 @@ function buildRoutePath(points: Array<{ px: number; py: number }>): string {
   return cmds.join(" ");
 }
 
+function buildPolylinePath(points: Array<{ px: number; py: number }>): string {
+  if (points.length < 2) return "";
+  return points
+    .map((p, idx) => `${idx === 0 ? "M" : "L"} ${p.px} ${p.py}`)
+    .join(" ");
+}
+
 export function InteractiveMap2D({
   centerLabel = "2D 空间动线",
   stops,
@@ -70,22 +93,107 @@ export function InteractiveMap2D({
   const isGlasses = device === "glasses";
   const isMobile = device === "mobile";
 
+  const baseRouteKey = useMemo(
+    () => stops.map((s) => `${s.order}:${s.name}`).join("|"),
+    [stops],
+  );
+
+  // User-added real POI stops (scoped to current baseRouteKey so switching days resets cleanly)
+  const [addedStopsState, setAddedStopsState] = useState<{
+    routeKey: string;
+    items: MapStopInput[];
+  }>({ routeKey: baseRouteKey, items: [] });
+
+  const extraStops = useMemo(
+    () =>
+      addedStopsState.routeKey === baseRouteKey ? addedStopsState.items : [],
+    [addedStopsState, baseRouteKey],
+  );
+
+  const effectiveStops = useMemo<MapStopInput[]>(() => {
+    if (extraStops.length === 0) return stops;
+    return [
+      ...stops,
+      ...extraStops.map((s, i) => ({
+        ...s,
+        order: stops.length + i + 1,
+      })),
+    ];
+  }, [stops, extraStops]);
+
+  const routeKey = useMemo(
+    () => effectiveStops.map((s) => `${s.order}:${s.name}`).join("|"),
+    [effectiveStops],
+  );
+
+  // Live Road Route state (AMap Direction / OSRM)
+  const [routeModeState, setRouteModeState] = useState<{
+    routeKey: string;
+    mode: MapRouteDisplayMode;
+    data: LiveRouteResponse | null;
+    loading: boolean;
+    error: string | null;
+  }>({
+    routeKey,
+    mode: "direct",
+    data: null,
+    loading: false,
+    error: null,
+  });
+
+  const activeRouteMode =
+    routeModeState.routeKey === routeKey ? routeModeState.mode : "direct";
+  const liveRoute =
+    routeModeState.routeKey === routeKey ? routeModeState.data : null;
+  const routeLoading =
+    routeModeState.routeKey === routeKey && routeModeState.loading;
+  const routeError =
+    routeModeState.routeKey === routeKey ? routeModeState.error : null;
+
+  // Live Nearby POI Search state (Dianping proxy / AMap POI / OSM Nominatim)
+  const [poiQuery, setPoiQuery] = useState("");
+  const [poiState, setPoiState] = useState<{
+    routeKey: string;
+    loading: boolean;
+    error: string | null;
+    providerLabel: string | null;
+    note: string | null;
+    results: LivePlaceResult[];
+  }>({
+    routeKey: baseRouteKey,
+    loading: false,
+    error: null,
+    providerLabel: null,
+    note: null,
+    results: [],
+  });
+
+  const poiResults = useMemo(
+    () => (poiState.routeKey === baseRouteKey ? poiState.results : []),
+    [poiState, baseRouteKey],
+  );
+  const poiLoading = poiState.routeKey === baseRouteKey && poiState.loading;
+  const poiError = poiState.routeKey === baseRouteKey ? poiState.error : null;
+  const poiProviderLabel =
+    poiState.routeKey === baseRouteKey ? poiState.providerLabel : null;
+
   const projection = useMemo(
     () =>
-      projectMapStops(stops, {
+      projectMapStops(effectiveStops, {
         width: VIEW_W,
         height: VIEW_H,
         paddingX: 68,
         paddingY: 38,
         waterFeatures,
+        roadPolyline: liveRoute?.polyline,
+        extraPois: poiResults.map((p) => ({
+          id: p.id,
+          name: p.name,
+          lat: p.lat,
+          lng: p.lng,
+        })),
       }),
-    [stops, waterFeatures],
-  );
-
-  // Track selection by stop key so changing tabs/days resets gracefully without setState-in-effect
-  const routeKey = useMemo(
-    () => projection.stops.map((s) => `${s.order}:${s.name}`).join("|"),
-    [projection.stops],
+    [effectiveStops, waterFeatures, liveRoute, poiResults],
   );
 
   const [selection, setSelection] = useState<{
@@ -122,13 +230,13 @@ export function InteractiveMap2D({
     () => computeScaleBar(projection.kmPerUnit, zoom, 56),
     [projection.kmPerUnit, zoom],
   );
-  const fullRoutePath = useMemo(
-    () => buildRoutePath(projection.stops),
-    [projection.stops],
-  );
+  const fullRoutePath = useMemo(() => {
+    if (projection.roadPolyline.length >= 2) {
+      return buildPolylinePath(projection.roadPolyline);
+    }
+    return buildRoutePath(projection.stops);
+  }, [projection.roadPolyline, projection.stops]);
 
-  // Determine whether route is predominantly north-south (vertical) vs east-west (horizontal)
-  // so labels automatically stagger left/right on vertical corridors and top/bottom on horizontal routes.
   const isPredominantlyVertical = useMemo(() => {
     if (projection.stops.length < 2) return false;
     const xs = projection.stops.map((s) => s.px);
@@ -137,6 +245,111 @@ export function InteractiveMap2D({
     const spanY = Math.max(...ys) - Math.min(...ys);
     return spanY > spanX * 1.15;
   }, [projection.stops]);
+
+  const handleSelectTravelMode = async (mode: MapRouteDisplayMode) => {
+    if (mode === "direct") {
+      setRouteModeState({
+        routeKey,
+        mode: "direct",
+        data: null,
+        loading: false,
+        error: null,
+      });
+      return;
+    }
+    const geoPoints = projection.stops
+      .filter((s) => s.lat !== undefined && s.lng !== undefined)
+      .map((s) => ({ lat: s.lat!, lng: s.lng! }));
+    if (geoPoints.length < 2) return;
+
+    setRouteModeState({
+      routeKey,
+      mode,
+      data: liveRoute,
+      loading: true,
+      error: null,
+    });
+    try {
+      const { data } = await fetchClientRoute({ points: geoPoints, mode });
+      setRouteModeState({
+        routeKey,
+        mode,
+        data,
+        loading: false,
+        error: null,
+      });
+    } catch (err) {
+      setRouteModeState({
+        routeKey,
+        mode: "direct",
+        data: null,
+        loading: false,
+        error: err instanceof Error ? err.message : "路网查询失败",
+      });
+    }
+  };
+
+  const handleSearchPois = async (keywordInput?: string) => {
+    const q = (keywordInput ?? poiQuery).trim();
+    if (!q) return;
+    if (keywordInput !== undefined) {
+      setPoiQuery(keywordInput);
+    }
+    const anchor = activeStop ?? projection.stops[0];
+    setPoiState({
+      routeKey: baseRouteKey,
+      loading: true,
+      error: null,
+      providerLabel: null,
+      note: null,
+      results: poiResults,
+    });
+    try {
+      const { data } = await fetchClientPlaces({
+        query: q,
+        city: centerLabel.replace(/2D|动线|环湖|市区|路线|地图/g, "").trim() || undefined,
+        lat: anchor?.lat,
+        lng: anchor?.lng,
+        limit: 4,
+      });
+      setPoiState({
+        routeKey: baseRouteKey,
+        loading: false,
+        error: data.places.length === 0 ? `附近暂未搜到「${q}」` : null,
+        providerLabel: data.providerLabel,
+        note: data.note ?? null,
+        results: data.places,
+      });
+    } catch (err) {
+      setPoiState({
+        routeKey: baseRouteKey,
+        loading: false,
+        error: err instanceof Error ? err.message : "周边搜索失败",
+        providerLabel: null,
+        note: null,
+        results: [],
+      });
+    }
+  };
+
+  const handleAddPoiToRoute = (place: LivePlaceResult) => {
+    const alreadyExists = effectiveStops.some((s) => s.name === place.name);
+    if (alreadyExists) return;
+    const nextItem: MapStopInput = {
+      order: effectiveStops.length + 1,
+      name: place.name,
+      area: place.rating ? `${place.category} · ${place.rating}` : place.category,
+      lat: place.lat,
+      lng: place.lng,
+      note: [place.cost, place.address].filter(Boolean).join(" · ") || place.sourceLabel,
+    };
+    const nextExtras = [...extraStops, nextItem];
+    setAddedStopsState({ routeKey: baseRouteKey, items: nextExtras });
+    const nextKey = [...effectiveStops, nextItem]
+      .map((s, idx) => `${idx + 1}:${s.name}`)
+      .join("|");
+    setSelection({ routeKey: nextKey, index: effectiveStops.length });
+  };
 
   const updateZoom = (delta: number) => {
     setViewport((prev) => {
@@ -248,16 +461,22 @@ export function InteractiveMap2D({
             className={`rounded-full px-1.5 py-0.5 font-mono text-[9.5px] ${
               isGlasses
                 ? "border border-emerald-400/30 bg-emerald-950/60 text-emerald-300"
-                : projection.mode === "geo"
-                  ? "border border-emerald-200 bg-emerald-50 text-emerald-700"
-                  : "border border-[var(--border-hairline)] bg-white text-[var(--ink-muted)]"
+                : liveRoute
+                  ? "border border-emerald-300 bg-emerald-50 text-emerald-700"
+                  : projection.mode === "geo"
+                    ? "border border-emerald-200 bg-emerald-50/70 text-emerald-700"
+                    : "border border-[var(--border-hairline)] bg-white text-[var(--ink-muted)]"
             }`}
           >
-            {projection.mode === "geo"
-              ? "2D 经纬度投影"
-              : projection.mode === "planar"
-                ? "2D 平面坐标"
-                : "2D 空间动线"}
+            {liveRoute
+              ? liveRoute.provider === "amap"
+                ? "高德真实路网"
+                : "OSRM 真实路网"
+              : projection.mode === "geo"
+                ? "2D 经纬度投影"
+                : projection.mode === "planar"
+                  ? "2D 平面坐标"
+                  : "2D 空间动线"}
           </span>
         </div>
 
@@ -267,7 +486,17 @@ export function InteractiveMap2D({
           }`}
         >
           <span>共 {projection.stops.length} 站</span>
-          {projection.totalKm !== null && projection.totalKm > 0 ? (
+          {liveRoute ? (
+            <span
+              data-map-live-route-summary="true"
+              className={`inline-flex items-center gap-1 font-semibold ${
+                isGlasses ? "text-emerald-200" : "text-[#047857]"
+              }`}
+            >
+              <Route className="h-3 w-3" />
+              {liveRoute.distanceKm} km · 约 {liveRoute.durationMin} 分钟
+            </span>
+          ) : projection.totalKm !== null && projection.totalKm > 0 ? (
             <span
               className={`inline-flex items-center gap-0.5 font-semibold ${
                 isGlasses ? "text-emerald-200" : "text-[var(--ink-primary)]"
@@ -280,7 +509,61 @@ export function InteractiveMap2D({
         </div>
       </div>
 
-      {/* Unified Apple Maps Container: 2D Canvas + Docked Bottom Detail Sheet (zero pin occlusion) */}
+      {/* Live Road-Network Mode Bar (geo mode only, >=2 stops) */}
+      {projection.mode === "geo" && projection.stops.length >= 2 && !isGlasses ? (
+        <div
+          className="flex flex-wrap items-center justify-between gap-1.5"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] p-0.5 text-[10.5px]">
+            {(
+              [
+                { id: "direct", label: "直线", icon: Route },
+                { id: "driving", label: "驾车路网", icon: Car },
+                { id: "cycling", label: "骑行", icon: Bike },
+                { id: "walking", label: "步行", icon: Footprints },
+              ] as const
+            ).map((opt) => {
+              const Icon = opt.icon;
+              const active = activeRouteMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-map-route-mode={opt.id}
+                  disabled={routeLoading}
+                  onClick={() => handleSelectTravelMode(opt.id)}
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
+                    active
+                      ? "bg-[var(--ink-primary)] text-white shadow-2xs"
+                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  {routeLoading && active ? (
+                    <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                  ) : (
+                    <Icon className="h-2.5 w-2.5" />
+                  )}
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+          {routeError ? (
+            <span className="text-[10px] text-amber-700">{routeError}</span>
+          ) : liveRoute ? (
+            <span className="font-mono text-[9.5px] text-emerald-700">
+              ● 实时路网几何已叠加
+            </span>
+          ) : (
+            <span className="text-[10px] text-[var(--ink-muted)]">
+              点驾车/骑行/步行拉取真实道路
+            </span>
+          )}
+        </div>
+      ) : null}
+
+      {/* Unified Apple Maps Container: 2D Canvas + Docked Bottom Detail Sheet */}
       <div
         className={`overflow-hidden rounded-xl border ${
           isGlasses
@@ -309,7 +592,11 @@ export function InteractiveMap2D({
                 <path
                   d="M 32 0 L 0 0 0 32"
                   fill="none"
-                  stroke={isGlasses ? "rgba(52, 211, 153, 0.11)" : "rgba(130, 146, 124, 0.16)"}
+                  stroke={
+                    isGlasses
+                      ? "rgba(52, 211, 153, 0.11)"
+                      : "rgba(130, 146, 124, 0.16)"
+                  }
                   strokeWidth="0.75"
                 />
               </pattern>
@@ -388,7 +675,7 @@ export function InteractiveMap2D({
                 </g>
               )}
 
-              {/* Projected real water bodies (e.g. Erhai Lake) */}
+              {/* Projected real water bodies */}
               {projection.waterFeatures.map((wf, idx) => {
                 const poly = wf.points.map((p) => `${p.px},${p.py}`).join(" ");
                 return (
@@ -416,9 +703,9 @@ export function InteractiveMap2D({
                 );
               })}
 
-              {/* Route Polyline Casing + Main Stroke */}
+              {/* Route Polyline (real AMap/OSRM road polyline when loaded, else smooth stop curve) */}
               {fullRoutePath ? (
-                <g>
+                <g data-map-road-geometry={projection.roadPolyline.length >= 2 ? "real" : "direct"}>
                   <path
                     d={fullRoutePath}
                     fill="none"
@@ -431,8 +718,8 @@ export function InteractiveMap2D({
                   <path
                     d={fullRoutePath}
                     fill="none"
-                    stroke={routeColor}
-                    strokeWidth="3"
+                    stroke={projection.roadPolyline.length >= 2 ? "#059669" : routeColor}
+                    strokeWidth={projection.roadPolyline.length >= 2 ? "3.4" : "3"}
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />
@@ -448,7 +735,35 @@ export function InteractiveMap2D({
                 </g>
               ) : null}
 
-              {/* Leg midpoint distance chips (only on long unobstructed segments >= 84 units) */}
+              {/* Live Searched Nearby POI Markers (amber) */}
+              {projection.extraPois.map((poi) => (
+                <g
+                  key={poi.id}
+                  data-map-extra-poi="true"
+                  transform={`translate(${poi.px}, ${poi.py})`}
+                >
+                  <circle
+                    r="6"
+                    fill="#f59e0b"
+                    stroke="#ffffff"
+                    strokeWidth="1.6"
+                  />
+                  <text
+                    x="9"
+                    y="3"
+                    fontSize="8.5"
+                    fontWeight="600"
+                    fill="#92400e"
+                    stroke="#ffffff"
+                    strokeWidth="3"
+                    paintOrder="stroke"
+                  >
+                    {poi.name.slice(0, 10)}
+                  </text>
+                </g>
+              ))}
+
+              {/* Leg midpoint distance chips */}
               {projection.stops.map((stop, idx) => {
                 if (idx === 0 || stop.legKm === null) return null;
                 const prev = projection.stops[idx - 1];
@@ -502,7 +817,7 @@ export function InteractiveMap2D({
                 );
               })}
 
-              {/* Interactive Map Pins + Smart Non-Colliding Halo Labels */}
+              {/* Interactive Map Pins */}
               {projection.stops.map((stop, idx) => {
                 const isSelected = idx === activeIndex;
                 const isLast =
@@ -515,7 +830,6 @@ export function InteractiveMap2D({
                 let textAnchor: "start" | "middle" | "end" = "middle";
 
                 if (isPredominantlyVertical) {
-                  // Alternate left / right for vertical corridors so labels never stack vertically
                   const placeLeft =
                     stop.px > VIEW_W - 98 ? true : stop.px < 98 ? false : idx % 2 === 0;
                   labelX = placeLeft ? -14 : 14;
@@ -550,9 +864,7 @@ export function InteractiveMap2D({
                         opacity={isGlasses ? "0.28" : "0.18"}
                       />
                     ) : null}
-
                     <circle r="17" fill="transparent" />
-
                     <circle
                       r={isSelected ? "10.5" : "8.5"}
                       fill={fill}
@@ -570,7 +882,6 @@ export function InteractiveMap2D({
                     >
                       {stop.order}
                     </text>
-
                     <text
                       x={labelX}
                       y={labelY}
@@ -615,7 +926,9 @@ export function InteractiveMap2D({
                   className={`h-1.5 border-x border-b ${
                     isGlasses ? "border-emerald-300" : "border-[#334155]"
                   }`}
-                  style={{ width: `${Math.max(22, Math.round(scaleBar.widthUnits * 0.56))}px` }}
+                  style={{
+                    width: `${Math.max(22, Math.round(scaleBar.widthUnits * 0.56))}px`,
+                  }}
                 />
                 <span className="font-mono text-[9.5px] font-semibold leading-none">
                   {scaleBar.label}
@@ -647,11 +960,7 @@ export function InteractiveMap2D({
             >
               <Plus className="h-3.5 w-3.5" />
             </button>
-            <div
-              className={`h-px w-full ${
-                isGlasses ? "bg-emerald-400/20" : "bg-black/8"
-              }`}
-            />
+            <div className={`h-px w-full ${isGlasses ? "bg-emerald-400/20" : "bg-black/8"}`} />
             <button
               type="button"
               data-map-action="zoom-out"
@@ -667,11 +976,7 @@ export function InteractiveMap2D({
             >
               <Minus className="h-3.5 w-3.5" />
             </button>
-            <div
-              className={`h-px w-full ${
-                isGlasses ? "bg-emerald-400/20" : "bg-black/8"
-              }`}
-            />
+            <div className={`h-px w-full ${isGlasses ? "bg-emerald-400/20" : "bg-black/8"}`} />
             <button
               type="button"
               data-map-action="reset-view"
@@ -690,7 +995,7 @@ export function InteractiveMap2D({
           </div>
         </div>
 
-        {/* Docked Active Stop Detail Sheet (clean hairline attachment, zero map occlusion) */}
+        {/* Docked Active Stop Detail Sheet */}
         {activeStop ? (
           <div
             data-map-callout="true"
@@ -808,6 +1113,150 @@ export function InteractiveMap2D({
           );
         })}
       </div>
+
+      {/* Live Nearby POI Search Bar (AMap POI / Dianping proxy / OSM Nominatim) */}
+      {projection.mode === "geo" && !isGlasses ? (
+        <div
+          className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] p-2"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center gap-1.5">
+            <div className="relative flex-1">
+              <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[var(--ink-muted)]" />
+              <input
+                type="text"
+                value={poiQuery}
+                data-map-poi-input="true"
+                onChange={(e) => setPoiQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleSearchPois();
+                  }
+                }}
+                placeholder="搜周边真实咖啡/美食/景点（高德/OSM）"
+                className="w-full rounded-md border border-[var(--border-hairline)] bg-white py-1 pr-2 pl-6.5 text-[11px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent-cobalt)] focus:outline-none"
+              />
+            </div>
+            <button
+              type="button"
+              data-map-poi-submit="true"
+              disabled={poiLoading || !poiQuery.trim()}
+              onClick={() => handleSearchPois()}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[var(--ink-primary)] px-2 py-1 text-[10.5px] font-medium text-white transition hover:opacity-90 disabled:opacity-45"
+            >
+              {poiLoading ? <Loader2 className="h-3 w-3 animate-spin" /> : "搜周边"}
+            </button>
+          </div>
+
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1">
+            <div className="flex flex-wrap items-center gap-1">
+              {(["咖啡", "餐厅", "景点"] as const).map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  data-map-poi-quick={tag}
+                  disabled={poiLoading}
+                  onClick={() => handleSearchPois(tag)}
+                  className="rounded-full border border-[var(--border-hairline)] bg-white px-2 py-0.5 text-[10px] text-[var(--ink-secondary)] transition hover:border-[var(--accent-cobalt)] hover:text-[var(--accent-cobalt)]"
+                >
+                  + 搜{tag}
+                </button>
+              ))}
+            </div>
+            {poiProviderLabel ? (
+              <div className="flex items-center gap-1 text-[9.5px] text-[var(--ink-muted)]">
+                <span className="font-mono text-amber-700">{poiProviderLabel}</span>
+                {poiResults.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPoiState({
+                        routeKey: baseRouteKey,
+                        loading: false,
+                        error: null,
+                        providerLabel: null,
+                        note: null,
+                        results: [],
+                      })
+                    }
+                    className="rounded p-0.5 hover:bg-black/5"
+                    aria-label="清除搜索结果"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+
+          {poiError ? (
+            <p className="mt-1.5 text-[10.5px] text-amber-700">{poiError}</p>
+          ) : null}
+
+          {poiResults.length > 0 ? (
+            <div
+              data-map-poi-results="true"
+              className="mt-2 flex flex-col gap-1.5"
+            >
+              {poiResults.map((place) => {
+                const added = effectiveStops.some((s) => s.name === place.name);
+                return (
+                  <div
+                    key={place.id}
+                    className="flex items-start justify-between gap-2 rounded-md border border-amber-200/80 bg-white px-2.5 py-1.5 text-[11px]"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+                        <span className="truncate font-semibold text-[var(--ink-primary)]">
+                          {place.name}
+                        </span>
+                        {place.rating ? (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1 py-0.5 font-mono text-[9.5px] font-semibold text-amber-700">
+                            <Star className="h-2.5 w-2.5 fill-amber-500 text-amber-500" />
+                            {place.rating}
+                          </span>
+                        ) : null}
+                        {place.cost ? (
+                          <span className="font-mono text-[9.5px] text-[var(--ink-secondary)]">
+                            {place.cost}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="mt-0.5 truncate text-[10px] text-[var(--ink-muted)]">
+                        {place.distanceM !== undefined
+                          ? `${
+                              place.distanceM >= 1000
+                                ? `${(place.distanceM / 1000).toFixed(1)}km`
+                                : `${place.distanceM}m`
+                            } · `
+                          : ""}
+                        {place.address || place.category}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      data-map-poi-add={place.id}
+                      disabled={added}
+                      onClick={() => handleAddPoiToRoute(place)}
+                      className={`inline-flex shrink-0 items-center gap-0.5 rounded-md border px-2 py-1 text-[10px] font-medium transition ${
+                        added
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                          : "border-[var(--accent-cobalt-border)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)] hover:bg-[var(--accent-cobalt)] hover:text-white"
+                      }`}
+                    >
+                      <PlusCircle className="h-3 w-3" />
+                      {added ? "已加入" : "加路线"}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -5,6 +5,7 @@ import {
 } from "@/lib/catalog/hardware";
 import { IntentResultSchema, type IntentResult } from "./intent";
 import { WidgetPlanResultSchema, type WidgetPlanResult } from "./widgets";
+import type { LiveDataSourceTrace } from "@/lib/connectors/types";
 import type { LayoutPlanResult } from "./layout";
 import type { DataTrackPayload, ThemePolish } from "./runtime";
 
@@ -111,6 +112,7 @@ export interface UiBlueprint {
   layoutPlan: LayoutPlanResult;
   dataTrack: DataTrackPayload;
   polish: ThemePolish;
+  liveDataSources?: LiveDataSourceTrace[];
   markdownSpec: string;
   integrity: IntegrityReport;
   telemetry: Record<StageName, StageTelemetry>;
@@ -176,6 +178,7 @@ export type PipelineStreamEvent =
       polish: ThemePolish;
       telemetry: StageTelemetry;
       polishTelemetry?: StageTelemetry;
+      liveDataSources?: LiveDataSourceTrace[];
     }
   | {
       type: "pipeline_complete";
@@ -208,4 +211,9 @@ export interface PublicStudioConfig {
     { thinkingMode: ThinkingMode; reasoningEffort?: ReasoningEffort }
   >;
   presets: ModelPreset[];
+  connectors?: {
+    amapConfigured: boolean;
+    dianpingConfigured: boolean;
+    zeroKeyApis: string[];
+  };
 }

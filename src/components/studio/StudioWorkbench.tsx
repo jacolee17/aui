@@ -51,6 +51,11 @@ import { WireframeCanvas } from "./WireframeCanvas";
 import { LiveUiRenderer } from "./LiveUiRenderer";
 import { CatalogDrawer } from "./CatalogDrawer";
 import { ArkSettingsModal } from "./ArkSettingsModal";
+import {
+  AMAP_KEY_STORAGE,
+  DIANPING_PROXY_STORAGE,
+  readBrowserConnectorHeaders,
+} from "@/lib/connectors/client-tools";
 
 const DEFAULT_STAGE_CONFIGS: Record<StageName, StageModelConfig> = {
   intent: {
@@ -103,6 +108,10 @@ export function StudioWorkbench({
   const [dataModel, setDataModel] = useState<string>("deepseek-v4-1-flash-261214");
   const [arkConfigured, setArkConfigured] = useState(false);
   const [browserApiKey, setBrowserApiKey] = useState("");
+  const [amapConfigured, setAmapConfigured] = useState(false);
+  const [dianpingConfigured, setDianpingConfigured] = useState(false);
+  const [browserAmapKey, setBrowserAmapKey] = useState("");
+  const [browserDianpingUrl, setBrowserDianpingUrl] = useState("");
   const [baseUrl, setBaseUrl] = useState("https://ark.cn-beijing.volces.com/api/v3");
   const [presets, setPresets] = useState<ModelPreset[]>([]);
   const [stageConfigs, setStageConfigs] =
@@ -170,6 +179,34 @@ export function StudioWorkbench({
     }
   }, []);
 
+  const handleSaveBrowserAmapKey = useCallback((nextKey: string) => {
+    const trimmed = nextKey.trim();
+    setBrowserAmapKey(trimmed);
+    try {
+      if (trimmed) {
+        window.localStorage.setItem(AMAP_KEY_STORAGE, trimmed);
+      } else {
+        window.localStorage.removeItem(AMAP_KEY_STORAGE);
+      }
+    } catch {
+      // localStorage unavailable
+    }
+  }, []);
+
+  const handleSaveBrowserDianpingUrl = useCallback((nextUrl: string) => {
+    const trimmed = nextUrl.trim();
+    setBrowserDianpingUrl(trimmed);
+    try {
+      if (trimmed) {
+        window.localStorage.setItem(DIANPING_PROXY_STORAGE, trimmed);
+      } else {
+        window.localStorage.removeItem(DIANPING_PROXY_STORAGE);
+      }
+    } catch {
+      // localStorage unavailable
+    }
+  }, []);
+
   useEffect(() => {
     if (!isRunning) return;
     const startedAt = Date.now();
@@ -209,9 +246,9 @@ export function StudioWorkbench({
 
   useEffect(() => {
     let active = true;
-    const readSavedKey = () => {
+    const readStorage = (key: string) => {
       try {
-        return window.localStorage.getItem("aui_studio_ark_api_key")?.trim() ?? "";
+        return window.localStorage.getItem(key)?.trim() ?? "";
       } catch {
         return "";
       }
@@ -221,11 +258,18 @@ export function StudioWorkbench({
       .then((res) => res.json())
       .then((data: PublicStudioConfig) => {
         if (!active) return;
-        const savedKey = readSavedKey();
+        const savedKey = readStorage("aui_studio_ark_api_key");
         if (savedKey) {
           setBrowserApiKey(savedKey);
         }
+        const savedAmap = readStorage(AMAP_KEY_STORAGE);
+        if (savedAmap) setBrowserAmapKey(savedAmap);
+        const savedDp = readStorage(DIANPING_PROXY_STORAGE);
+        if (savedDp) setBrowserDianpingUrl(savedDp);
+
         setArkConfigured(Boolean(data.arkConfigured));
+        setAmapConfigured(Boolean(data.connectors?.amapConfigured));
+        setDianpingConfigured(Boolean(data.connectors?.dianpingConfigured));
         setBaseUrl(data.baseUrl);
         setPresets(data.presets ?? []);
         if (data.defaultExecutionMode) {
@@ -266,11 +310,15 @@ export function StudioWorkbench({
       })
       .catch(() => {
         if (!active) return;
-        const savedKey = readSavedKey();
+        const savedKey = readStorage("aui_studio_ark_api_key");
         if (savedKey) {
           setBrowserApiKey(savedKey);
           setProviderMode("ark");
         }
+        const savedAmap = readStorage(AMAP_KEY_STORAGE);
+        if (savedAmap) setBrowserAmapKey(savedAmap);
+        const savedDp = readStorage(DIANPING_PROXY_STORAGE);
+        if (savedDp) setBrowserDianpingUrl(savedDp);
       });
 
     return () => {
@@ -360,6 +408,7 @@ export function StudioWorkbench({
       try {
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
+          ...readBrowserConnectorHeaders(),
         };
         if (browserApiKey.trim()) {
           headers["x-ark-api-key"] = browserApiKey.trim();
@@ -1152,6 +1201,12 @@ export function StudioWorkbench({
         arkConfigured={arkConfigured}
         browserApiKey={browserApiKey}
         onSaveBrowserApiKey={handleSaveBrowserApiKey}
+        amapConfigured={amapConfigured}
+        dianpingConfigured={dianpingConfigured}
+        browserAmapKey={browserAmapKey}
+        browserDianpingUrl={browserDianpingUrl}
+        onSaveBrowserAmapKey={handleSaveBrowserAmapKey}
+        onSaveBrowserDianpingUrl={handleSaveBrowserDianpingUrl}
         baseUrl={baseUrl}
         presets={presets}
         executionMode={executionMode}

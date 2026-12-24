@@ -126,6 +126,7 @@ export function buildDataTrackPrompt(
   userPrompt: string,
   intent: IntentResult,
   widgetPlan: WidgetPlanResult,
+  liveGroundingSnippet?: string,
 ): PromptPair {
   const requiredIds = widgetPlan.widgets.map((w) => w.id);
   const needsDynamic = widgetPlanNeedsDynamicCompute(widgetPlan);
@@ -162,6 +163,6 @@ export function buildDataTrackPrompt(
       needsDynamic && displayIds.length > 0
         ? `\ncomputeScript 须随状态实时重算的展示 widgetId：${displayIds.join(", ")}`
         : ""
-    }`,
+    }${liveGroundingSnippet ?? ""}`,
   };
 }

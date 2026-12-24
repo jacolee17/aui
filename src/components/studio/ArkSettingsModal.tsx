@@ -14,7 +14,11 @@ import {
   Eye,
   EyeOff,
   Trash2,
+  Globe,
+  MapPinned,
+  Loader2,
 } from "lucide-react";
+import { fetchClientWeather } from "@/lib/connectors/client-tools";
 import type {
   ExecutionMode,
   ModelPreset,
@@ -30,6 +34,12 @@ interface ArkSettingsModalProps {
   arkConfigured: boolean;
   browserApiKey: string;
   onSaveBrowserApiKey: (key: string) => void;
+  amapConfigured?: boolean;
+  dianpingConfigured?: boolean;
+  browserAmapKey: string;
+  browserDianpingUrl: string;
+  onSaveBrowserAmapKey: (key: string) => void;
+  onSaveBrowserDianpingUrl: (url: string) => void;
   baseUrl: string;
   presets: ModelPreset[];
   executionMode: ExecutionMode;
@@ -62,7 +72,9 @@ ARK_DEFAULT_MODEL=deepseek-v4-1-flash-261214
 ARK_MODEL_INTENT=deepseek-v4-1-flash-261214
 ARK_MODEL_WIDGETS=deepseek-v4-1-flash-261214
 ARK_MODEL_LAYOUT=deepseek-v4-1-flash-261214
-ARK_MODEL_DATA=deepseek-v4-1-flash-261214`;
+ARK_MODEL_DATA=deepseek-v4-1-flash-261214
+# 可选：高德地图 Web服务 Key（解锁国内商户评分/人均消费与高德实况路网）
+AMAP_WEB_KEY=`;
 
 export function ArkSettingsModal({
   open,
@@ -70,6 +82,12 @@ export function ArkSettingsModal({
   arkConfigured,
   browserApiKey,
   onSaveBrowserApiKey,
+  amapConfigured = false,
+  dianpingConfigured = false,
+  browserAmapKey,
+  browserDianpingUrl,
+  onSaveBrowserAmapKey,
+  onSaveBrowserDianpingUrl,
   baseUrl,
   presets,
   executionMode,
@@ -89,7 +107,53 @@ export function ArkSettingsModal({
   const [showKey, setShowKey] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
 
+  const [draftAmapKey, setDraftAmapKey] = useState<string | null>(null);
+  const [draftDianpingUrl, setDraftDianpingUrl] = useState<string | null>(null);
+  const [connectorSaved, setConnectorSaved] = useState(false);
+  const [probeState, setProbeState] = useState<{
+    loading: boolean;
+    message: string | null;
+    ok: boolean;
+  }>({ loading: false, message: null, ok: false });
+
   if (!open) return null;
+
+  const amapInputVal = draftAmapKey ?? browserAmapKey;
+  const dianpingInputVal = draftDianpingUrl ?? browserDianpingUrl;
+  const effectiveAmapReady = amapConfigured || browserAmapKey.trim().length > 0;
+  const effectiveDianpingReady =
+    dianpingConfigured || browserDianpingUrl.trim().length > 0;
+
+  const handleSaveConnectors = () => {
+    onSaveBrowserAmapKey(amapInputVal.trim());
+    onSaveBrowserDianpingUrl(dianpingInputVal.trim());
+    setDraftAmapKey(null);
+    setDraftDianpingUrl(null);
+    setConnectorSaved(true);
+    setTimeout(() => setConnectorSaved(false), 1800);
+  };
+
+  const handleTestLiveApi = async () => {
+    setProbeState({ loading: true, message: null, ok: false });
+    try {
+      const overrideHeaders: Record<string, string> = {};
+      if (amapInputVal.trim()) overrideHeaders["x-amap-key"] = amapInputVal.trim();
+      const { data, latencyMs } = await fetchClientWeather("台北", {
+        overrideHeaders,
+      });
+      setProbeState({
+        loading: false,
+        ok: true,
+        message: `连通正常 · ${data.providerLabel} · ${data.resolvedName} ${data.tempC}°C ${data.condition} (${latencyMs}ms)`,
+      });
+    } catch (err) {
+      setProbeState({
+        loading: false,
+        ok: false,
+        message: err instanceof Error ? err.message : "连接测试失败",
+      });
+    }
+  };
 
   const inputVal = draftKey ?? browserApiKey;
   const hasBrowserKey = browserApiKey.trim().length > 0;
@@ -572,6 +636,124 @@ export function ArkSettingsModal({
               </option>
             ))}
           </datalist>
+
+          {/* External Real Data API Connectors (AMap / Dianping adapter / Zero-Key Open APIs) */}
+          <div
+            id="external-connectors-section"
+            className="rounded-lg border border-emerald-200/90 bg-emerald-50/40 p-3.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                <Globe className="h-4 w-4 text-emerald-600" />
+                外部真实数据源 API（高德地图 / 大众点评适配器 / 免 Key 开放源）
+              </div>
+              <button
+                id="test-live-api-btn"
+                type="button"
+                disabled={probeState.loading}
+                onClick={handleTestLiveApi}
+                className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-medium text-emerald-800 hover:bg-emerald-50 disabled:opacity-50"
+              >
+                {probeState.loading ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <MapPinned className="h-3 w-3" />
+                )}
+                测试真实 API 连通性
+              </button>
+            </div>
+
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10.5px]">
+              {[
+                "Open-Meteo 实时天气 ✓",
+                "OSM Nominatim 真实 POI ✓",
+                "OSRM 真实道路导航 ✓",
+                "实时汇率 ✓",
+              ].map((api) => (
+                <span
+                  key={api}
+                  className="rounded-full border border-emerald-200 bg-white px-2 py-0.5 font-medium text-emerald-700"
+                >
+                  {api}
+                </span>
+              ))}
+              <span
+                className={`rounded-full border px-2 py-0.5 font-medium ${
+                  effectiveAmapReady
+                    ? "border-sky-300 bg-sky-50 text-sky-800"
+                    : "border-[var(--border-hairline)] bg-white text-[var(--ink-muted)]"
+                }`}
+              >
+                高德地图 API {effectiveAmapReady ? "已接入 ✓" : "可选增强"}
+              </span>
+              <span
+                className={`rounded-full border px-2 py-0.5 font-medium ${
+                  effectiveDianpingReady
+                    ? "border-amber-300 bg-amber-50 text-amber-800"
+                    : "border-[var(--border-hairline)] bg-white text-[var(--ink-muted)]"
+                }`}
+              >
+                大众点评代理 {effectiveDianpingReady ? "已接入 ✓" : "企业适配位"}
+              </span>
+            </div>
+
+            <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
+                  高德地图 Web服务 Key（<code className="font-mono text-[10.5px]">AMAP_WEB_KEY</code>，个人免费）
+                </label>
+                <input
+                  id="browser-amap-key-input"
+                  type="password"
+                  value={amapInputVal}
+                  onChange={(e) => setDraftAmapKey(e.target.value)}
+                  placeholder="填入高德 Web服务 Key 解锁商户评分/人均与高德路网"
+                  className="w-full rounded-md border border-[var(--border-strong)] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[var(--ink-primary)] focus:border-[var(--accent-cobalt)] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
+                  大众点评/美团企业代理 URL（<code className="font-mono text-[10.5px]">DIANPING_PROXY_URL</code>）
+                </label>
+                <input
+                  id="browser-dianping-url-input"
+                  type="url"
+                  value={dianpingInputVal}
+                  onChange={(e) => setDraftDianpingUrl(e.target.value)}
+                  placeholder="https://...（可选，大众点评个人免费接口已关停）"
+                  className="w-full rounded-md border border-[var(--border-strong)] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[var(--ink-primary)] focus:border-[var(--accent-cobalt)] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[10.5px] text-[var(--ink-muted)]">
+                仅存本机浏览器 <code className="font-mono text-[10px]">localStorage</code>，不落库；不填也可直接用免 Key 开放 API 实测天气、路网与周边 POI。
+              </p>
+              <button
+                id="save-connectors-btn"
+                type="button"
+                onClick={handleSaveConnectors}
+                className="rounded-md bg-emerald-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-800"
+              >
+                {connectorSaved ? "已保存 ✓" : "保存数据源配置"}
+              </button>
+            </div>
+
+            {probeState.message ? (
+              <div
+                id="live-api-probe-result"
+                className={`mt-2 rounded-md px-2.5 py-1.5 font-mono text-[10.5px] ${
+                  probeState.ok
+                    ? "border border-emerald-200 bg-white text-emerald-800"
+                    : "border border-amber-200 bg-amber-50 text-amber-800"
+                }`}
+              >
+                {probeState.ok ? "✓ " : "! "}
+                {probeState.message}
+              </div>
+            ) : null}
+          </div>
 
           <div className="rounded-lg border border-[var(--border-hairline)] p-3">
             <div className="mb-2 flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--ink-secondary)]">

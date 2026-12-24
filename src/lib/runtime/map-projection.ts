@@ -35,10 +35,21 @@ export interface ProjectedWaterFeature {
   centroid: { px: number; py: number };
 }
 
+export interface ProjectedExtraPoi {
+  id: string;
+  name: string;
+  lat: number;
+  lng: number;
+  px: number;
+  py: number;
+}
+
 export interface MapProjectionResult {
   mode: "geo" | "planar" | "synthetic";
   stops: ProjectedMapStop[];
   waterFeatures: ProjectedWaterFeature[];
+  roadPolyline: Array<{ px: number; py: number }>;
+  extraPois: ProjectedExtraPoi[];
   totalKm: number | null;
   /** Real-world km represented by 1 SVG viewBox unit (only in geo mode) */
   kmPerUnit: number | null;
@@ -100,6 +111,8 @@ export function projectMapStops(
     paddingX?: number;
     paddingY?: number;
     waterFeatures?: MapWaterFeatureInput[];
+    roadPolyline?: Array<{ lat: number; lng: number }>;
+    extraPois?: Array<{ id: string; name: string; lat: number; lng: number }>;
   },
 ): MapProjectionResult {
   const width = options?.width ?? 420;
@@ -125,6 +138,8 @@ export function projectMapStops(
       mode: "synthetic",
       stops: [],
       waterFeatures: [],
+      roadPolyline: [],
+      extraPois: [],
       totalKm: null,
       kmPerUnit: null,
       bounds: null,
@@ -212,10 +227,23 @@ export function projectMapStops(
         };
       });
 
+    const projectedRoadPolyline = (options?.roadPolyline ?? [])
+      .filter((p) => isFiniteCoord(p.lat) && isFiniteCoord(p.lng))
+      .map((p) => projectLatLng(p.lat, p.lng));
+
+    const projectedExtraPois: ProjectedExtraPoi[] = (options?.extraPois ?? [])
+      .filter((p) => isFiniteCoord(p.lat) && isFiniteCoord(p.lng))
+      .map((p) => {
+        const { px, py } = projectLatLng(p.lat, p.lng);
+        return { id: p.id, name: p.name, lat: p.lat, lng: p.lng, px, py };
+      });
+
     return {
       mode: "geo",
       stops: projectedStops,
       waterFeatures: projectedWater,
+      roadPolyline: projectedRoadPolyline,
+      extraPois: projectedExtraPois,
       totalKm: Number(totalKm.toFixed(1)),
       kmPerUnit: Number((1 / Math.max(unitsPerKm, 0.0001)).toFixed(4)),
       bounds: { minLat, maxLat, minLng, maxLng },
@@ -246,6 +274,8 @@ export function projectMapStops(
         legKm: null,
       })),
       waterFeatures: [],
+      roadPolyline: [],
+      extraPois: [],
       totalKm: null,
       kmPerUnit: null,
       bounds: null,
@@ -282,6 +312,8 @@ export function projectMapStops(
     mode: "synthetic",
     stops: projectedStops,
     waterFeatures: [],
+    roadPolyline: [],
+    extraPois: [],
     totalKm: null,
     kmPerUnit: null,
     bounds: null,
