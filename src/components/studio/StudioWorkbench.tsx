@@ -508,7 +508,7 @@ export function StudioWorkbench({
                 AUI Studio
               </h1>
               <p className="text-[11px] text-[var(--ink-muted)]">
-                五问拆解 · 2×2 象限壳子 · 双轨组装（Data/Compute + Live UI）· 6 波次实测
+                五问拆解 · 2×2 象限壳子 · 动态 JS 算力左轨 + 20 标准组件右轨 · 7 波次实测
               </p>
             </div>
           </div>
@@ -628,14 +628,14 @@ export function StudioWorkbench({
       </header>
 
       <main className="mx-auto flex w-full max-w-[1560px] flex-1 flex-col gap-4 px-5 py-4">
-        {/* Prompt Console + 5 Evaluation Wave Switcher */}
+        {/* Prompt Console + Evaluation Wave Switcher */}
         <section
           aria-label="Prompt 与实测波次"
           className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] p-4 shadow-[0_1px_2px_rgba(23,23,23,0.03)]"
         >
           <div className="mb-3 flex flex-wrap items-center gap-2 border-b border-[var(--border-hairline)] pb-3">
             <span className="mr-1 text-[11.5px] font-semibold text-[var(--ink-primary)]">
-              6 波次全链路实测（代替 Doubao Seed 产出）:
+              7 波次全链路实测（含动态 JS 算力与 Python 沙箱）:
             </span>
             {EVAL_WAVES.map((wave) => {
               const active = activeWaveId === wave.id;
@@ -671,7 +671,7 @@ export function StudioWorkbench({
                   {providerMode === "ark"
                     ? arkConfigured
                       ? `真实调用 · ${stageConfigs.widgets.model}`
-                      : "未配置 ARK_API_KEY（可先体验上方 6 波次实测）"
+                      : "未配置 ARK_API_KEY（可先体验上方 7 波次实测）"
                     : "自定义 Prompt 运行走 /api/pipeline/stream"}
                 </span>
               </label>

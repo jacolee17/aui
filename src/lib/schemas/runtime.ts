@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const COMPUTE_PROFILES = [
   "none",
+  "dynamic_js",
   "bonus_tax_calc",
   "dali_budget_trip",
   "roi_budget_optimizer",
@@ -36,9 +37,12 @@ export const DataTrackPayloadSchema = z.object({
   engine: z.enum(DATA_TRACK_ENGINES).describe("左轨数据/算力执行方式"),
   computeProfile: z
     .enum(COMPUTE_PROFILES)
-    .describe("前端可实时复算的函数配置（static_json 填 none）"),
+    .describe("前端可实时复算的函数配置（动态 JS 填 dynamic_js，纯静态填 none）"),
   initialState: z.array(StateEntrySchema).describe("初始共享状态表"),
   widgetData: z.array(WidgetDataEntrySchema).describe("按控件 ID 组织的基准数据"),
+  computeScript: z
+    .string()
+    .describe("LLM 生成的受限沙箱纯 JS 实时重算函数体（接收 state, base, helpers，返回按 widgetId 组织的更新补丁；纯静态场景留空）"),
   pythonScript: z.string().describe("重计算场景下的 Python 沙箱脚本（非 Python 留空字符串）"),
   pythonOutputNote: z.string().describe("Python 计算摘要说明（非 Python 留空字符串）"),
 });
@@ -68,11 +72,11 @@ export const NativeStateEntrySchema = z.object({
 /**
  * Flexible native JSON schema for Left-Track LLM output (`response_format: json_object`).
  * Accepts native objects (`payload: { ... }`, `initialState: { k: v }`) without escaped JSON strings,
- * while remaining backward-compatible with legacy `{ widgetId, payloadJson }` arrays.
+ * plus optional `computeScript` pure JS reactive compute function body.
  */
 export const NativeDataTrackPayloadSchema = z.object({
-  engine: z.enum(DATA_TRACK_ENGINES).default("static_json"),
-  computeProfile: z.enum(COMPUTE_PROFILES).default("none"),
+  engine: z.enum(DATA_TRACK_ENGINES).catch("static_json"),
+  computeProfile: z.enum(COMPUTE_PROFILES).catch("none"),
   initialState: z
     .union([
       z.record(z.string(), z.unknown()),
@@ -83,6 +87,7 @@ export const NativeDataTrackPayloadSchema = z.object({
     z.array(NativeWidgetDataEntrySchema),
     z.record(z.string(), z.record(z.string(), z.unknown())),
   ]),
+  computeScript: z.string().optional().default(""),
   pythonScript: z.string().optional().default(""),
   pythonOutputNote: z.string().optional().default(""),
 });
@@ -118,11 +123,22 @@ export function normalizeNativeDataTrack(
         payloadJson: JSON.stringify(payload ?? {}),
       }));
 
+  const computeScript = (raw.computeScript ?? "").trim();
+  const computeProfile: ComputeProfile =
+    computeScript.length > 0 && raw.computeProfile === "none"
+      ? "dynamic_js"
+      : raw.computeProfile;
+  const engine: DataTrackEngine =
+    computeScript.length > 0 && raw.engine === "static_json"
+      ? "browser_js"
+      : raw.engine;
+
   return {
-    engine: raw.engine,
-    computeProfile: raw.computeProfile,
+    engine,
+    computeProfile,
     initialState,
     widgetData,
+    computeScript,
     pythonScript: raw.pythonScript ?? "",
     pythonOutputNote: raw.pythonOutputNote ?? "",
   };

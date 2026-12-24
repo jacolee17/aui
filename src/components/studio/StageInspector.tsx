@@ -713,6 +713,23 @@ export function StageInspector({
                 </div>
               ) : null}
 
+              {blueprint.dataTrack.computeScript ? (
+                <div className="mt-2.5">
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold text-[var(--status-ok)]">
+                      <span>LLM 动态 JS 实时重算函数体（沙箱验算通过 · 零 DOM 访问）</span>
+                    </span>
+                    <CopySnippetButton text={blueprint.dataTrack.computeScript} />
+                  </div>
+                  <pre
+                    id="dynamic-compute-script-preview"
+                    className="max-h-[260px] overflow-auto rounded-lg border border-[#a7f3d0] bg-white p-3 font-mono text-[10.5px] leading-relaxed text-[var(--ink-primary)]"
+                  >
+                    {blueprint.dataTrack.computeScript}
+                  </pre>
+                </div>
+              ) : null}
+
               {blueprint.dataTrack.pythonOutputNote ? (
                 <p className="mt-2 rounded bg-white p-2 text-[11.5px] leading-relaxed text-[var(--ink-secondary)] border border-[var(--border-hairline)]">
                   {blueprint.dataTrack.pythonOutputNote}

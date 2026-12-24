@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { QUADRANT_SHELLS } from "@/lib/catalog/quadrants";
 import {
-  computeLiveWidgetData,
+  computeLiveWidgetDataWithMeta,
   parseStateMap,
   parseWidgetDataMap,
 } from "@/lib/runtime/compute-engine";
@@ -92,15 +92,22 @@ export function LiveUiRenderer({
   const [resetNotice, setResetNotice] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
 
-  const liveData = useMemo(
+  const computeOutcome = useMemo(
     () =>
-      computeLiveWidgetData(
+      computeLiveWidgetDataWithMeta(
         blueprint.dataTrack.computeProfile,
         state,
         baseWidgetData,
+        blueprint.dataTrack.computeScript,
       ),
-    [blueprint.dataTrack.computeProfile, state, baseWidgetData],
+    [
+      blueprint.dataTrack.computeProfile,
+      blueprint.dataTrack.computeScript,
+      state,
+      baseWidgetData,
+    ],
   );
+  const liveData = computeOutcome.data;
 
   const accent = ACCENT_HEX[blueprint.polish.accent] ?? "#1d4ed8";
   const accentSoft = ACCENT_SOFT[blueprint.polish.accent] ?? "#eef3ff";
@@ -171,7 +178,10 @@ export function LiveUiRenderer({
       }
 
       case "kpi_metric_row": {
-        const metrics = (data.metrics as KpiMetric[] | undefined) ?? [];
+        const metrics =
+          (data.metrics as KpiMetric[] | undefined) ??
+          (data.items as KpiMetric[] | undefined) ??
+          [];
         const cols =
           device === "mobile"
             ? "grid-cols-2"
@@ -215,7 +225,20 @@ export function LiveUiRenderer({
       }
 
       case "parameter_slider": {
-        const sliders = (data.sliders as SliderItem[] | undefined) ?? [];
+        const sliders: SliderItem[] = Array.isArray(data.sliders)
+          ? (data.sliders as SliderItem[])
+          : typeof data.key === "string" || typeof data.stateKey === "string"
+            ? [
+                {
+                  key: String(data.key ?? data.stateKey),
+                  label: String(data.label ?? widget.title),
+                  min: Number(data.min ?? 0),
+                  max: Number(data.max ?? 100),
+                  step: Number(data.step ?? 1),
+                  unit: data.unit ? String(data.unit) : undefined,
+                },
+              ]
+            : [];
         return (
           <div className="flex flex-col gap-3.5">
             {sliders.map((s) => {
@@ -1138,9 +1161,22 @@ export function LiveUiRenderer({
             <Sparkles className="h-3 w-3" />
             {shell.shortLabel} · {shell.shellName}
           </span>
-          <span className="inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] bg-white px-2 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+          <span
+            id="live-left-track-badge"
+            className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[10px] ${
+              computeOutcome.mode === "dynamic_js" && !computeOutcome.error
+                ? "border-[#a7f3d0] bg-[#ecfdf5] text-[#047857]"
+                : computeOutcome.error
+                  ? "border-[#fde68a] bg-[#fffbeb] text-[#b45309]"
+                  : "border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)]"
+            }`}
+          >
             <Cpu className="h-3 w-3" />
-            左轨: {blueprint.dataTrack.engine}
+            {computeOutcome.mode === "dynamic_js" && !computeOutcome.error
+              ? `左轨: dynamic_js · LLM 动态公式实时重算 (${computeOutcome.patchedWidgets.length} 控件)`
+              : computeOutcome.error
+                ? `左轨: dynamic_js 回退 (${computeOutcome.error.slice(0, 24)})`
+                : `左轨: ${blueprint.dataTrack.engine}`}
           </span>
         </div>
         <div className="font-mono text-[10px] text-[var(--ink-muted)]">

@@ -18,6 +18,7 @@ import type { UiBlueprint } from "@/lib/schemas/pipeline";
 
 export type EvalWaveId =
   | "wave_q1_lamb"
+  | "wave_q1_fitness_dyn"
   | "wave_q1_tax"
   | "wave_q2_dali"
   | "wave_q3_rag"
@@ -415,6 +416,377 @@ export const EVAL_WAVE_DEFS: EvalWaveDefinition[] = [
           }),
         },
       ],
+      computeScript: "",
+      pythonScript: "",
+      pythonOutputNote: "",
+    },
+  },
+
+  // Wave 1b (v0.3.0 Route A): Q1_TOOL — 真机 DeepSeek V4.1 现场生成的动态 JS 健身热量与营养配比计算器（零预置计算函数）
+  {
+    id: "wave_q1_fitness_dyn",
+    shortTag: "Q1 动态JS",
+    label: "健身热量配比(动态JS)",
+    quadrant: "Q1_TOOL",
+    prompt:
+      "帮我做一个减脂/增肌每日热量与蛋白质、碳水、脂肪配比计算器，能拖动体重和身高、切换活动强度和减脂/增肌目标，实时看到三大营养素克数与热量占比。",
+    intent: {
+      uiNeeded: true,
+      uiRationale: "多参数实时试算，内容单点",
+      primaryIntent: "calculate_simulate",
+      taskDomain: "营养计算",
+      taskTitle: "热量与三大营养素计算器",
+      userGoal: "按体重身高目标算每日热量与配比",
+      interactionMode: "interactive_tool",
+      complexity: "medium",
+      fiveQuestions: {
+        coreProblem: "按体重身高目标算每日热量与配比",
+        nextActions: ["调整体重身高", "切换活动强度", "切换减脂增肌"],
+        decisionsToMake: [
+          {
+            key: "goal",
+            question: "目标方向",
+            optionsOrRange: "减脂/增肌",
+            impact: "决定热量与三大营养素计算器的展示与计算结果",
+          },
+          {
+            key: "activity",
+            question: "活动强度",
+            optionsOrRange: "低/中度/高",
+            impact: "决定热量与三大营养素计算器的展示与计算结果",
+          },
+          {
+            key: "weightKg",
+            question: "体重",
+            optionsOrRange: "40~150kg",
+            impact: "决定热量与三大营养素计算器的展示与计算结果",
+          },
+          {
+            key: "heightCm",
+            question: "身高",
+            optionsOrRange: "140~220cm",
+            impact: "决定热量与三大营养素计算器的展示与计算结果",
+          },
+        ],
+        requiredInfo: ["体重身高", "活动强度", "目标方向", "三大营养素克数", "热量占比"],
+        acquisitionPlan: [
+          {
+            infoName: "体重身高",
+            channel: "compute",
+            runtime: "browser_js",
+            detail: "由 LLM 现场生成的受限沙箱纯 JS 公式实时重算",
+          },
+          {
+            infoName: "活动强度与目标",
+            channel: "user_input",
+            runtime: "none",
+            detail: "分段切换控件输入",
+          },
+          {
+            infoName: "Mifflin-St Jeor 代谢公式",
+            channel: "llm_knowledge",
+            runtime: "none",
+            detail: "左轨算力 Agent 现场推导并经服务端双态探针验算",
+          },
+        ],
+      },
+      quadrantAssessment: {
+        efficiencyScore: 8,
+        efficiencyReason: "需交互调参、筛选或联动试算",
+        contentScore: 4,
+        contentReason: "核心结果紧凑明确",
+        quadrant: "Q1_TOOL",
+        quadrantRationale: "多参数实时试算，内容单点",
+      },
+      entities: [
+        { key: "goal", label: "目标方向", value: "减脂/增肌", editable: true },
+        { key: "activity", label: "活动强度", value: "低/中度/高", editable: true },
+        { key: "weightKg", label: "体重", value: "40~150kg", editable: true },
+        { key: "heightCm", label: "身高", value: "140~220cm", editable: true },
+      ],
+      dataRequirements: [
+        { name: "体重身高", source: "user_input", description: "支撑热量与三大营养素计算器实时重算" },
+        { name: "活动强度与目标", source: "user_input", description: "切换 TDEE 系数与盈余/缺口" },
+      ],
+      suggestedInteractions: ["调整体重身高", "切换活动强度", "切换减脂增肌"],
+    },
+    intentReasoning:
+      "DeepSeek V4.1 Turbo Wire 真机实测产物：效率 8 × 内容 4 → Q1_TOOL，零预置公式，完全由左轨 Agent 现场合成 computeScript 驱动。",
+    widgetPlan: {
+      summary: "左参右果 / 紧凑操控台，编排 7 个标准控件完成热量与三大营养素计算器。",
+      stateModel: [
+        { key: "weightKg", label: "体重", valueType: "number", defaultValue: "70", description: "驱动热量与三大营养素计算器联动更新" },
+        { key: "heightCm", label: "身高", valueType: "number", defaultValue: "175", description: "驱动热量与三大营养素计算器联动更新" },
+        { key: "activity", label: "活动强度", valueType: "string", defaultValue: "中度", description: "驱动热量与三大营养素计算器联动更新" },
+        { key: "goal", label: "目标", valueType: "string", defaultValue: "减脂", description: "驱动热量与三大营养素计算器联动更新" },
+      ],
+      dataContract: {
+        computeEngine: "browser_js",
+        outputFields: [
+          { key: "w_kpi_data", label: "核心指标", shape: "metrics[{label,value,delta?,tone?}]", consumedByWidgets: ["w_kpi"] },
+          { key: "w_donut_data", label: "热量占比", shape: "segments[{label,value,color}]", consumedByWidgets: ["w_donut"] },
+          { key: "w_details_data", label: "配比详情", shape: "pairs[{label,value}]", consumedByWidgets: ["w_details"] },
+        ],
+      },
+      widgets: [
+        {
+          id: "w_header",
+          componentType: "header_summary",
+          title: "每日热量与配比",
+          purpose: "标题与当前目标摘要",
+          priority: "primary",
+          interactionRole: "navigation",
+          sizeHint: "full",
+          readsState: ["goal", "activity"],
+          writesState: [],
+          propsSummary: [{ key: "config", value: "标题与当前目标摘要" }],
+        },
+        {
+          id: "w_sliders",
+          componentType: "parameter_slider",
+          title: "体重身高",
+          purpose: "拖动体重与身高",
+          priority: "primary",
+          interactionRole: "input",
+          sizeHint: "compact",
+          readsState: ["weightKg", "heightCm"],
+          writesState: ["weightKg", "heightCm"],
+          propsSummary: [{ key: "config", value: "拖动体重与身高" }],
+        },
+        {
+          id: "w_activity",
+          componentType: "segmented_toggle",
+          title: "活动强度",
+          purpose: "低/中度/高",
+          priority: "primary",
+          interactionRole: "input",
+          sizeHint: "medium",
+          readsState: ["activity"],
+          writesState: ["activity"],
+          propsSummary: [{ key: "config", value: "低/中度/高" }],
+        },
+        {
+          id: "w_goal",
+          componentType: "segmented_toggle",
+          title: "目标",
+          purpose: "减脂/增肌",
+          priority: "supporting",
+          interactionRole: "input",
+          sizeHint: "medium",
+          readsState: ["goal"],
+          writesState: ["goal"],
+          propsSummary: [{ key: "config", value: "减脂/增肌" }],
+        },
+        {
+          id: "w_kpi",
+          componentType: "kpi_metric_row",
+          title: "核心指标",
+          purpose: "每日热量与三大营养素克数",
+          priority: "primary",
+          interactionRole: "display",
+          sizeHint: "full",
+          readsState: ["weightKg", "heightCm", "activity", "goal"],
+          writesState: [],
+          propsSummary: [{ key: "config", value: "每日热量与三大营养素克数" }],
+        },
+        {
+          id: "w_donut",
+          componentType: "donut_breakdown_chart",
+          title: "热量占比",
+          purpose: "蛋白/碳水/脂肪占比",
+          priority: "supporting",
+          interactionRole: "display",
+          sizeHint: "compact",
+          readsState: ["weightKg", "heightCm", "activity", "goal"],
+          writesState: [],
+          propsSummary: [{ key: "config", value: "蛋白/碳水/脂肪占比" }],
+        },
+        {
+          id: "w_details",
+          componentType: "key_value_details",
+          title: "配比详情",
+          purpose: "克数与热量明细",
+          priority: "supporting",
+          interactionRole: "display",
+          sizeHint: "compact",
+          readsState: ["weightKg", "heightCm", "activity", "goal"],
+          writesState: [],
+          propsSummary: [{ key: "config", value: "克数与热量明细" }],
+        },
+      ],
+      omittedConsiderations: ["按 Q1_TOOL 预算克制在 7 个控件内，避免多余表单与装饰。"],
+    },
+    widgetReasoning:
+      "使用 parameter_slider + 2 组 segmented_toggle 控制 4 个状态键，驱动 w_kpi、w_donut 与 w_details 通过 LLM 现场生成的动态 JS 公式联动重算。",
+    layoutPlan: {
+      archetype: "sidebar_controls_main_canvas",
+      viewport: "expanded_canvas",
+      gridColumns: 12,
+      sections: [
+        {
+          id: "s_1_header",
+          title: "头部",
+          role: "header",
+          layoutType: "stack",
+          slots: [
+            { widgetId: "w_header", colSpan: 12, rowSpan: 1, minHeight: "sm", emphasis: "hero", notes: "每日热量与配比" },
+          ],
+        },
+        {
+          id: "s_2_controls",
+          title: "参数调节",
+          role: "controls",
+          layoutType: "split",
+          slots: [
+            { widgetId: "w_sliders", colSpan: 4, rowSpan: 1, minHeight: "md", emphasis: "normal", notes: "体重身高" },
+            { widgetId: "w_activity", colSpan: 4, rowSpan: 1, minHeight: "sm", emphasis: "normal", notes: "活动强度" },
+            { widgetId: "w_goal", colSpan: 4, rowSpan: 1, minHeight: "sm", emphasis: "normal", notes: "目标" },
+          ],
+        },
+        {
+          id: "s_3_primary_workspace",
+          title: "结果",
+          role: "primary_workspace",
+          layoutType: "split",
+          slots: [
+            { widgetId: "w_kpi", colSpan: 8, rowSpan: 1, minHeight: "sm", emphasis: "hero", notes: "核心指标" },
+            { widgetId: "w_donut", colSpan: 4, rowSpan: 1, minHeight: "md", emphasis: "normal", notes: "热量占比" },
+          ],
+        },
+        {
+          id: "s_4_secondary_insights",
+          title: "明细",
+          role: "secondary_insights",
+          layoutType: "stack",
+          slots: [
+            { widgetId: "w_details", colSpan: 12, rowSpan: 1, minHeight: "md", emphasis: "subtle", notes: "配比详情" },
+          ],
+        },
+      ],
+      designNotes: "左参右果 / 紧凑操控台 · 多参数实时试算，内容单点",
+      responsiveRules: ["移动端与窄屏自动折叠为 12 列单列堆叠"],
+    },
+    layoutReasoning: "顶部摘要 12 列；操控行 4+4+4 紧凑排布；结果区 8+4 凸显 KPI 与营养素环形占比；底部明细全宽收尾。",
+    dataTrack: {
+      engine: "browser_js",
+      computeProfile: "dynamic_js",
+      initialState: [
+        { key: "weightKg", valueJson: "70" },
+        { key: "heightCm", valueJson: "175" },
+        { key: "activity", valueJson: '"中度"' },
+        { key: "goal", valueJson: '"减脂"' },
+      ],
+      widgetData: [
+        {
+          widgetId: "w_header",
+          payloadJson: JSON.stringify({
+            title: "每日热量与配比",
+            subtitle: "输入体重身高，选择活动强度与目标，由 LLM 现场生成的动态 JS 公式实时计算三大营养素",
+            tags: ["减脂", "增肌", "动态 JS 算力", "零预置公式"],
+          }),
+        },
+        {
+          widgetId: "w_sliders",
+          payloadJson: JSON.stringify({
+            sliders: [
+              { key: "weightKg", label: "体重", min: 40, max: 150, step: 1, unit: "kg" },
+              { key: "heightCm", label: "身高", min: 140, max: 220, step: 1, unit: "cm" },
+            ],
+          }),
+        },
+        {
+          widgetId: "w_activity",
+          payloadJson: JSON.stringify({
+            stateKey: "activity",
+            options: [
+              { value: "低", label: "低" },
+              { value: "中度", label: "中度" },
+              { value: "高", label: "高" },
+            ],
+          }),
+        },
+        {
+          widgetId: "w_goal",
+          payloadJson: JSON.stringify({
+            stateKey: "goal",
+            options: [
+              { value: "减脂", label: "减脂" },
+              { value: "增肌", label: "增肌" },
+            ],
+          }),
+        },
+        {
+          widgetId: "w_kpi",
+          payloadJson: JSON.stringify({
+            metrics: [
+              { label: "每日目标热量", value: "2,194 kcal", delta: "减脂", tone: "accent" },
+              { label: "蛋白质", value: "140 g", delta: "26%", tone: "positive" },
+              { label: "碳水", value: "283 g", delta: "51%", tone: "neutral" },
+              { label: "脂肪", value: "56 g", delta: "23%", tone: "warning" },
+            ],
+          }),
+        },
+        {
+          widgetId: "w_donut",
+          payloadJson: JSON.stringify({
+            centerValue: "2,194",
+            centerLabel: "kcal",
+            segments: [
+              { label: "蛋白质", value: 560, color: "#1d4ed8" },
+              { label: "碳水", value: 1130, color: "#3b82f6" },
+              { label: "脂肪", value: 504, color: "#10b981" },
+            ],
+          }),
+        },
+        {
+          widgetId: "w_details",
+          payloadJson: JSON.stringify({
+            pairs: [
+              { label: "基础代谢 BMR", value: "1,674 kcal" },
+              { label: "活动系数", value: "1.55" },
+              { label: "维持热量 TDEE", value: "2,594 kcal" },
+              { label: "蛋白质", value: "140 g（26%）" },
+              { label: "碳水", value: "283 g（51%）" },
+              { label: "脂肪", value: "56 g（23%）" },
+            ],
+          }),
+        },
+      ],
+      computeScript: `const w = helpers.clamp(helpers.num(state.weightKg, 70), 40, 150);
+const h = helpers.clamp(helpers.num(state.heightCm, 175), 140, 220);
+const act = helpers.str(state.activity, '中度');
+const goal = helpers.str(state.goal, '减脂');
+const bmr = 10 * w + 6.25 * h - 5 * 25 + 5;
+const af = act === '低' ? 1.2 : act === '高' ? 1.725 : 1.55;
+const tdee = bmr * af;
+const target = goal === '减脂' ? tdee - 400 : tdee + 300;
+const p = w * (goal === '减脂' ? 2.0 : 1.8);
+const f = w * 0.8;
+const c = Math.max(0, (target - p * 4 - f * 9) / 4);
+const kp = p * 4, kf = f * 9, kc = c * 4;
+const tot = Math.max(1, kp + kf + kc);
+const pp = Math.round(kp / tot * 100), pf = Math.round(kf / tot * 100), pc = Math.max(0, 100 - pp - pf);
+return {
+  w_kpi: { metrics: [
+    { label: '每日目标热量', value: helpers.fmt(target, 0) + ' kcal', delta: goal, tone: 'accent' },
+    { label: '蛋白质', value: helpers.fmt(p, 0) + ' g', delta: pp + '%', tone: 'positive' },
+    { label: '碳水', value: helpers.fmt(c, 0) + ' g', delta: pc + '%', tone: 'neutral' },
+    { label: '脂肪', value: helpers.fmt(f, 0) + ' g', delta: pf + '%', tone: 'warning' }
+  ] },
+  w_donut: { centerValue: helpers.fmt(target, 0), centerLabel: 'kcal', segments: [
+    { label: '蛋白质', value: Math.round(kp), color: '#1d4ed8' },
+    { label: '碳水', value: Math.round(kc), color: '#3b82f6' },
+    { label: '脂肪', value: Math.round(kf), color: '#10b981' }
+  ] },
+  w_details: { pairs: [
+    { label: '基础代谢 BMR', value: helpers.fmt(bmr, 0) + ' kcal' },
+    { label: '活动系数', value: af.toFixed(2) },
+    { label: '维持热量 TDEE', value: helpers.fmt(tdee, 0) + ' kcal' },
+    { label: '蛋白质', value: helpers.fmt(p, 0) + ' g（' + pp + '%）' },
+    { label: '碳水', value: helpers.fmt(c, 0) + ' g（' + pc + '%）' },
+    { label: '脂肪', value: helpers.fmt(f, 0) + ' g（' + pf + '%）' }
+  ] }
+};`,
       pythonScript: "",
       pythonOutputNote: "",
     },
@@ -706,6 +1078,7 @@ export const EVAL_WAVE_DEFS: EvalWaveDefinition[] = [
           }),
         },
       ],
+      computeScript: "",
       pythonScript: "",
       pythonOutputNote: "",
     },
@@ -1097,6 +1470,7 @@ export const EVAL_WAVE_DEFS: EvalWaveDefinition[] = [
           }),
         },
       ],
+      computeScript: "",
       pythonScript: "",
       pythonOutputNote: "",
     },
@@ -1315,6 +1689,7 @@ export const EVAL_WAVE_DEFS: EvalWaveDefinition[] = [
           }),
         },
       ],
+      computeScript: "",
       pythonScript: "",
       pythonOutputNote: "",
     },
@@ -1476,6 +1851,7 @@ export const EVAL_WAVE_DEFS: EvalWaveDefinition[] = [
           }),
         },
       ],
+      computeScript: "",
       pythonScript: "",
       pythonOutputNote: "",
     },
@@ -1751,6 +2127,7 @@ export const EVAL_WAVE_DEFS: EvalWaveDefinition[] = [
           }),
         },
       ],
+      computeScript: "",
       pythonScript: ROI_PYTHON_SCRIPT,
       pythonOutputNote:
         "实跑 Python 3（0.5 万步长水填充）最优解：抖音 9.0 万(18%)、小红书 8.5 万(17%)、SEM 1.5 万(3%)、私域 31.0 万(62%)，预测总 GMV 从基准 593.57 万提升至 703.73 万（+18.6%，综合 ROI 14.07）。上方滑块默认演示均衡配比（30/27/12/31% → 670.4 万，+12.9%），可自行拖动对比。",
@@ -1906,6 +2283,7 @@ export function buildWaveBlueprint(waveId: EvalWaveId): UiBlueprint {
 export function buildAllWaveBlueprints(): Record<EvalWaveId, UiBlueprint> {
   return {
     wave_q1_lamb: buildWaveBlueprint("wave_q1_lamb"),
+    wave_q1_fitness_dyn: buildWaveBlueprint("wave_q1_fitness_dyn"),
     wave_q1_tax: buildWaveBlueprint("wave_q1_tax"),
     wave_q2_dali: buildWaveBlueprint("wave_q2_dali"),
     wave_q3_rag: buildWaveBlueprint("wave_q3_rag"),
@@ -1917,6 +2295,9 @@ export function buildAllWaveBlueprints(): Record<EvalWaveId, UiBlueprint> {
 export function matchEvalWave(prompt: string): EvalWaveDefinition | undefined {
   if (/烤羊|羊肉串|烤羊排|羊腿/i.test(prompt)) {
     return EVAL_WAVE_DEFS.find((w) => w.id === "wave_q1_lamb");
+  }
+  if (/减脂|增肌|三大营养素|热量.*蛋白|碳水.*脂肪/.test(prompt)) {
+    return EVAL_WAVE_DEFS.find((w) => w.id === "wave_q1_fitness_dyn");
   }
   if (/年终奖|个税|单独计税|并入综合/.test(prompt)) {
     return EVAL_WAVE_DEFS.find((w) => w.id === "wave_q1_tax");

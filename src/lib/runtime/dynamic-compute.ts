@@ -1,0 +1,515 @@
+import type { WidgetSpec } from "@/lib/schemas/widgets";
+
+export interface DynamicComputeHelpers {
+  num: (value: unknown, fallback?: number) => number;
+  str: (value: unknown, fallback?: string) => string;
+  bool: (value: unknown, fallback?: boolean) => boolean;
+  clamp: (value: number, min: number, max: number) => number;
+  round: (value: number, decimals?: number) => number;
+  fmt: (value: number, decimals?: number) => string;
+  fmtYuan: (value: number) => string;
+  fmtWan: (value: number) => string;
+  pct: (part: number, total: number, decimals?: number) => number;
+}
+
+export interface DynamicComputeExecutionResult {
+  ok: boolean;
+  data: Record<string, Record<string, unknown>>;
+  patchedWidgets: string[];
+  error?: string;
+}
+
+export interface DynamicComputeVerificationResult {
+  valid: boolean;
+  reactiveVerified: boolean;
+  patchedWidgets: string[];
+  testedStateKeys: string[];
+  error?: string;
+}
+
+const MAX_SCRIPT_LENGTH = 6000;
+
+const FORBIDDEN_GLOBALS = [
+  "window",
+  "document",
+  "globalThis",
+  "self",
+  "global",
+  "process",
+  "require",
+  "import",
+  "eval",
+  "Function",
+  "fetch",
+  "XMLHttpRequest",
+  "WebSocket",
+  "localStorage",
+  "sessionStorage",
+  "indexedDB",
+  "navigator",
+  "location",
+  "alert",
+  "prompt",
+  "confirm",
+  "setTimeout",
+  "setInterval",
+  "Proxy",
+  "Reflect",
+  "__proto__",
+  "constructor",
+  "prototype",
+  "this",
+] as const;
+
+const SHADOWED_PARAMS = [
+  "window",
+  "document",
+  "globalThis",
+  "self",
+  "global",
+  "process",
+  "require",
+  "Function",
+  "fetch",
+  "XMLHttpRequest",
+  "WebSocket",
+  "localStorage",
+  "sessionStorage",
+  "navigator",
+  "location",
+  "alert",
+  "prompt",
+  "confirm",
+  "setTimeout",
+  "setInterval",
+  "Proxy",
+  "Reflect",
+] as const;
+
+export const COMPUTE_HELPERS: DynamicComputeHelpers = Object.freeze({
+  num(value: unknown, fallback = 0): number {
+    const n = typeof value === "number" ? value : Number(value);
+    return Number.isFinite(n) ? n : fallback;
+  },
+  str(value: unknown, fallback = ""): string {
+    return typeof value === "string" && value.length > 0 ? value : fallback;
+  },
+  bool(value: unknown, fallback = false): boolean {
+    if (typeof value === "boolean") return value;
+    if (value === "true") return true;
+    if (value === "false") return false;
+    return fallback;
+  },
+  clamp(value: number, min: number, max: number): number {
+    if (!Number.isFinite(value)) return min;
+    return Math.min(max, Math.max(min, value));
+  },
+  round(value: number, decimals = 0): number {
+    if (!Number.isFinite(value)) return 0;
+    const factor = 10 ** Math.max(0, Math.min(6, Math.trunc(decimals)));
+    return Math.round(value * factor) / factor;
+  },
+  fmt(value: number, decimals = 0): string {
+    if (!Number.isFinite(value)) return "0";
+    const d = Math.max(0, Math.min(4, Math.trunc(decimals)));
+    return COMPUTE_HELPERS.round(value, d).toLocaleString("zh-CN", {
+      minimumFractionDigits: d,
+      maximumFractionDigits: d,
+    });
+  },
+  fmtYuan(value: number): string {
+    if (!Number.isFinite(value)) return "¥0";
+    return `¥${Math.round(value).toLocaleString("zh-CN")}`;
+  },
+  fmtWan(value: number): string {
+    if (!Number.isFinite(value)) return "0.00 万";
+    return `${(value / 10000).toFixed(2)} 万`;
+  },
+  pct(part: number, total: number, decimals = 1): number {
+    if (!Number.isFinite(part) || !Number.isFinite(total) || total <= 0) return 0;
+    return COMPUTE_HELPERS.round((part / total) * 100, decimals);
+  },
+});
+
+/**
+ * Strips JS comments and string literals so static identifier scanning does not
+ * produce false positives on normal Chinese/English UI copy inside strings.
+ */
+function stripStringsAndComments(code: string): string {
+  return code
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\/\/[^\n]*/g, " ")
+    .replace(/'(?:\\.|[^'\\])*'/g, "''")
+    .replace(/"(?:\\.|[^"\\])*"/g, '""')
+    .replace(/`(?:\\.|[^`\\])*`/g, "``");
+}
+
+export function validateComputeScriptSafety(
+  script: string,
+): { safe: boolean; reason?: string } {
+  const trimmed = script.trim();
+  if (!trimmed) {
+    return { safe: false, reason: "computeScript 不能为空" };
+  }
+  if (trimmed.length > MAX_SCRIPT_LENGTH) {
+    return {
+      safe: false,
+      reason: `computeScript 超过长度上限 (${MAX_SCRIPT_LENGTH} 字符)`,
+    };
+  }
+
+  const stripped = stripStringsAndComments(trimmed);
+
+  for (const token of FORBIDDEN_GLOBALS) {
+    const regex = new RegExp(`\\b${token}\\b`);
+    if (regex.test(stripped)) {
+      return {
+        safe: false,
+        reason: `computeScript 禁止引用受限标识符 "${token}"（仅允许纯数学与 JSON 计算）`,
+      };
+    }
+  }
+
+  if (/\bwhile\s*\(\s*(?:true|1)\s*\)/.test(stripped) || /\bfor\s*\(\s*;\s*;\s*\)/.test(stripped)) {
+    return {
+      safe: false,
+      reason: "computeScript 禁止无界循环（while(true) / for(;;)）",
+    };
+  }
+
+  return { safe: true };
+}
+
+type CompiledComputeFn = (
+  state: Record<string, unknown>,
+  base: Record<string, Record<string, unknown>>,
+  helpers: DynamicComputeHelpers,
+  ...shadowed: undefined[]
+) => unknown;
+
+const COMPILED_CACHE = new Map<string, CompiledComputeFn>();
+const MAX_CACHE_SIZE = 64;
+
+function clonePlain<T>(value: T): T {
+  try {
+    return structuredClone(value);
+  } catch {
+    return JSON.parse(JSON.stringify(value)) as T;
+  }
+}
+
+function getCompiledComputeFn(script: string): CompiledComputeFn {
+  const cached = COMPILED_CACHE.get(script);
+  if (cached) return cached;
+
+  const body = `"use strict";\n${script}`;
+  const fn = new Function(
+    "state",
+    "base",
+    "helpers",
+    ...SHADOWED_PARAMS,
+    body,
+  ) as CompiledComputeFn;
+
+  if (COMPILED_CACHE.size >= MAX_CACHE_SIZE) {
+    const firstKey = COMPILED_CACHE.keys().next().value;
+    if (firstKey !== undefined) {
+      COMPILED_CACHE.delete(firstKey);
+    }
+  }
+  COMPILED_CACHE.set(script, fn);
+  return fn;
+}
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === "object" && !Array.isArray(val);
+}
+
+/**
+ * Executes an LLM-generated pure JS computeScript inside a shadowed sandbox and
+ * shallow-merges returned widget patches onto baseData safely.
+ */
+export function executeDynamicCompute(
+  script: string,
+  state: Record<string, unknown>,
+  baseData: Record<string, Record<string, unknown>>,
+): DynamicComputeExecutionResult {
+  const safety = validateComputeScriptSafety(script);
+  if (!safety.safe) {
+    return {
+      ok: false,
+      data: baseData,
+      patchedWidgets: [],
+      error: safety.reason,
+    };
+  }
+
+  try {
+    const fn = getCompiledComputeFn(script);
+    const clonedState = clonePlain(state);
+    const clonedBase = clonePlain(baseData);
+    const shadowedUndefined = new Array<undefined>(SHADOWED_PARAMS.length).fill(
+      undefined,
+    );
+    const result = fn(
+      clonedState,
+      clonedBase,
+      COMPUTE_HELPERS,
+      ...shadowedUndefined,
+    );
+
+    if (!isPlainRecord(result)) {
+      return {
+        ok: false,
+        data: baseData,
+        patchedWidgets: [],
+        error: "computeScript 必须 return 一个以 widgetId 为键的纯对象",
+      };
+    }
+
+    const merged: Record<string, Record<string, unknown>> = { ...baseData };
+    const patchedWidgets: string[] = [];
+
+    for (const [widgetId, patch] of Object.entries(result)) {
+      if (!(widgetId in baseData)) continue;
+      if (!isPlainRecord(patch)) continue;
+      merged[widgetId] = {
+        ...baseData[widgetId],
+        ...patch,
+      };
+      patchedWidgets.push(widgetId);
+    }
+
+    return {
+      ok: true,
+      data: merged,
+      patchedWidgets,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      data: baseData,
+      patchedWidgets: [],
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+function findInvalidComputedToken(value: unknown, path = "$"): string | null {
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return `${path}=${String(value)}`;
+    return null;
+  }
+  if (typeof value === "string") {
+    if (/(?:^|\W)(?:NaN|Infinity|undefined)(?:\W|$)/.test(value)) {
+      return `${path}="${value.slice(0, 40)}"`;
+    }
+    return null;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      const hit = findInvalidComputedToken(value[i], `${path}[${i}]`);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (isPlainRecord(value)) {
+    for (const [k, v] of Object.entries(value)) {
+      const hit = findInvalidComputedToken(v, `${path}.${k}`);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function buildStatePerturbations(
+  initialState: Record<string, unknown>,
+  baseWidgetData: Record<string, Record<string, unknown>>,
+): Array<{ key: string; nextState: Record<string, unknown> }> {
+  const probes: Array<{ key: string; nextState: Record<string, unknown> }> = [];
+  const seenKeys = new Set<string>();
+
+  for (const payload of Object.values(baseWidgetData)) {
+    // parameter_slider
+    const sliders = payload.sliders;
+    if (Array.isArray(sliders)) {
+      for (const s of sliders) {
+        if (!isPlainRecord(s) || typeof s.key !== "string" || seenKeys.has(s.key)) continue;
+        const min = COMPUTE_HELPERS.num(s.min, 0);
+        const max = COMPUTE_HELPERS.num(s.max, 100);
+        const cur = COMPUTE_HELPERS.num(initialState[s.key], min);
+        const target = Math.abs(max - cur) > Math.abs(cur - min) ? max : min;
+        if (target !== cur) {
+          seenKeys.add(s.key);
+          probes.push({ key: s.key, nextState: { ...initialState, [s.key]: target } });
+        }
+      }
+    }
+
+    // segmented_toggle
+    if (typeof payload.stateKey === "string" && Array.isArray(payload.options)) {
+      const k = payload.stateKey;
+      if (!seenKeys.has(k)) {
+        const cur = String(initialState[k] ?? "");
+        const alt = payload.options.find(
+          (o) => isPlainRecord(o) && typeof o.value === "string" && o.value !== cur,
+        );
+        if (alt && isPlainRecord(alt)) {
+          seenKeys.add(k);
+          probes.push({ key: k, nextState: { ...initialState, [k]: alt.value } });
+        }
+      }
+    }
+
+    // tab_switcher
+    if (typeof payload.stateKey === "string" && Array.isArray(payload.tabs)) {
+      const k = payload.stateKey;
+      if (!seenKeys.has(k)) {
+        const cur = String(initialState[k] ?? "");
+        const alt = payload.tabs.find(
+          (t) => isPlainRecord(t) && typeof t.id === "string" && t.id !== cur,
+        );
+        if (alt && isPlainRecord(alt)) {
+          seenKeys.add(k);
+          probes.push({ key: k, nextState: { ...initialState, [k]: alt.id } });
+        }
+      }
+    }
+
+    // form_group
+    if (Array.isArray(payload.fields)) {
+      for (const f of payload.fields) {
+        if (!isPlainRecord(f) || typeof f.key !== "string" || seenKeys.has(f.key)) continue;
+        if (f.inputType === "number") {
+          const cur = COMPUTE_HELPERS.num(initialState[f.key], 10);
+          const nextVal = cur === 0 ? 10 : Math.round(cur * 1.5);
+          seenKeys.add(f.key);
+          probes.push({ key: f.key, nextState: { ...initialState, [f.key]: nextVal } });
+        } else if (f.inputType === "select" && Array.isArray(f.options)) {
+          const cur = String(initialState[f.key] ?? "");
+          const alt = f.options.find(
+            (o) => isPlainRecord(o) && typeof o.value === "string" && o.value !== cur,
+          );
+          if (alt && isPlainRecord(alt)) {
+            seenKeys.add(f.key);
+            probes.push({ key: f.key, nextState: { ...initialState, [f.key]: alt.value } });
+          }
+        }
+      }
+    }
+  }
+
+  // Fallback: perturb any numeric key in initialState
+  if (probes.length === 0) {
+    for (const [k, v] of Object.entries(initialState)) {
+      if (typeof v === "number" && Number.isFinite(v)) {
+        probes.push({
+          key: k,
+          nextState: { ...initialState, [k]: v === 0 ? 5 : Math.round(v * 1.5) },
+        });
+        break;
+      }
+    }
+  }
+
+  return probes.slice(0, 3);
+}
+
+/**
+ * Server-side dry-run & reactivity verification for LLM-generated computeScript.
+ * Catches syntax errors, forbidden globals, wrong widgetIds, NaN/Infinity outputs,
+ * and confirms whether changing interactive controls actually updates display widgets.
+ */
+export function verifyDynamicComputeScript(
+  script: string,
+  initialState: Record<string, unknown>,
+  baseWidgetData: Record<string, Record<string, unknown>>,
+  widgets?: WidgetSpec[],
+): DynamicComputeVerificationResult {
+  const baseRun = executeDynamicCompute(script, initialState, baseWidgetData);
+  if (!baseRun.ok) {
+    return {
+      valid: false,
+      reactiveVerified: false,
+      patchedWidgets: [],
+      testedStateKeys: [],
+      error: baseRun.error,
+    };
+  }
+
+  if (baseRun.patchedWidgets.length === 0) {
+    const candidateIds = widgets
+      ? widgets
+          .filter((w) => w.interactionRole === "display")
+          .map((w) => w.id)
+          .join(", ")
+      : Object.keys(baseWidgetData).join(", ");
+    return {
+      valid: false,
+      reactiveVerified: false,
+      patchedWidgets: [],
+      testedStateKeys: [],
+      error: `computeScript 返回的对象未命中任何已知 widgetId（请返回如 ${candidateIds}）`,
+    };
+  }
+
+  for (const wid of baseRun.patchedWidgets) {
+    const bad = findInvalidComputedToken(baseRun.data[wid], wid);
+    if (bad) {
+      return {
+        valid: false,
+        reactiveVerified: false,
+        patchedWidgets: baseRun.patchedWidgets,
+        testedStateKeys: [],
+        error: `computeScript 初始计算结果含非法数值/文本：${bad}`,
+      };
+    }
+  }
+
+  const baseSnapshot = JSON.stringify(
+    baseRun.patchedWidgets.map((wid) => baseRun.data[wid]),
+  );
+
+  const probes = buildStatePerturbations(initialState, baseWidgetData);
+  const testedStateKeys: string[] = [];
+  let reactiveVerified = false;
+
+  for (const probe of probes) {
+    testedStateKeys.push(probe.key);
+    const nextRun = executeDynamicCompute(script, probe.nextState, baseWidgetData);
+    if (!nextRun.ok) {
+      return {
+        valid: false,
+        reactiveVerified: false,
+        patchedWidgets: baseRun.patchedWidgets,
+        testedStateKeys,
+        error: `状态 ${probe.key} 变更时 computeScript 执行报错：${nextRun.error}`,
+      };
+    }
+    for (const wid of nextRun.patchedWidgets) {
+      const bad = findInvalidComputedToken(nextRun.data[wid], wid);
+      if (bad) {
+        return {
+          valid: false,
+          reactiveVerified: false,
+          patchedWidgets: nextRun.patchedWidgets,
+          testedStateKeys,
+          error: `状态 ${probe.key} 变更后计算结果含非法数值/文本：${bad}`,
+        };
+      }
+    }
+    const nextSnapshot = JSON.stringify(
+      baseRun.patchedWidgets.map((wid) => nextRun.data[wid]),
+    );
+    if (nextSnapshot !== baseSnapshot) {
+      reactiveVerified = true;
+    }
+  }
+
+  return {
+    valid: true,
+    reactiveVerified,
+    patchedWidgets: baseRun.patchedWidgets,
+    testedStateKeys,
+  };
+}

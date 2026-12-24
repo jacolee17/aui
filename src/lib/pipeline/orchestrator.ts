@@ -46,7 +46,9 @@ import {
 } from "@/lib/prompts/turbo-plan-prompt";
 import {
   DATA_TRACK_COMPACT_SCHEMA_HINT,
+  DYNAMIC_DATA_TRACK_COMPACT_SCHEMA_HINT,
   buildDataTrackPrompt,
+  widgetPlanNeedsDynamicCompute,
 } from "@/lib/prompts/data-track-prompt";
 import {
   POLISH_COMPACT_SCHEMA_HINT,
@@ -63,6 +65,14 @@ import {
 import { buildMarkdownSpec } from "./markdown-spec";
 import { validatePipelineIntegrity } from "./validator";
 import { runDeterministicPolish } from "@/lib/runtime/polish-engine";
+import {
+  parseStateMap,
+  parseWidgetDataMap,
+} from "@/lib/runtime/compute-engine";
+import {
+  executeDynamicCompute,
+  verifyDynamicComputeScript,
+} from "@/lib/runtime/dynamic-compute";
 
 export const PRIMARY_MODEL_ID = "deepseek-v4-1-flash-261214";
 export const CONTROL_MODEL_ID = "doubao-seed-2-2-turbo-261215";
@@ -335,10 +345,20 @@ export async function runPipelineStream(
       });
 
       const requiredWidgetIds = wp.widgets.map((w) => w.id);
+      const needsDynamicCompute = widgetPlanNeedsDynamicCompute(wp);
+      const hasFormulaControl = wp.widgets.some((w) =>
+        ["parameter_slider", "segmented_toggle", "form_group", "filter_bar"].includes(
+          w.componentType,
+        ),
+      );
+
       const strictNativeDataSchema = NativeDataTrackPayloadSchema.superRefine(
         (val, ctx) => {
           const normalized = normalizeNativeDataTrack(val);
-          const covered = new Set<string>();
+          const rawMap: Record<string, Record<string, unknown>> = {};
+          for (const wid of requiredWidgetIds) {
+            rawMap[wid] = {};
+          }
           normalized.widgetData.forEach((entry, idx) => {
             try {
               const parsed = JSON.parse(entry.payloadJson) as unknown;
@@ -348,14 +368,8 @@ export async function runPipelineStream(
                   path: ["widgetData", idx, "payload"],
                   message: `widgetId=${entry.widgetId} 的 payload 必须是合法 JSON 对象`,
                 });
-              } else if (Object.keys(parsed).length === 0) {
-                ctx.addIssue({
-                  code: "custom",
-                  path: ["widgetData", idx, "payload"],
-                  message: `widgetId=${entry.widgetId} 的 payload 不能为空对象`,
-                });
               } else {
-                covered.add(entry.widgetId);
+                rawMap[entry.widgetId] = parsed as Record<string, unknown>;
               }
             } catch (e) {
               ctx.addIssue({
@@ -365,12 +379,64 @@ export async function runPipelineStream(
               });
             }
           });
-          const missing = requiredWidgetIds.filter((id) => !covered.has(id));
+
+          if (needsDynamicCompute && !normalized.computeScript) {
+            ctx.addIssue({
+              code: "custom",
+              path: ["computeScript"],
+              message:
+                "当前界面含交互控件，必须生成纯 JS 实时重算函数体 computeScript（接收 state, base, helpers 并 return { [widgetId]: payload }）",
+            });
+            return;
+          }
+
+          let effectiveMap = rawMap;
+          if (normalized.computeScript) {
+            const stateMap = parseStateMap(normalized.initialState);
+            const check = verifyDynamicComputeScript(
+              normalized.computeScript,
+              stateMap,
+              rawMap,
+              wp.widgets,
+            );
+            if (!check.valid) {
+              ctx.addIssue({
+                code: "custom",
+                path: ["computeScript"],
+                message: check.error ?? "computeScript 沙箱校验未通过",
+              });
+              return;
+            }
+            if (
+              hasFormulaControl &&
+              check.testedStateKeys.length > 0 &&
+              !check.reactiveVerified
+            ) {
+              ctx.addIssue({
+                code: "custom",
+                path: ["computeScript"],
+                message: `修改状态键 [${check.testedStateKeys.join(", ")}] 后展示控件数据未变化，请核对 computeScript 中的 state.<key> 与控件 key 完全一致`,
+              });
+              return;
+            }
+            const hydratedRun = executeDynamicCompute(
+              normalized.computeScript,
+              stateMap,
+              rawMap,
+            );
+            if (hydratedRun.ok) {
+              effectiveMap = hydratedRun.data;
+            }
+          }
+
+          const missing = requiredWidgetIds.filter(
+            (id) => !effectiveMap[id] || Object.keys(effectiveMap[id]).length === 0,
+          );
           if (missing.length > 0) {
             ctx.addIssue({
               code: "custom",
               path: ["widgetData"],
-              message: `遗漏以下 widgetId 的有效数据条目：${missing.join(", ")}`,
+              message: `以下 widgetId 在水合后仍为空对象，请补充初始数据或在 computeScript 中返回：${missing.join(", ")}`,
             });
           }
         },
@@ -381,17 +447,44 @@ export async function runPipelineStream(
           schemaName: "aui_data_track",
           zodSchema: strictNativeDataSchema,
           preferJsonObject: true,
-          compactSchemaHint: DATA_TRACK_COMPACT_SCHEMA_HINT,
+          compactSchemaHint: needsDynamicCompute
+            ? DYNAMIC_DATA_TRACK_COMPACT_SCHEMA_HINT
+            : DATA_TRACK_COMPACT_SCHEMA_HINT,
           prompt: buildDataTrackPrompt(req.prompt, currentIntent, wp),
           config: dataCfg,
           baseUrl: serverCfg.baseUrl,
           apiKey: options.apiKey,
           fetchImpl: options.fetchImpl,
         });
+        const normalized = normalizeNativeDataTrack(dtRes.data);
+
+        // Materialize initial hydrated widget payloads so SSR/JSON export always has 100% populated widgets
+        if (normalized.computeScript) {
+          const baseMap: Record<string, Record<string, unknown>> = {};
+          for (const wid of requiredWidgetIds) baseMap[wid] = {};
+          Object.assign(baseMap, parseWidgetDataMap(normalized.widgetData));
+          const hydratedRun = executeDynamicCompute(
+            normalized.computeScript,
+            parseStateMap(normalized.initialState),
+            baseMap,
+          );
+          if (hydratedRun.ok) {
+            normalized.widgetData = requiredWidgetIds.map((wid) => ({
+              widgetId: wid,
+              payloadJson: JSON.stringify(hydratedRun.data[wid] ?? {}),
+            }));
+          }
+        }
+
         return {
-          payload: normalizeNativeDataTrack(dtRes.data),
+          payload: normalized,
           latencyMs: dtRes.telemetry.latencyMs,
-          telemetry: dtRes.telemetry,
+          telemetry: {
+            ...dtRes.telemetry,
+            model: normalized.computeScript
+              ? `${dtRes.telemetry.model} (dynamic_js ✓)`
+              : dtRes.telemetry.model,
+          },
         };
       } catch (err) {
         const code = err instanceof ArkApiError ? err.code : "DATA_TRACK_ERROR";

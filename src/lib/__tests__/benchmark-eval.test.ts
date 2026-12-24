@@ -113,7 +113,7 @@ describe("Ark v0.2.1 tuning: DeepSeek V4.1 primary, native JSON data track, turb
         scores.push(evaluateBlueprintAgainstCase(bp, tc));
       }
       const md = formatEvalScorecardMarkdown(scores, executionMode);
-      expect(md).toContain("8/8");
+      expect(md).toContain(`${BENCHMARK_CASES.length}/${BENCHMARK_CASES.length}`);
       expect(scores.every((s) => s.passed)).toBe(true);
     }
   });
@@ -152,8 +152,8 @@ describe("Ark v0.2.1 tuning: DeepSeek V4.1 primary, native JSON data track, turb
         };
       } else {
         payload = {
-          engine: wave.dataTrack.engine,
-          computeProfile: wave.dataTrack.computeProfile,
+          engine: "browser_js",
+          computeProfile: "dynamic_js",
           initialState: Object.fromEntries(
             wave.dataTrack.initialState.map((s) => [s.key, JSON.parse(s.valueJson)]),
           ),
@@ -161,6 +161,18 @@ describe("Ark v0.2.1 tuning: DeepSeek V4.1 primary, native JSON data track, turb
             widgetId: w.widgetId,
             payload: JSON.parse(w.payloadJson),
           })),
+          computeScript: `
+            const guests = helpers.clamp(helpers.num(state.guestCount, 6), 1, 30);
+            const meatG = helpers.round(guests * 350);
+            return {
+              w_kpis: {
+                metrics: [
+                  { label: "总需采购羊肉", value: (meatG / 500).toFixed(1) + " 斤", delta: guests + "人份", tone: "accent" },
+                  { label: "总克重", value: meatG + " g", tone: "positive" },
+                ],
+              },
+            };
+          `,
         };
       }
 
@@ -196,10 +208,12 @@ describe("Ark v0.2.1 tuning: DeepSeek V4.1 primary, native JSON data track, turb
     expect(bp.llmHops).toBe(3);
     expect(bp.polish.accent).toBe("amber");
     expect(bp.polishTelemetry?.provider).toBe("ark");
+    expect(bp.dataTrack.computeProfile).toBe("dynamic_js");
+    expect(bp.dataTrack.computeScript.length).toBeGreaterThan(20);
     expect(bp.integrity.score).toBe(100);
   });
 
-  it("turbo_2hop uses compact wire JSON + deterministic hydration in 2 wall-clock hops", async () => {
+  it("turbo_2hop uses compact wire JSON + dynamic computeScript + deterministic hydration in 2 wall-clock hops", async () => {
     const wave = buildWaveBlueprint("wave_q1_lamb");
     const calls: string[] = [];
 
@@ -272,15 +286,22 @@ describe("Ark v0.2.1 tuning: DeepSeek V4.1 primary, native JSON data track, turb
       } else {
         payload = {
           engine: "browser_js",
-          computeProfile: "none",
+          computeProfile: "dynamic_js",
           initialState: { people: 6, style: "炭烤串" },
           widgetData: [
             { widgetId: "w_header", payload: { title: "烤羊肉备料台", subtitle: "6人份", tags: ["炭烤"] } },
-            { widgetId: "w_people", payload: { label: "人数", stateKey: "people", min: 2, max: 12, step: 1, unit: "人" } },
-            { widgetId: "w_style", payload: { label: "做法", stateKey: "style", options: [{ value: "炭烤串", label: "炭烤" }] } },
-            { widgetId: "w_kpi", payload: { items: [{ label: "鲜羊肉", value: "2.1 kg" }] } },
-            { widgetId: "w_list", payload: { title: "清单", items: [{ id: "1", text: "羊腿肉 2.1kg", done: false }] } },
+            { widgetId: "w_people", payload: { sliders: [{ key: "people", label: "人数", min: 2, max: 12, step: 1, unit: "人" }] } },
+            { widgetId: "w_style", payload: { stateKey: "style", options: [{ value: "炭烤串", label: "炭烤" }, { value: "烤箱", label: "烤箱" }] } },
+            { widgetId: "w_kpi", payload: { metrics: [{ label: "鲜羊肉", value: "2.1 kg", tone: "accent" }] } },
+            { widgetId: "w_list", payload: { items: [{ id: "1", label: "羊腿肉 2.1kg", checked: false }] } },
           ],
+          computeScript: `
+            const n = helpers.clamp(helpers.num(state.people, 6), 2, 12);
+            const kg = helpers.round(n * 0.35, 2);
+            return {
+              w_kpi: { metrics: [{ label: "鲜羊肉", value: kg + " kg", delta: n + "人·" + helpers.str(state.style, "炭烤串"), tone: "accent" }] },
+            };
+          `,
         };
       }
 
@@ -313,6 +334,8 @@ describe("Ark v0.2.1 tuning: DeepSeek V4.1 primary, native JSON data track, turb
     expect(bp.llmHops).toBe(2);
     expect(bp.integrity.score).toBe(100);
     expect(bp.polishTelemetry?.provider).toBe("ark");
+    expect(bp.dataTrack.computeProfile).toBe("dynamic_js");
+    expect(bp.dataTrack.computeScript).toContain("state.people");
     expect(bp.widgetPlan.widgets).toHaveLength(5);
   });
 });

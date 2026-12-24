@@ -3,6 +3,7 @@ import type {
   StateEntry,
   WidgetDataEntry,
 } from "@/lib/schemas/runtime";
+import { executeDynamicCompute } from "./dynamic-compute";
 
 export function parseStateMap(entries: StateEntry[]): Record<string, unknown> {
   const map: Record<string, unknown> = {};
@@ -891,30 +892,65 @@ function computeLambBbqData(
   };
 }
 
+export interface LiveComputeOutcome {
+  data: Record<string, Record<string, unknown>>;
+  mode: "dynamic_js" | "builtin_profile" | "static";
+  patchedWidgets: string[];
+  error?: string;
+}
+
+export function computeLiveWidgetDataWithMeta(
+  profile: ComputeProfile,
+  state: Record<string, unknown>,
+  baseData: Record<string, Record<string, unknown>>,
+  computeScript?: string,
+): LiveComputeOutcome {
+  if (computeScript && computeScript.trim().length > 0) {
+    const res = executeDynamicCompute(computeScript, state, baseData);
+    if (res.ok) {
+      return {
+        data: res.data,
+        mode: "dynamic_js",
+        patchedWidgets: res.patchedWidgets,
+      };
+    }
+    return {
+      data: baseData,
+      mode: "dynamic_js",
+      patchedWidgets: [],
+      error: res.error,
+    };
+  }
+
+  switch (profile) {
+    case "bonus_tax_calc":
+      return { data: computeBonusTaxData(state, baseData), mode: "builtin_profile", patchedWidgets: [] };
+    case "dali_budget_trip":
+      return { data: computeDaliTripData(state, baseData), mode: "builtin_profile", patchedWidgets: [] };
+    case "roi_budget_optimizer":
+      return { data: computeRoiOptimizerData(state, baseData), mode: "builtin_profile", patchedWidgets: [] };
+    case "mortgage_calc":
+      return { data: computeMortgageData(state, baseData), mode: "builtin_profile", patchedWidgets: [] };
+    case "phone_weight_rank":
+      return { data: computePhoneRankData(state, baseData), mode: "builtin_profile", patchedWidgets: [] };
+    case "tokyo_budget_trip":
+      return { data: computeTokyoTripData(state, baseData), mode: "builtin_profile", patchedWidgets: [] };
+    case "schedule_conflict_check":
+      return { data: computeScheduleData(state, baseData), mode: "builtin_profile", patchedWidgets: [] };
+    case "lamb_bbq_calc":
+      return { data: computeLambBbqData(state, baseData), mode: "builtin_profile", patchedWidgets: [] };
+    case "dynamic_js":
+    case "none":
+    default:
+      return { data: baseData, mode: "static", patchedWidgets: [] };
+  }
+}
+
 export function computeLiveWidgetData(
   profile: ComputeProfile,
   state: Record<string, unknown>,
   baseData: Record<string, Record<string, unknown>>,
+  computeScript?: string,
 ): Record<string, Record<string, unknown>> {
-  switch (profile) {
-    case "bonus_tax_calc":
-      return computeBonusTaxData(state, baseData);
-    case "dali_budget_trip":
-      return computeDaliTripData(state, baseData);
-    case "roi_budget_optimizer":
-      return computeRoiOptimizerData(state, baseData);
-    case "mortgage_calc":
-      return computeMortgageData(state, baseData);
-    case "phone_weight_rank":
-      return computePhoneRankData(state, baseData);
-    case "tokyo_budget_trip":
-      return computeTokyoTripData(state, baseData);
-    case "schedule_conflict_check":
-      return computeScheduleData(state, baseData);
-    case "lamb_bbq_calc":
-      return computeLambBbqData(state, baseData);
-    case "none":
-    default:
-      return baseData;
-  }
+  return computeLiveWidgetDataWithMeta(profile, state, baseData, computeScript).data;
 }

@@ -9,13 +9,14 @@ const flag = (name, fallback) => {
 
 const baseUrl = (flag("base-url", process.env.EVAL_BASE_URL || "http://localhost:3000")).replace(/\/+$/, "");
 const provider = flag("provider", "ark");
-const mode = flag("mode", "fast_merged");
+const mode = flag("mode", "turbo_2hop");
 const profileFlag = flag("profile", "deepseek-v4.1-flash");
 const llmPolishFlag = flag("polish", "true") !== "false";
 const compare = args.includes("--compare");
 const compareModels = args.includes("--compare-models");
 const compareModes = args.includes("--compare-modes");
 const includeGa = args.includes("--include-ga");
+const novelOnly = args.includes("--novel");
 const save = args.includes("--save");
 const casesFilter = flag("cases", "");
 const dumpDir = flag("dump-dir", "");
@@ -49,7 +50,6 @@ const MODEL_PROFILES = {
     },
   },
 };
-// Backwards-compatible alias
 MODEL_PROFILES["doubao-seed"] = MODEL_PROFILES["doubao-seed-turbo"];
 
 const envLocalPath = path.resolve(process.cwd(), ".env.local");
@@ -73,9 +73,31 @@ const ALL_CASES = [
   { id: "edge_simple_fact", expected: "Q4_CARD", prompt: "什么是 REST API？" },
 ];
 
+// Brand-new unseen interactive prompts with ZERO built-in compute profiles in codebase
+const NOVEL_CASES = [
+  {
+    id: "novel_q1_fitness",
+    expected: "Q1_TOOL",
+    prompt: "帮我做一个减脂/增肌每日热量与蛋白质、碳水、脂肪配比计算器，能拖动体重和身高、切换活动强度和减脂/增肌目标，实时看到三大营养素克数与热量占比。",
+  },
+  {
+    id: "novel_q1_sip",
+    expected: "Q1_TOOL",
+    prompt: "帮我算每月定投指数基金的复利收益，想能拖动每月定投金额、预期年化收益率和定投年限，实时对比累计投入本金、复利总收益与期末资产总额。",
+  },
+  {
+    id: "novel_q1_pourover",
+    expected: "Q1_TOOL",
+    prompt: "帮我做一个手冲咖啡粉水比计算器，能调咖啡粉重（12~30g）、粉水比（1:14~1:18）和热冲/冰手冲模式，实时算出总注水量、闷蒸水量、冰块克数与分段注水节奏。",
+  },
+];
+
+const SOURCE_CASES = novelOnly ? NOVEL_CASES : ALL_CASES;
 const CASES = casesFilter
-  ? ALL_CASES.filter((c) => casesFilter.split(",").map((s) => s.trim()).includes(c.id))
-  : ALL_CASES;
+  ? [...ALL_CASES, ...NOVEL_CASES].filter((c) =>
+      casesFilter.split(",").map((s) => s.trim()).includes(c.id),
+    )
+  : SOURCE_CASES;
 
 function computeDataCoverage(bp) {
   const widgetIds = new Set(bp.widgetPlan.widgets.map((w) => w.id));
@@ -92,6 +114,104 @@ function computeDataCoverage(bp) {
     }
   }
   return { validJsonCount: coveredIds.size, totalWidgets: widgetIds.size };
+}
+
+const HELPERS = Object.freeze({
+  num: (v, d = 0) => { const n = Number(v); return Number.isFinite(n) ? n : d; },
+  str: (v, d = "") => (typeof v === "string" && v.length > 0 ? v : d),
+  bool: (v, d = false) => (typeof v === "boolean" ? v : v === "true" ? true : v === "false" ? false : d),
+  clamp: (v, min, max) => (Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : min),
+  round: (v, d = 0) => {
+    if (!Number.isFinite(v)) return 0;
+    const f = 10 ** Math.max(0, Math.min(6, Math.trunc(d)));
+    return Math.round(v * f) / f;
+  },
+  fmt: (v, d = 0) => (Number.isFinite(v) ? HELPERS.round(v, d).toLocaleString("zh-CN", { minimumFractionDigits: d, maximumFractionDigits: d }) : "0"),
+  fmtYuan: (v) => (Number.isFinite(v) ? `¥${Math.round(v).toLocaleString("zh-CN")}` : "¥0"),
+  fmtWan: (v) => (Number.isFinite(v) ? `${(v / 10000).toFixed(2)} 万` : "0.00 万"),
+  pct: (a, b, d = 1) => (Number.isFinite(a) && Number.isFinite(b) && b > 0 ? HELPERS.round((a / b) * 100, d) : 0),
+});
+
+function verifyDynamicJsInBlueprint(bp) {
+  const script = (bp.dataTrack?.computeScript ?? "").trim();
+  const hasInteractive = (bp.widgetPlan?.stateModel?.length ?? 0) > 0 &&
+    bp.widgetPlan.widgets.some((w) =>
+      ["parameter_slider", "segmented_toggle", "form_group", "filter_bar", "tab_switcher"].includes(w.componentType),
+    );
+  if (!script) {
+    return {
+      expectedDynamic: hasInteractive,
+      hasScript: false,
+      reactive: false,
+      patchedCount: 0,
+      label: hasInteractive ? "NONE" : "static",
+    };
+  }
+  try {
+    const initialState = {};
+    for (const st of bp.dataTrack.initialState ?? []) {
+      try { initialState[st.key] = JSON.parse(st.valueJson); } catch { initialState[st.key] = st.valueJson; }
+    }
+    const baseData = {};
+    for (const wd of bp.dataTrack.widgetData ?? []) {
+      try { baseData[wd.widgetId] = JSON.parse(wd.payloadJson); } catch { /* ignore */ }
+    }
+    const fn = new Function("state", "base", "helpers", `"use strict";\n${script}`);
+    const out0 = fn(structuredClone(initialState), structuredClone(baseData), HELPERS);
+    const patchedKeys = Object.keys(out0 || {}).filter((k) => k in baseData);
+    const snap0 = JSON.stringify(out0);
+
+    // Perturb first slider / toggle / form / numeric state
+    let reactive = false;
+    let mutatedKey = "";
+    const probes = [];
+    for (const payload of Object.values(baseData)) {
+      if (Array.isArray(payload.sliders)) {
+        for (const s of payload.sliders) {
+          const cur = HELPERS.num(initialState[s.key], s.min);
+          const next = Math.abs(s.max - cur) > Math.abs(cur - s.min) ? s.max : s.min;
+          probes.push([s.key, next]);
+        }
+      }
+      if (typeof payload.stateKey === "string" && Array.isArray(payload.options)) {
+        const cur = String(initialState[payload.stateKey] ?? "");
+        const alt = payload.options.find((o) => o.value !== cur);
+        if (alt) probes.push([payload.stateKey, alt.value]);
+      }
+      if (Array.isArray(payload.fields)) {
+        for (const f of payload.fields) {
+          if (f.inputType === "number") {
+            const cur = HELPERS.num(initialState[f.key], 10);
+            probes.push([f.key, cur === 0 ? 10 : Math.round(cur * 1.5)]);
+          }
+        }
+      }
+    }
+    for (const [k, nextVal] of probes.slice(0, 3)) {
+      const out1 = fn(structuredClone({ ...initialState, [k]: nextVal }), structuredClone(baseData), HELPERS);
+      if (JSON.stringify(out1) !== snap0) {
+        reactive = true;
+        mutatedKey = `${k}→${nextVal}`;
+        break;
+      }
+    }
+    return {
+      expectedDynamic: hasInteractive,
+      hasScript: true,
+      reactive,
+      patchedCount: patchedKeys.length,
+      mutatedKey,
+      label: reactive ? `JS✓(${patchedKeys.length}w)` : `JS-static(${patchedKeys.length}w)`,
+    };
+  } catch (err) {
+    return {
+      expectedDynamic: hasInteractive,
+      hasScript: true,
+      reactive: false,
+      patchedCount: 0,
+      label: `JS-ERR:${String(err).slice(0, 20)}`,
+    };
+  }
 }
 
 async function runBatch(batchLabel, executionMode, profileKey, llmPolish) {
@@ -154,6 +274,7 @@ async function runBatch(batchLabel, executionMode, profileKey, llmPolish) {
         bp.assemblyTelemetry?.model?.includes("mock fallback"),
       );
       const cov = computeDataCoverage(bp);
+      const dyn = verifyDynamicJsInBlueprint(bp);
       const q = bp.intent.quadrantAssessment.quadrant;
       const row = {
         id: c.id,
@@ -168,6 +289,10 @@ async function runBatch(batchLabel, executionMode, profileKey, llmPolish) {
         dataCovered: `${cov.validJsonCount}/${cov.totalWidgets}`,
         dataCoverageRatio: cov.totalWidgets ? cov.validJsonCount / cov.totalWidgets : 1,
         dataFallback,
+        dynExpected: dyn.expectedDynamic,
+        dynReactive: dyn.reactive,
+        dynLabel: dyn.label,
+        dynMutated: dyn.mutatedKey ?? "",
         hops: bp.llmHops,
         intentMs,
         planMs,
@@ -198,7 +323,7 @@ async function runBatch(batchLabel, executionMode, profileKey, llmPolish) {
           ? `t123:${intentMs}/d+p:${dataMs}(pol:${polishMs})`
           : `i:${intentMs}/p:${planMs}/d+p:${dataMs}(pol:${polishMs})`;
       console.log(
-        `  ${row.matched && row.score >= 85 && !row.dataFallback ? "✓" : "!"} ${c.id}: ${q} (${row.matched ? "match" : `exp ${c.expected}`}) | score=${row.score} | w=${row.widgets} data=${row.dataCovered}${row.dataFallback ? " [FB]" : ""} | polish=${row.polishTheme}${polishIsLlm ? "(LLM)" : "(RULE)"} | ${row.latencyMs}ms (${stageStr}) | ${row.tokens}t${retries ? ` retry=${retries}` : ""}`,
+        `  ${row.matched && row.score >= 85 && !row.dataFallback ? "✓" : "!"} ${c.id}: ${q} (${row.matched ? "match" : `exp ${c.expected}`}) | score=${row.score} | w=${row.widgets} data=${row.dataCovered} ${row.dynLabel}${row.dataFallback ? " [FB]" : ""} | polish=${row.polishTheme}${polishIsLlm ? "(LLM)" : "(RULE)"} | ${row.latencyMs}ms (${stageStr}) | ${row.tokens}t${retries ? ` retry=${retries}` : ""}`,
       );
     } catch (err) {
       console.log(`  ✗ ${c.id}: ${err instanceof Error ? err.message : String(err)}`);
@@ -223,6 +348,8 @@ function summarize(name, profileKey, executionMode, rows) {
   const retries = okRows.reduce((a, b) => a + b.retries, 0);
   const fallbacks = okRows.filter((r) => r.dataFallback).length;
   const llmPolishCount = okRows.filter((r) => r.polishIsLlm).length;
+  const dynExpectedCount = okRows.filter((r) => r.dynExpected).length;
+  const dynReactiveCount = okRows.filter((r) => r.dynReactive).length;
   return {
     name,
     profileKey,
@@ -243,6 +370,8 @@ function summarize(name, profileKey, executionMode, rows) {
     retries,
     fallbacks,
     llmPolishCount,
+    dynExpectedCount,
+    dynReactiveCount,
     rows,
   };
 }
@@ -252,11 +381,11 @@ function toMarkdown(summaries) {
 
   if (summaries.length > 1) {
     lines.push("## 汇总对比（Head-to-Head）", "");
-    lines.push("| 方案 | 成功 | 象限命中 | 完整性 | 左轨覆盖 | LLM融合 | 平均耗时 (P50 / P95) | 总 Tokens | 重试/回退 |");
-    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    lines.push("| 方案 | 成功 | 象限命中 | 完整性 | 左轨覆盖 | 动态JS联动 | LLM融合 | 平均耗时 (P50 / P95) | 总 Tokens | 重试/回退 |");
+    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     for (const s of summaries) {
       lines.push(
-        `| **${s.name}** | ${s.okCount}/${s.total} | ${s.matchCount}/${s.total} | ${s.avgScore}/100 | ${s.avgCov}% | ${s.llmPolishCount}/${s.total} | **${s.avgMs}ms** (${s.p50Ms}/${s.p95Ms}ms) | ${s.tokens} | ${s.retries}/${s.fallbacks} |`,
+        `| **${s.name}** | ${s.okCount}/${s.total} | ${s.matchCount}/${s.total} | ${s.avgScore}/100 | ${s.avgCov}% | ${s.dynReactiveCount}/${s.dynExpectedCount} | ${s.llmPolishCount}/${s.total} | **${s.avgMs}ms** (${s.p50Ms}/${s.p95Ms}ms) | ${s.tokens} | ${s.retries}/${s.fallbacks} |`,
       );
     }
     lines.push("");
@@ -265,25 +394,26 @@ function toMarkdown(summaries) {
   for (const s of summaries) {
     lines.push(`## 明细：${s.name}（provider=\`${provider}\`, mode=\`${s.executionMode}\`）`);
     lines.push(
-      `- 成功：**${s.okCount}/${s.total}** · 象限命中：**${s.matchCount}/${s.total}** · 完整性：**${s.avgScore}/100** · 左轨覆盖：**${s.avgCov}%** · LLM Polish：**${s.llmPolishCount}/${s.total}** (均耗 ${s.avgPolishMs}ms 并行)`,
+      `- 成功：**${s.okCount}/${s.total}** · 象限命中：**${s.matchCount}/${s.total}** · 完整性：**${s.avgScore}/100** · 左轨覆盖：**${s.avgCov}%** · 动态JS联动：**${s.dynReactiveCount}/${s.dynExpectedCount}** · LLM Polish：**${s.llmPolishCount}/${s.total}** (均耗 ${s.avgPolishMs}ms 并行)`,
     );
     lines.push(
       `- 平均耗时：**${s.avgMs}ms**（P50: ${s.p50Ms}ms / P95: ${s.p95Ms}ms）· 总 Tokens：**${s.tokens}** · 重试：${s.retries} · 回退：${s.fallbacks}`,
       "",
     );
-    lines.push("| Case | 象限 | 完整性 | 控件/数据 | Polish 主题 | 总耗时 | Tokens | 备注 |");
-    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- |");
+    lines.push("| Case | 象限 | 完整性 | 控件/数据 | 动态 JS 算力 | Polish 主题 | 总耗时 | Tokens | 备注 |");
+    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     for (const r of s.rows) {
       if (!r.ok) {
-        lines.push(`| \`${r.id}\` | ERROR | - | - | - | - | - | ${r.error} |`);
+        lines.push(`| \`${r.id}\` | ERROR | - | - | - | - | - | - | ${r.error} |`);
       } else {
         const notes = [];
+        if (r.dynMutated) notes.push(`探针:${r.dynMutated}`);
         if (r.errorCodes.length) notes.push(`err:${r.errorCodes.join(",")}`);
         if (r.warningCodes.length) notes.push(`warn:${r.warningCodes.join(",")}`);
         if (r.retries) notes.push(`retry:${r.retries}`);
         if (r.dataFallback) notes.push("DATA_FALLBACK");
         lines.push(
-          `| \`${r.id}\` | ${r.expected}→${r.actual} ${r.matched ? "✓" : "≠"} | ${r.score} | ${r.widgets} (${r.dataCovered}) | ${r.polishTheme} | **${r.latencyMs}ms** | ${r.tokens} | ${notes.join(" · ") || "-"} |`,
+          `| \`${r.id}\` | ${r.expected}→${r.actual} ${r.matched ? "✓" : "≠"} | ${r.score} | ${r.widgets} (${r.dataCovered}) | ${r.dynLabel} | ${r.polishTheme} | **${r.latencyMs}ms** | ${r.tokens} | ${notes.join(" · ") || "-"} |`,
         );
       }
     }
@@ -319,7 +449,7 @@ console.log("\n" + md);
 if (save) {
   const dir = path.resolve(process.cwd(), "docs/eval-reports");
   fs.mkdirSync(dir, { recursive: true });
-  const suffix = compareModels ? "models" : compare || compareModes ? "modes" : profileFlag;
+  const suffix = novelOnly ? "novel" : compareModels ? "models" : compare || compareModes ? "modes" : profileFlag;
   const filename = `eval-${provider}-${suffix}-${new Date().toISOString().replace(/[:.]/g, "-")}.md`;
   fs.writeFileSync(path.join(dir, filename), md, "utf8");
   console.log(`已保存报告至 docs/eval-reports/${filename}`);

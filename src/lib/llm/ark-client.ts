@@ -181,7 +181,9 @@ export async function callArkStructured<T>(
   const baseUrl = normalizeBaseUrl(request.baseUrl ?? process.env.ARK_BASE_URL);
   const endpoint = `${baseUrl}/chat/completions`;
   const fetchFn = request.fetchImpl ?? fetch;
-  const timeoutMs = request.timeoutMs ?? 90_000;
+  const timeoutMs =
+    request.timeoutMs ??
+    (request.config.thinkingMode === "disabled" ? 35_000 : 60_000);
   const temperature = request.config.temperature ?? 0.2;
 
   const strictFormat = request.preferJsonObject
@@ -209,7 +211,8 @@ export async function callArkStructured<T>(
     reasoningContent?: string;
   }> {
     let attempts = 0;
-    while (attempts < 3) {
+    let transportRetries = 0;
+    while (attempts < 4) {
       attempts += 1;
       const body = buildRequestBody({
         model: request.config.model,
@@ -241,6 +244,11 @@ export async function callArkStructured<T>(
         });
       } catch (err) {
         clearTimeout(timer);
+        if (transportRetries < 1) {
+          transportRetries += 1;
+          repairedByRetry = true;
+          continue;
+        }
         if (err instanceof Error && err.name === "AbortError") {
           throw new ArkApiError(
             `调用火山方舟超时（>${Math.round(timeoutMs / 1000)}s）。如模型开启了深度思考，可尝试调低 reasoning_effort 或关闭 thinking。`,
