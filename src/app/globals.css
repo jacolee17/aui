@@ -1,0 +1,64 @@
+@import "tailwindcss";
+
+:root {
+  --surface-canvas: #faf9f6;
+  --surface-card: #ffffff;
+  --surface-muted: #f3f1eb;
+  --surface-subtle: #ebe8e0;
+  --border-hairline: #e5e3dc;
+  --border-strong: #d2cec2;
+  --ink-primary: #171717;
+  --ink-secondary: #4e4c46;
+  --ink-muted: #78746c;
+  --accent-cobalt: #1d4ed8;
+  --accent-cobalt-hover: #1e40af;
+  --accent-cobalt-soft: #eef3ff;
+  --accent-cobalt-border: #bfd4fe;
+  --status-ok: #047857;
+  --status-ok-soft: #ecfdf5;
+  --status-warn: #b45309;
+  --status-warn-soft: #fffbeb;
+  --status-err: #be123c;
+  --status-err-soft: #fff1f2;
+}
+
+@theme inline {
+  --color-background: var(--surface-canvas);
+  --color-foreground: var(--ink-primary);
+  --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+    "Noto Sans SC", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "SFMono-Regular", Menlo, Monaco, Consolas,
+    "Liberation Mono", monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  background: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Subtle drafting scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #d8d4c8;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #bdb8aa;
+}

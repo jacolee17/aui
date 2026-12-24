@@ -1,0 +1,1232 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Cpu,
+  Info,
+  MapPin,
+  RotateCcw,
+  Sparkles,
+  CheckSquare,
+  Square,
+  Copy,
+  Check,
+} from "lucide-react";
+import { QUADRANT_SHELLS } from "@/lib/catalog/quadrants";
+import {
+  computeLiveWidgetData,
+  parseStateMap,
+  parseWidgetDataMap,
+} from "@/lib/runtime/compute-engine";
+import type { UiBlueprint } from "@/lib/schemas/pipeline";
+import type { WidgetSpec } from "@/lib/schemas/widgets";
+
+interface LiveUiRendererProps {
+  blueprint: UiBlueprint;
+  device: "desktop" | "mobile";
+  selectedWidgetId: string | null;
+  onSelectWidget: (widgetId: string) => void;
+}
+
+const ACCENT_HEX: Record<string, string> = {
+  cobalt: "#1d4ed8",
+  emerald: "#047857",
+  amber: "#b45309",
+  slate: "#334155",
+};
+
+const ACCENT_SOFT: Record<string, string> = {
+  cobalt: "#eef3ff",
+  emerald: "#ecfdf5",
+  amber: "#fffbeb",
+  slate: "#f1f5f9",
+};
+
+interface SliderItem {
+  key: string;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  unit?: string;
+}
+
+interface KpiMetric {
+  label: string;
+  value: string;
+  delta?: string;
+  tone?: "accent" | "positive" | "warning" | "neutral";
+}
+
+interface ChartPoint {
+  label: string;
+  value: number;
+  secondary?: number;
+}
+
+interface DonutSegment {
+  label: string;
+  value: number;
+  color: string;
+}
+
+export function LiveUiRenderer({
+  blueprint,
+  device,
+  selectedWidgetId,
+  onSelectWidget,
+}: LiveUiRendererProps) {
+  const initialStateMap = useMemo(
+    () => parseStateMap(blueprint.dataTrack.initialState),
+    [blueprint.dataTrack.initialState],
+  );
+  const baseWidgetData = useMemo(
+    () => parseWidgetDataMap(blueprint.dataTrack.widgetData),
+    [blueprint.dataTrack.widgetData],
+  );
+
+  const [state, setState] = useState<Record<string, unknown>>(initialStateMap);
+  const [checks, setChecks] = useState<Record<string, boolean>>({});
+  const [resetNotice, setResetNotice] = useState(false);
+  const [copiedSummary, setCopiedSummary] = useState(false);
+
+  const liveData = useMemo(
+    () =>
+      computeLiveWidgetData(
+        blueprint.dataTrack.computeProfile,
+        state,
+        baseWidgetData,
+      ),
+    [blueprint.dataTrack.computeProfile, state, baseWidgetData],
+  );
+
+  const accent = ACCENT_HEX[blueprint.polish.accent] ?? "#1d4ed8";
+  const accentSoft = ACCENT_SOFT[blueprint.polish.accent] ?? "#eef3ff";
+  const shell = QUADRANT_SHELLS[blueprint.intent.quadrantAssessment.quadrant];
+  const isInlineCard =
+    blueprint.layoutPlan.viewport === "inline_card" ||
+    blueprint.intent.quadrantAssessment.quadrant === "Q4_CARD";
+  const isEditorial = blueprint.polish.surfaceTone === "editorial";
+
+  const widgetMap = new Map(blueprint.widgetPlan.widgets.map((w) => [w.id, w]));
+
+  const updateState = (key: string, value: unknown) => {
+    setState((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const resetAll = () => {
+    setState(initialStateMap);
+    setChecks({});
+    setResetNotice(true);
+    setTimeout(() => setResetNotice(false), 1200);
+  };
+
+  const copySummary = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedSummary(true);
+      setTimeout(() => setCopiedSummary(false), 1400);
+    } catch {
+      // clipboard unavailable in headless sandbox
+    }
+  };
+
+  const renderWidget = (widget: WidgetSpec) => {
+    const data = liveData[widget.id] ?? {};
+
+    switch (widget.componentType) {
+      case "header_summary": {
+        const tags = (data.tags as string[] | undefined) ?? [];
+        return (
+          <div className="flex flex-col gap-2">
+            <h3
+              className={`font-semibold tracking-tight text-[var(--ink-primary)] ${
+                isEditorial ? "text-[18px]" : "text-[15.5px]"
+              }`}
+            >
+              {(data.title as string) ?? widget.title}
+            </h3>
+            {data.subtitle ? (
+              <p className="text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
+                {String(data.subtitle)}
+              </p>
+            ) : null}
+            {tags.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {tags.map((tag) => (
+                  <span
+                    key={tag}
+                    className="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
+                    style={{ backgroundColor: accentSoft, color: accent }}
+                  >
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        );
+      }
+
+      case "kpi_metric_row": {
+        const metrics = (data.metrics as KpiMetric[] | undefined) ?? [];
+        const cols =
+          device === "mobile"
+            ? "grid-cols-2"
+            : metrics.length <= 3
+              ? "grid-cols-3"
+              : "grid-cols-4";
+        return (
+          <div className={`grid gap-2.5 ${cols}`}>
+            {metrics.map((m) => (
+              <div
+                key={m.label}
+                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-3 py-2.5"
+              >
+                <div className="text-[10.5px] leading-snug text-[var(--ink-muted)]">
+                  {m.label}
+                </div>
+                <div
+                  className="mt-1 font-mono text-[16px] font-semibold tracking-tight"
+                  style={{
+                    color:
+                      m.tone === "accent"
+                        ? accent
+                        : m.tone === "positive"
+                          ? "#047857"
+                          : m.tone === "warning"
+                            ? "#b45309"
+                            : "#171717",
+                  }}
+                >
+                  {m.value}
+                </div>
+                {m.delta ? (
+                  <div className="mt-0.5 text-[10.5px] text-[var(--ink-secondary)]">
+                    {m.delta}
+                  </div>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        );
+      }
+
+      case "parameter_slider": {
+        const sliders = (data.sliders as SliderItem[] | undefined) ?? [];
+        return (
+          <div className="flex flex-col gap-3.5">
+            {sliders.map((s) => {
+              const current = Number(state[s.key] ?? s.min);
+              const pct = Math.min(
+                100,
+                Math.max(0, ((current - s.min) / Math.max(1, s.max - s.min)) * 100),
+              );
+              const displayValue =
+                s.unit === "元" && current >= 10000
+                  ? `${(current / 10000).toFixed(current % 10000 === 0 ? 0 : 1)} 万`
+                  : `${current}${s.unit ? ` ${s.unit}` : ""}`;
+              return (
+                <div key={s.key} className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between text-[12px]">
+                    <label
+                      htmlFor={`live-slider-${s.key}`}
+                      className="font-medium text-[var(--ink-secondary)]"
+                    >
+                      {s.label}
+                    </label>
+                    <span
+                      className="font-mono text-[12px] font-semibold"
+                      style={{ color: accent }}
+                    >
+                      {displayValue}
+                    </span>
+                  </div>
+                  <input
+                    id={`live-slider-${s.key}`}
+                    type="range"
+                    min={s.min}
+                    max={s.max}
+                    step={s.step}
+                    value={current}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => updateState(s.key, Number(e.target.value))}
+                    className="h-2 w-full cursor-pointer appearance-none rounded-full bg-[#e6e3da]"
+                    style={{
+                      accentColor: accent,
+                      background: `linear-gradient(to right, ${accent} ${pct}%, #e6e3da ${pct}%)`,
+                    }}
+                  />
+                  <div className="flex justify-between font-mono text-[10px] text-[var(--ink-muted)]">
+                    <span>{s.min}</span>
+                    <span>{s.max}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        );
+      }
+
+      case "tab_switcher": {
+        const stateKey = (data.stateKey as string) ?? "activeDay";
+        const tabs =
+          (data.tabs as Array<{ id: string; label: string }> | undefined) ?? [];
+        const activeVal = String(state[stateKey] ?? tabs[0]?.id ?? "");
+        return (
+          <div className="flex flex-wrap gap-1.5 rounded-lg bg-[var(--surface-muted)] p-1">
+            {tabs.map((tab) => {
+              const active = activeVal === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  id={`live-tab-${tab.id}`}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    updateState(stateKey, tab.id);
+                  }}
+                  className={`rounded-md px-3 py-1.5 text-[12px] font-medium transition ${
+                    active
+                      ? "bg-white text-[var(--ink-primary)] shadow-xs"
+                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  }`}
+                  style={active ? { color: accent } : undefined}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        );
+      }
+
+      case "segmented_toggle": {
+        const stateKey = (data.stateKey as string) ?? "strategy";
+        const options =
+          (data.options as Array<{ value: string; label: string }> | undefined) ?? [];
+        const activeVal = String(state[stateKey] ?? options[0]?.value ?? "");
+        return (
+          <div
+            className="grid gap-1 rounded-lg bg-[var(--surface-muted)] p-1"
+            style={{
+              gridTemplateColumns: `repeat(${Math.max(1, options.length)}, minmax(0, 1fr))`,
+            }}
+          >
+            {options.map((opt) => {
+              const active = activeVal === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  id={`live-toggle-${stateKey}-${opt.value}`}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    updateState(stateKey, opt.value);
+                  }}
+                  className={`whitespace-nowrap rounded-md px-1.5 py-1.5 text-[11px] font-medium transition ${
+                    active
+                      ? "bg-white shadow-xs"
+                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  }`}
+                  style={active ? { color: accent } : undefined}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        );
+      }
+
+      case "filter_bar": {
+        const facets =
+          (data.facets as
+            | Array<{
+                key: string;
+                label: string;
+                options: Array<{ value: string; label: string }>;
+              }>
+            | undefined) ?? [];
+        return (
+          <div className="flex flex-wrap items-center gap-3">
+            {facets.map((f) => (
+              <div key={f.key} className="flex items-center gap-1.5">
+                <span className="text-[11.5px] text-[var(--ink-muted)]">
+                  {f.label}:
+                </span>
+                <select
+                  value={String(state[f.key] ?? "all")}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => updateState(f.key, e.target.value)}
+                  className="rounded-md border border-[var(--border-strong)] bg-white px-2 py-1 text-[12px] text-[var(--ink-primary)]"
+                >
+                  {f.options.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ))}
+          </div>
+        );
+      }
+
+      case "bar_line_chart": {
+        const series = (data.series as ChartPoint[] | undefined) ?? [];
+        const legend = (data.legend as string[] | undefined) ?? ["主指标", "对照"];
+        const maxVal = Math.max(
+          1,
+          ...series.flatMap((s) => [s.value, s.secondary ?? 0]),
+        );
+        const hasSecondary = series.some((s) => (s.secondary ?? 0) > 0);
+        const svgW = 420;
+        const svgH = 156;
+        const padL = 16;
+        const padB = 30;
+        const padT = 18;
+        const plotW = svgW - padL * 2;
+        const plotH = svgH - padT - padB;
+        const groupW = plotW / Math.max(1, series.length);
+
+        return (
+          <div className="flex flex-col gap-1.5">
+            {data.subtitle ? (
+              <div className="text-[11px] text-[var(--ink-muted)]">
+                {String(data.subtitle)}
+              </div>
+            ) : null}
+            <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full" aria-hidden="true">
+              <line
+                x1={padL}
+                y1={padT + plotH}
+                x2={svgW - padL}
+                y2={padT + plotH}
+                stroke="#e0ddd4"
+                strokeWidth="1"
+              />
+              {series.map((pt, i) => {
+                const cx = padL + i * groupW + groupW / 2;
+                const barW = hasSecondary ? Math.min(28, groupW * 0.3) : Math.min(40, groupW * 0.45);
+                const h1 = (pt.value / maxVal) * plotH;
+                const h2 = ((pt.secondary ?? 0) / maxVal) * plotH;
+                return (
+                  <g key={pt.label}>
+                    <rect
+                      x={hasSecondary ? cx - barW - 2 : cx - barW / 2}
+                      y={padT + plotH - h1}
+                      width={barW}
+                      height={Math.max(2, h1)}
+                      rx="3"
+                      fill={accent}
+                    />
+                    <text
+                      x={hasSecondary ? cx - barW / 2 - 2 : cx}
+                      y={padT + plotH - h1 - 4}
+                      textAnchor="middle"
+                      fontSize="9"
+                      fill="#4e4c46"
+                    >
+                      {pt.value >= 10000 ? `${(pt.value / 10000).toFixed(1)}w` : pt.value}
+                    </text>
+                    {hasSecondary ? (
+                      <>
+                        <rect
+                          x={cx + 2}
+                          y={padT + plotH - h2}
+                          width={barW}
+                          height={Math.max(2, h2)}
+                          rx="3"
+                          fill="#93b4fa"
+                        />
+                        <text
+                          x={cx + barW / 2 + 2}
+                          y={padT + plotH - h2 - 4}
+                          textAnchor="middle"
+                          fontSize="8.5"
+                          fill="#78746c"
+                        >
+                          {(pt.secondary ?? 0) >= 10000
+                            ? `${((pt.secondary ?? 0) / 10000).toFixed(1)}w`
+                            : pt.secondary}
+                        </text>
+                      </>
+                    ) : null}
+                    <text
+                      x={cx}
+                      y={svgH - 10}
+                      textAnchor="middle"
+                      fontSize="10"
+                      fill="#52504b"
+                    >
+                      {pt.label}
+                    </text>
+                  </g>
+                );
+              })}
+            </svg>
+            <div className="flex items-center gap-4 text-[10.5px] text-[var(--ink-secondary)]">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: accent }} />
+                {legend[0]}
+              </span>
+              {hasSecondary && legend[1] ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-[#93b4fa]" />
+                  {legend[1]}
+                </span>
+              ) : null}
+            </div>
+          </div>
+        );
+      }
+
+      case "donut_breakdown_chart": {
+        const segments = (data.segments as DonutSegment[] | undefined) ?? [];
+        const total = Math.max(
+          1,
+          segments.reduce((s, seg) => s + seg.value, 0),
+        );
+        const radius = 36;
+        const circumference = 2 * Math.PI * radius;
+        const arcs = segments.map((seg, idx) => {
+          const prevSum = segments
+            .slice(0, idx)
+            .reduce((s, item) => s + item.value, 0);
+          return {
+            seg,
+            dash: (seg.value / total) * circumference,
+            offset: (prevSum / total) * circumference,
+          };
+        });
+
+        return (
+          <div className="flex flex-wrap items-center justify-center gap-5 py-1">
+            <div className="relative h-[108px] w-[108px]">
+              <svg viewBox="0 0 100 100" className="h-full w-full -rotate-90" aria-hidden="true">
+                {arcs.map(({ seg, dash, offset }) => (
+                  <circle
+                    key={seg.label}
+                    cx="50"
+                    cy="50"
+                    r={radius}
+                    fill="none"
+                    stroke={seg.color}
+                    strokeWidth="12"
+                    strokeDasharray={`${dash} ${circumference}`}
+                    strokeDashoffset={-offset}
+                  />
+                ))}
+              </svg>
+              {data.centerValue ? (
+                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+                  <span className="font-mono text-[13px] font-semibold text-[var(--ink-primary)]">
+                    {String(data.centerValue)}
+                  </span>
+                  <span className="text-[9.5px] text-[var(--ink-muted)]">
+                    {String(data.centerLabel ?? "")}
+                  </span>
+                </div>
+              ) : null}
+            </div>
+            <div className="flex flex-col gap-1.5 text-[11.5px]">
+              {segments.map((seg) => (
+                <div key={seg.label} className="flex items-center justify-between gap-4">
+                  <span className="inline-flex items-center gap-1.5 text-[var(--ink-secondary)]">
+                    <span
+                      className="h-2.5 w-2.5 rounded-sm"
+                      style={{ backgroundColor: seg.color }}
+                    />
+                    {seg.label}
+                  </span>
+                  <span className="font-mono text-[11px] font-medium text-[var(--ink-primary)]">
+                    {seg.value} ({((seg.value / total) * 100).toFixed(0)}%)
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      }
+
+      case "comparison_table": {
+        const columns = (data.columns as string[] | undefined) ?? [];
+        const rows =
+          (data.rows as Array<{ dimension: string; values: string[] }> | undefined) ?? [];
+        const highlightCol = typeof data.highlightCol === "number" ? data.highlightCol : -1;
+        return (
+          <div className="overflow-x-auto rounded-lg border border-[var(--border-hairline)]">
+            <table className="w-full border-collapse text-left text-[11.5px]">
+              <thead>
+                <tr className="bg-[var(--surface-muted)]">
+                  {columns.map((col, idx) => (
+                    <th
+                      key={col}
+                      className="whitespace-nowrap border-b border-[var(--border-hairline)] px-2 py-1.5 font-semibold text-[var(--ink-primary)]"
+                      style={
+                        idx === highlightCol
+                          ? { backgroundColor: accentSoft, color: accent }
+                          : undefined
+                      }
+                    >
+                      {col}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-hairline)]">
+                {rows.map((row) => (
+                  <tr key={row.dimension} className="bg-white">
+                    <td className="whitespace-nowrap px-2 py-1.5 font-medium text-[var(--ink-secondary)]">
+                      {row.dimension}
+                    </td>
+                    {row.values.map((val, vIdx) => (
+                      <td
+                        key={`${row.dimension}-${vIdx}`}
+                        className="px-2 py-1.5 text-[var(--ink-primary)]"
+                        style={
+                          vIdx + 1 === highlightCol
+                            ? { backgroundColor: `${accentSoft}80`, fontWeight: 500 }
+                            : undefined
+                        }
+                      >
+                        {val}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      }
+
+      case "timeline_schedule": {
+        const stateKey = (data.stateKey as string) ?? "activeDay";
+        const activeVal = String(state[stateKey] ?? data.activeDay ?? "");
+        const daysMap = data.days as
+          | Record<
+              string,
+              Array<{
+                time: string;
+                title: string;
+                location?: string;
+                duration?: string;
+                note?: string;
+              }>
+            >
+          | undefined;
+        const items =
+          (daysMap && activeVal ? daysMap[activeVal] : undefined) ??
+          (data.items as
+            | Array<{
+                time: string;
+                title: string;
+                location?: string;
+                duration?: string;
+                note?: string;
+              }>
+            | undefined) ??
+          (daysMap ? Object.values(daysMap)[0] : undefined) ??
+          [];
+        return (
+          <div className="flex flex-col gap-2.5">
+            {items.map((item) => (
+              <div key={`${item.time}-${item.title}`} className="flex gap-3">
+                <div className="w-12 shrink-0 pt-1 font-mono text-[11px] font-semibold" style={{ color: accent }}>
+                  {item.time}
+                </div>
+                <div className="flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-3 py-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12.5px] font-medium text-[var(--ink-primary)]">
+                      {item.title}
+                    </span>
+                    {item.duration ? (
+                      <span className="shrink-0 font-mono text-[10px] text-[var(--ink-muted)]">
+                        {item.duration}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                    {item.location ? `${item.location} · ` : ""}
+                    {item.note ?? ""}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        );
+      }
+
+      case "map_route_placeholder": {
+        const stateKey = (data.stateKey as string) ?? "activeDay";
+        const activeVal = String(state[stateKey] ?? data.activeDay ?? "");
+        const routesMap = data.routes as
+          | Record<string, Array<{ order: number; name: string; area: string }>>
+          | undefined;
+        const stops =
+          (routesMap && activeVal ? routesMap[activeVal] : undefined) ??
+          (data.stops as Array<{ order: number; name: string; area: string }> | undefined) ??
+          (routesMap ? Object.values(routesMap)[0] : undefined) ??
+          [];
+        return (
+          <div className="flex flex-col gap-2.5">
+            <div className="flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
+              <span className="inline-flex items-center gap-1">
+                <MapPin className="h-3.5 w-3.5" style={{ color: accent }} />
+                {String(data.centerLabel ?? "动线示意")}
+              </span>
+              <span>共 {stops.length} 站</span>
+            </div>
+            <div className="relative rounded-lg border border-[var(--border-hairline)] bg-[#f4f6f2] p-3">
+              <div className="flex flex-col gap-2">
+                {stops.map((stop, idx) => (
+                  <div key={stop.name} className="flex items-center gap-2.5">
+                    <div
+                      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-[10px] font-semibold text-white"
+                      style={{ backgroundColor: idx === stops.length - 1 ? "#047857" : accent }}
+                    >
+                      {stop.order}
+                    </div>
+                    <div className="flex flex-1 items-center justify-between rounded-md bg-white/90 px-2.5 py-1.5 text-[12px] shadow-2xs">
+                      <span className="font-medium text-[var(--ink-primary)]">
+                        {stop.name}
+                      </span>
+                      <span className="text-[10.5px] text-[var(--ink-muted)]">
+                        {stop.area}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      case "checklist_panel": {
+        const items =
+          (data.items as Array<{ id: string; label: string; checked?: boolean }> | undefined) ?? [];
+        return (
+          <div className="flex flex-col gap-2">
+            {items.map((item) => {
+              const checked = checks[item.id] ?? Boolean(item.checked);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setChecks((prev) => ({ ...prev, [item.id]: !checked }));
+                  }}
+                  className="flex items-center gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-left text-[12px] transition hover:border-[var(--border-strong)]"
+                >
+                  {checked ? (
+                    <CheckSquare className="h-4 w-4 shrink-0 text-[#047857]" />
+                  ) : (
+                    <Square className="h-4 w-4 shrink-0 text-[#b4b0a5]" />
+                  )}
+                  <span
+                    className={
+                      checked
+                        ? "text-[var(--ink-muted)] line-through"
+                        : "text-[var(--ink-primary)]"
+                    }
+                  >
+                    {item.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        );
+      }
+
+      case "item_card_grid": {
+        const items =
+          (data.items as
+            | Array<{
+                title: string;
+                subtitle: string;
+                badge?: string;
+                score?: string;
+                tags?: string[];
+              }>
+            | undefined) ?? [];
+        return (
+          <div className={`grid gap-2.5 ${device === "mobile" ? "grid-cols-1" : "grid-cols-2"}`}>
+            {items.map((it) => (
+              <div
+                key={it.title}
+                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] p-3"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-[13px] font-semibold text-[var(--ink-primary)]">
+                      {it.title}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                      {it.subtitle}
+                    </div>
+                  </div>
+                  {it.badge ? (
+                    <span
+                      className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                      style={{ backgroundColor: accentSoft, color: accent }}
+                    >
+                      {it.badge}
+                    </span>
+                  ) : null}
+                </div>
+                {it.tags ? (
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {it.tags.map((t) => (
+                      <span
+                        key={t}
+                        className="rounded bg-white px-1.5 py-0.5 text-[10px] text-[var(--ink-secondary)]"
+                      >
+                        {t}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        );
+      }
+
+      case "calendar_agenda": {
+        const days = (data.days as string[] | undefined) ?? ["周一", "周二", "周三", "周四", "周五"];
+        const events =
+          (data.events as
+            | Array<{
+                day: string;
+                timeRange: string;
+                title: string;
+                track: string;
+                owner: string;
+                conflict?: boolean;
+              }>
+            | undefined) ?? [];
+        return (
+          <div className={`grid gap-2 ${device === "mobile" ? "grid-cols-1" : "grid-cols-5"}`}>
+            {days.map((day) => {
+              const dayEvents = events.filter((ev) => ev.day === day);
+              return (
+                <div
+                  key={day}
+                  className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] p-2"
+                >
+                  <div className="mb-1.5 text-center text-[11px] font-semibold text-[var(--ink-secondary)]">
+                    {day}
+                  </div>
+                  <div className="space-y-1.5">
+                    {dayEvents.length === 0 ? (
+                      <div className="py-3 text-center text-[10px] text-[var(--ink-muted)]">
+                        无日程
+                      </div>
+                    ) : (
+                      dayEvents.map((ev) => (
+                        <div
+                          key={`${ev.day}-${ev.timeRange}-${ev.title}`}
+                          className={`rounded-md border p-1.5 text-[10.5px] ${
+                            ev.conflict
+                              ? "border-[#fca5a5] bg-[#fef2f2]"
+                              : "border-[var(--border-hairline)] bg-white"
+                          }`}
+                        >
+                          <div className="font-mono text-[9.5px] text-[var(--ink-muted)]">
+                            {ev.timeRange}
+                          </div>
+                          <div className="mt-0.5 font-medium text-[var(--ink-primary)]">
+                            {ev.title}
+                          </div>
+                          <div className="mt-0.5 text-[9.5px] text-[var(--ink-secondary)]">
+                            {ev.owner} {ev.conflict ? "· 冲突" : ""}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        );
+      }
+
+      case "markdown_brief": {
+        const bullets = (data.bullets as string[] | undefined) ?? [];
+        return (
+          <div className="flex flex-col gap-2">
+            {data.heading ? (
+              <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
+                {String(data.heading)}
+              </div>
+            ) : null}
+            {bullets.length > 0 ? (
+              <ul className="space-y-1.5 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
+                {bullets.map((b, i) => (
+                  <li key={i} className="flex items-start gap-2">
+                    <span
+                      className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: accent }}
+                    />
+                    <span>{b}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {data.conclusion ? (
+              <div
+                className="mt-1 rounded-md px-3 py-2 text-[12px] font-medium"
+                style={{ backgroundColor: accentSoft, color: accent }}
+              >
+                {String(data.conclusion)}
+              </div>
+            ) : null}
+          </div>
+        );
+      }
+
+      case "step_progress": {
+        const steps =
+          (data.steps as
+            | Array<{ id: string; title: string; status: string; desc?: string }>
+            | undefined) ?? [];
+        return (
+          <div className={`grid gap-2.5 ${device === "mobile" ? "grid-cols-1" : "grid-cols-3"}`}>
+            {steps.map((st, idx) => (
+              <div
+                key={st.id}
+                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] p-3"
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    className="flex h-5 w-5 items-center justify-center rounded-full font-mono text-[10px] font-semibold text-white"
+                    style={{
+                      backgroundColor:
+                        st.status === "done"
+                          ? "#047857"
+                          : st.status === "active"
+                            ? accent
+                            : "#a39f96",
+                    }}
+                  >
+                    {idx + 1}
+                  </span>
+                  <span className="text-[12px] font-semibold text-[var(--ink-primary)]">
+                    {st.title}
+                  </span>
+                </div>
+                {st.desc ? (
+                  <p className="mt-1.5 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
+                    {st.desc}
+                  </p>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        );
+      }
+
+      case "alert_callout": {
+        const severity = String(data.severity ?? "warning");
+        const isInfo = severity === "info";
+        return (
+          <div
+            className={`flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-[12.5px] ${
+              isInfo
+                ? "border-[#bfd4fe] bg-[#eef3ff] text-[#1e3a8a]"
+                : "border-[#fcd34d] bg-[#fffbeb] text-[#92400e]"
+            }`}
+          >
+            {isInfo ? (
+              <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#1d4ed8]" />
+            ) : (
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#b45309]" />
+            )}
+            <div>
+              <div className="font-semibold">
+                {String(data.title ?? widget.title)}
+              </div>
+              {data.message ? (
+                <p className="mt-0.5 text-[12px] leading-relaxed opacity-90">
+                  {String(data.message)}
+                </p>
+              ) : null}
+            </div>
+          </div>
+        );
+      }
+
+      case "form_group": {
+        const fields =
+          (data.fields as
+            | Array<{
+                key: string;
+                label: string;
+                inputType: "text" | "number" | "select";
+                placeholder?: string;
+                options?: Array<{ value: string; label: string }>;
+              }>
+            | undefined) ?? [];
+        return (
+          <div className={`grid gap-3 ${device === "mobile" ? "grid-cols-1" : "grid-cols-2"}`}>
+            {fields.map((field) => {
+              const rawVal = state[field.key];
+              const strVal = rawVal === undefined || rawVal === null ? "" : String(rawVal);
+              return (
+                <div key={field.key} className="flex flex-col gap-1">
+                  <label
+                    htmlFor={`live-form-${field.key}`}
+                    className="text-[11.5px] font-medium text-[var(--ink-secondary)]"
+                  >
+                    {field.label}
+                  </label>
+                  {field.inputType === "select" ? (
+                    <select
+                      id={`live-form-${field.key}`}
+                      value={strVal || field.options?.[0]?.value || ""}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => updateState(field.key, e.target.value)}
+                      className="rounded-md border border-[var(--border-strong)] bg-white px-2.5 py-1.5 text-[12px] text-[var(--ink-primary)] focus:border-[var(--accent-cobalt)] focus:outline-none"
+                    >
+                      {(field.options ?? []).map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      id={`live-form-${field.key}`}
+                      type={field.inputType === "number" ? "number" : "text"}
+                      value={strVal}
+                      placeholder={field.placeholder}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) =>
+                        updateState(
+                          field.key,
+                          field.inputType === "number"
+                            ? e.target.value === ""
+                              ? ""
+                              : Number(e.target.value)
+                            : e.target.value,
+                        )
+                      }
+                      className="rounded-md border border-[var(--border-strong)] bg-white px-2.5 py-1.5 text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent-cobalt)] focus:outline-none"
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        );
+      }
+
+      case "key_value_details": {
+        const pairs =
+          (data.pairs as
+            | Array<{
+                label: string;
+                value: string;
+                stateKey?: string;
+                hint?: string;
+              }>
+            | undefined) ?? [];
+        return (
+          <dl className="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)]">
+            {pairs.map((pair) => {
+              const liveVal =
+                pair.stateKey && state[pair.stateKey] !== undefined
+                  ? String(state[pair.stateKey])
+                  : pair.value;
+              return (
+                <div
+                  key={pair.label}
+                  className="flex flex-wrap items-baseline justify-between gap-2 px-3 py-2 text-[12px]"
+                >
+                  <dt className="text-[var(--ink-muted)]">{pair.label}</dt>
+                  <dd className="text-right">
+                    <span className="font-medium text-[var(--ink-primary)]">
+                      {liveVal}
+                    </span>
+                    {pair.hint ? (
+                      <span className="ml-1.5 text-[10.5px] text-[var(--ink-muted)]">
+                        {pair.hint}
+                      </span>
+                    ) : null}
+                  </dd>
+                </div>
+              );
+            })}
+          </dl>
+        );
+      }
+
+      case "action_bar": {
+        const copyLabel = String(data.copyLabel ?? "复制摘要");
+        const fallbackSummary = `${blueprint.intent.taskTitle}\n${JSON.stringify(state, null, 2)}`;
+        const copyText =
+          typeof data.copyText === "string" && data.copyText.trim().length > 0
+            ? data.copyText
+            : fallbackSummary;
+        return (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11.5px] text-[var(--ink-muted)]">
+              {String(data.note ?? "已与当前蓝图状态实时绑定")}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void copySummary(copyText);
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-white px-3 py-1.5 text-[11.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              >
+                {copiedSummary ? (
+                  <Check className="h-3.5 w-3.5 text-[#047857]" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                {copiedSummary ? "已复制" : copyLabel}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  resetAll();
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-white px-3 py-1.5 text-[11.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              >
+                {resetNotice ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 text-[#047857]" />
+                ) : (
+                  <RotateCcw className="h-3.5 w-3.5" />
+                )}
+                {resetNotice ? "已重置" : String(data.resetLabel ?? "重置参数")}
+              </button>
+            </div>
+          </div>
+        );
+      }
+
+      default:
+        return (
+          <div className="text-[12px] text-[var(--ink-muted)]">
+            {widget.purpose}
+          </div>
+        );
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-3">
+      {/* Dual-track runtime bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-3 py-2 text-[11px]">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium"
+            style={{ backgroundColor: accentSoft, color: accent }}
+          >
+            <Sparkles className="h-3 w-3" />
+            {shell.shortLabel} · {shell.shellName}
+          </span>
+          <span className="inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] bg-white px-2 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+            <Cpu className="h-3 w-3" />
+            左轨: {blueprint.dataTrack.engine}
+          </span>
+        </div>
+        <div className="font-mono text-[10px] text-[var(--ink-muted)]">
+          theme: {blueprint.polish.accent} · {blueprint.polish.density} ·{" "}
+          {blueprint.polish.surfaceTone}
+        </div>
+      </div>
+
+      {/* Live UI Artboard */}
+      <div
+        className={`mx-auto flex w-full flex-col transition-all duration-200 ${
+          device === "mobile"
+            ? "max-w-[390px] rounded-2xl border border-[var(--border-strong)] bg-white p-3.5 shadow-sm"
+            : isInlineCard
+              ? "max-w-[520px] rounded-2xl border border-[var(--border-strong)] bg-white p-4 shadow-sm"
+              : "w-full"
+        } ${blueprint.polish.density === "spacious" ? "gap-4" : "gap-3"}`}
+      >
+        {blueprint.layoutPlan.sections.map((section) => (
+          <div
+            key={section.id}
+            className={
+              device === "mobile" || isInlineCard
+                ? "flex flex-col gap-3"
+                : "grid grid-cols-12 gap-3"
+            }
+            style={
+              device === "desktop" && !isInlineCard
+                ? { gridAutoFlow: "row dense" }
+                : undefined
+            }
+          >
+            {section.slots.map((slot) => {
+              const widget = widgetMap.get(slot.widgetId);
+              if (!widget) return null;
+              const isSelected = selectedWidgetId === widget.id;
+              const isAlert = widget.componentType === "alert_callout";
+
+              return (
+                <div
+                  key={`${section.id}-${slot.widgetId}`}
+                  id={`live-slot-${slot.widgetId}`}
+                  onClick={() => onSelectWidget(slot.widgetId)}
+                  style={
+                    device === "desktop" && !isInlineCard
+                      ? {
+                          gridColumn: `span ${Math.min(12, Math.max(1, slot.colSpan))} / span ${Math.min(12, Math.max(1, slot.colSpan))}`,
+                          gridRow: `span ${Math.min(4, Math.max(1, slot.rowSpan))} / span ${Math.min(4, Math.max(1, slot.rowSpan))}`,
+                        }
+                      : undefined
+                  }
+                  className={`cursor-pointer rounded-xl transition-all ${
+                    isAlert
+                      ? ""
+                      : `border bg-white ${
+                          blueprint.polish.density === "spacious" ? "p-4" : "p-3.5"
+                        }`
+                  } ${
+                    isSelected && !isAlert
+                      ? "ring-2 ring-[var(--accent-cobalt)]/25"
+                      : !isAlert
+                        ? "border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
+                        : ""
+                  }`}
+                >
+                  {!isAlert &&
+                  widget.componentType !== "header_summary" &&
+                  widget.componentType !== "tab_switcher" &&
+                  widget.componentType !== "action_bar" ? (
+                    <div className="mb-2.5 flex items-center justify-between gap-2">
+                      <span className="text-[12px] font-semibold text-[var(--ink-primary)]">
+                        {widget.title}
+                      </span>
+                      <span className="font-mono text-[9.5px] text-[var(--ink-muted)]">
+                        {widget.componentType}
+                      </span>
+                    </div>
+                  ) : null}
+
+                  {renderWidget(widget)}
+                </div>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
