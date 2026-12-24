@@ -3,11 +3,15 @@ import {
   APPLE_HIG_CATEGORY_LABELS,
   APPLE_HIG_GAP_CANDIDATES,
   WIDGET_CATALOG,
+  WIDGET_CATALOG_MAP,
   WIDGET_TYPES,
   formatCatalogForPrompt,
+  formatCompactCatalogForPrompt,
 } from "@/lib/catalog/components";
 import { buildWaveBlueprint } from "@/lib/eval/simulated-waves";
 import { buildPhase2Bundle } from "@/lib/pipeline/phase2-contract";
+import { widgetPlanNeedsDynamicCompute } from "@/lib/prompts/data-track-prompt";
+import { verifyDynamicComputeScript } from "@/lib/runtime/dynamic-compute";
 import {
   computeScaleBar,
   haversineKm,
@@ -15,8 +19,9 @@ import {
 } from "@/lib/runtime/map-projection";
 
 describe("Apple HIG catalog alignment", () => {
-  it("maps every single widget in WIDGET_CATALOG to Apple HIG metadata", () => {
-    expect(WIDGET_CATALOG.length).toBe(WIDGET_TYPES.length);
+  it("maps every single widget in WIDGET_CATALOG (25 total) to Apple HIG metadata", () => {
+    expect(WIDGET_TYPES.length).toBe(25);
+    expect(WIDGET_CATALOG.length).toBe(25);
 
     for (const entry of WIDGET_CATALOG) {
       expect(APPLE_HIG_CATEGORY_LABELS[entry.appleHigCategory]).toBeTruthy();
@@ -39,14 +44,146 @@ describe("Apple HIG catalog alignment", () => {
     expect(mapBinding?.appleHigComponents).toContain("Map View (MapKit)");
 
     const fullCatalogText = formatCatalogForPrompt();
+    const compactCatalogText = formatCompactCatalogForPrompt();
     expect(fullCatalogText).toContain("Apple HIG: Map View (MapKit)");
+
+    const newHigTypes = [
+      "stepper_toggle_group",
+      "date_time_picker",
+      "disclosure_sheet",
+      "media_gallery",
+      "gauge_activity_ring",
+    ] as const;
+    for (const type of newHigTypes) {
+      expect(WIDGET_CATALOG_MAP[type]).toBeDefined();
+      expect(fullCatalogText).toContain(`\`${type}\``);
+      expect(compactCatalogText).toContain(`\`${type}\``);
+    }
   });
 
-  it("lists prioritized Apple HIG gap candidates", () => {
-    expect(APPLE_HIG_GAP_CANDIDATES.length).toBeGreaterThanOrEqual(4);
-    expect(
-      APPLE_HIG_GAP_CANDIDATES.some((g) => g.priority === "P0"),
-    ).toBe(true);
+  it("marks all 5 Apple HIG gap candidates as implemented in the 25-widget library", () => {
+    expect(APPLE_HIG_GAP_CANDIDATES).toHaveLength(5);
+    for (const gap of APPLE_HIG_GAP_CANDIDATES) {
+      expect(gap.status).toBe("implemented");
+      expect(WIDGET_TYPES).toContain(gap.proposedType);
+      expect(WIDGET_CATALOG_MAP[gap.proposedType]).toBeDefined();
+    }
+  });
+
+  it("supports dynamic JS reactivity probes for stepper_toggle_group and date_time_picker", () => {
+    const needsDynamic = widgetPlanNeedsDynamicCompute({
+      summary: "餐厅预订与目标环联动",
+      stateModel: [
+        { key: "guests", valueType: "number", defaultValue: "4", label: "人数", description: "用餐人数" },
+        { key: "sugarFree", valueType: "boolean", defaultValue: "true", label: "无糖饮品", description: "切换饮品糖分" },
+        { key: "bookingDate", valueType: "string", defaultValue: "2026-12-26", label: "预订日期", description: "选择日期" },
+        { key: "bookingSlot", valueType: "string", defaultValue: "18:30", label: "时段", description: "选择包厢时段" },
+      ],
+      dataContract: {
+        computeEngine: "browser_js",
+        outputFields: [
+          {
+            key: "rings",
+            label: "目标达标环",
+            shape: "Array<{label,value,max}>",
+            consumedByWidgets: ["w_rings"],
+          },
+        ],
+      },
+      widgets: [
+        {
+          id: "w_controls",
+          componentType: "stepper_toggle_group",
+          title: "人数与偏好",
+          purpose: "微调人数与无糖饮品",
+          priority: "primary",
+          interactionRole: "input",
+          sizeHint: "compact",
+          readsState: ["guests", "sugarFree"],
+          writesState: ["guests", "sugarFree"],
+          propsSummary: [{ key: "steppers", value: "guests" }],
+        },
+        {
+          id: "w_datetime",
+          componentType: "date_time_picker",
+          title: "预订日期与时段",
+          purpose: "选择日期与包厢时段",
+          priority: "primary",
+          interactionRole: "input",
+          sizeHint: "compact",
+          readsState: ["bookingDate", "bookingSlot"],
+          writesState: ["bookingDate", "bookingSlot"],
+          propsSummary: [{ key: "stateKey", value: "bookingDate" }],
+        },
+        {
+          id: "w_rings",
+          componentType: "gauge_activity_ring",
+          title: "营养与预算目标环",
+          purpose: "展示热量与预算达成率",
+          priority: "primary",
+          interactionRole: "display",
+          sizeHint: "medium",
+          readsState: ["guests", "sugarFree", "bookingDate", "bookingSlot"],
+          writesState: [],
+          propsSummary: [{ key: "style", value: "ring" }],
+        },
+      ],
+      omittedConsiderations: [],
+    });
+    expect(needsDynamic).toBe(true);
+
+    const script = `
+      const guests = helpers.clamp(helpers.num(state.guests, 4), 1, 12);
+      const sugarFree = helpers.bool(state.sugarFree, true);
+      const slot = helpers.str(state.bookingSlot, "18:30");
+      const kcal = guests * (sugarFree ? 420 : 540) + (slot === "20:00" ? 60 : 0);
+      return {
+        w_rings: {
+          centerValue: helpers.fmt(kcal) + " kcal",
+          centerLabel: helpers.str(state.bookingDate, "2026-12-26"),
+          rings: [
+            { label: "热量控制", value: kcal, max: 3000, unit: "kcal", tone: kcal > 2600 ? "warning" : "positive" }
+          ]
+        }
+      };
+    `;
+
+    const checkStepper = verifyDynamicComputeScript(
+      script,
+      { guests: 4, sugarFree: true, bookingDate: "2026-12-26", bookingSlot: "18:30" },
+      {
+        w_controls: {
+          steppers: [{ key: "guests", label: "人数", min: 1, max: 12, step: 1, unit: "人" }],
+          toggles: [{ key: "sugarFree", label: "无糖饮品" }],
+        },
+        w_rings: {},
+      },
+    );
+    expect(checkStepper.valid).toBe(true);
+    expect(checkStepper.reactiveVerified).toBe(true);
+    expect(checkStepper.testedStateKeys).toContain("guests");
+    expect(checkStepper.testedStateKeys).toContain("sugarFree");
+
+    const checkDate = verifyDynamicComputeScript(
+      script,
+      { guests: 4, sugarFree: true, bookingDate: "2026-12-26", bookingSlot: "18:30" },
+      {
+        w_datetime: {
+          stateKey: "bookingDate",
+          timeStateKey: "bookingSlot",
+          quickPresets: [
+            { label: "周六", value: "2026-12-26" },
+            { label: "周日", value: "2026-12-27" },
+          ],
+          timeSlots: ["18:30", "20:00"],
+        },
+        w_rings: {},
+      },
+    );
+    expect(checkDate.valid).toBe(true);
+    expect(checkDate.reactiveVerified).toBe(true);
+    expect(checkDate.testedStateKeys).toContain("bookingDate");
+    expect(checkDate.testedStateKeys).toContain("bookingSlot");
   });
 });
 

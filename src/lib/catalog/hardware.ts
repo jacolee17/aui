@@ -79,7 +79,10 @@ export const HARDWARE_SCENARIOS: Record<
     preferredWidgets: [
       "header_summary",
       "kpi_metric_row",
+      "gauge_activity_ring",
       "segmented_toggle",
+      "stepper_toggle_group",
+      "media_gallery",
       "step_progress",
       "checklist_panel",
       "alert_callout",
@@ -90,7 +93,7 @@ export const HARDWARE_SCENARIOS: Record<
 2. **Focus is the Cursor · 四向焦点导航 + Neural Band sEMG + WebMCP 语音（重写 Q2 下一步）**：Meta Display 无触摸屏、无鼠标指针、无 hover！操作完全依赖「四向方向焦点移动 + 拇指捏合确认（Enter）+ 旋腕（RelativeOrientationSensor）微调数值」或「6 麦自然语音 / WebMCP 直达指令」；\`nextActions\` 必须体现「镜头扫一眼确认」「Neural Band 滑选/轻捏/旋腕」「一句话语音触发」，禁止出现“打字填表”“多滑块精拖”“点返回按钮”（返回由系统 Back 统一接管）。
 3. **光学加色显示（Additive-Light 600×600 · 20° FOV · 42 PPD · Noto Sans ≥16px）单任务极简屏（重写打分与象限）**：纯黑背景代表透明不发光，每多一个亮点都会遮挡现实视线并耗电；官方规范要求**一屏只做 1 个任务、1 个主内容区、页眉 ≤2 词、Tab 标签 1 词**。\`contentScore\` 必须压低（≤4），优先路由至 \`Q4_CARD\`（2~3 模块一眼扫读）或极简 \`Q1_TOOL\`（3~4 模块 + 最多 1 个 Neural Band 快捷切换），严禁落入 \`Q2_WORKBENCH\`；在 \`hardwareAdaptation.quadrantShiftNote\` 中明确说明如何按 Meta Display 加色单任务规范收敛。`,
     planningPromptGuidance:
-      "目标硬件为【Meta Ray-Ban Display + Neural Band（官方 @wearables-ui-toolkit/mrbd 规范）】：控件总数**严控 2~4 个**；布局强制 `single_column_flow` 单轴单列（避免嵌套滚轴与纯白大块遮挡视线）；标题与标签极致简短（页眉 ≤2 词、选项 2~3 字、字号可读 ≥16px）；**禁用** `comparison_table`、`form_group`、`calendar_agenda`；优先 `header_summary` + `kpi_metric_row`（Numeral 大数字）+ 最多 1 个 2~3 项短标签 `segmented_toggle`（适配四向焦点与 Neural Band 轻捏）+ `step_progress`/`checklist_panel`/`alert_callout`。",
+      "目标硬件为【Meta Ray-Ban Display + Neural Band（官方 @wearables-ui-toolkit/mrbd 规范）】：控件总数**严控 2~4 个**；布局强制 `single_column_flow` 单轴单列（避免嵌套滚轴与纯白大块遮挡视线）；标题与标签极致简短（页眉 ≤2 词、选项 2~3 字、字号可读 ≥16px）；**禁用** `comparison_table`、`form_group`、`calendar_agenda`；优先 `header_summary` + `kpi_metric_row`/`gauge_activity_ring`（Numeral 大数字或进度环）+ 最多 1 个 `segmented_toggle`/`stepper_toggle_group`（适配 Neural Band 轻捏步进）+ `media_gallery`（12MP 抓拍回显）/`step_progress`/`checklist_panel`/`alert_callout`。",
   },
   smartphone: {
     id: "smartphone",
@@ -120,9 +123,14 @@ export const HARDWARE_SCENARIOS: Record<
     preferredWidgets: [
       "header_summary",
       "parameter_slider",
+      "stepper_toggle_group",
       "segmented_toggle",
+      "date_time_picker",
       "kpi_metric_row",
+      "gauge_activity_ring",
       "item_card_grid",
+      "media_gallery",
+      "disclosure_sheet",
       "checklist_panel",
       "tab_switcher",
       "action_bar",
@@ -133,12 +141,12 @@ export const HARDWARE_SCENARIOS: Record<
    - 涉及**尺寸测量、物体体积/份量估计、空间面积、海拔气压、精准定位或近场寻物** → 充分利用 **LiDAR 激光雷达 / 双频 GPS / U2 超宽带 / 气压计**，标 \`channel:"device_sensor"\`、\`runtime:"none"\`；
    - 涉及实时加权对比、配方/预算重算 → 凭借 **2nm A20 Pro + 12GB 内存**强端侧算力，标 \`channel:"compute"\`、\`runtime:"browser_js"\`。
 2. **单手拇指 + 缩小版灵动岛（最多 3 项 Live Activities）交互（重写 Q2/Q3）**：
-   - \`decisionsToMake\` 聚焦 1~3 个流畅的拇指可调参数（滑块 / 短选项胶囊 / 分段切换）；
+   - \`decisionsToMake\` 聚焦 1~3 个流畅的拇指可调参数（滑块 / 步进器开关 / 日期选择 / 分段切换）；
    - \`nextActions\` 结合「按 Camera Control / Action Button 一键拍图或 LiDAR 测量」「将腌制倒计时/烹饪火候/行程下一站挂起到灵动岛 Live Activity」「一键勾选并分享给同行人」。
 3. **6.3 英寸 460ppi ProMotion 竖屏承载力（打分与象限）**：
-   - 相比 AI 眼镜 20° 窄 HUD，iPhone 18 Pro 可优雅承载 3~6 个高质感竖屏卡片（含图表、Tab 切换、卡片流与清单），支持 \`Q1_TOOL\` / \`Q3_BRIEF\` / \`Q4_CARD\` 及分 Tab 竖屏 \`Q2_WORKBENCH\`；但拒绝桌面级超宽多列对照表与横排周历（\`calendar_agenda\`），并在 \`hardwareAdaptation.quadrantShiftNote\` 说明 iPhone 18 Pro 端侧传感器与竖屏适配策略。`,
+   - 相比 AI 眼镜 20° 窄 HUD，iPhone 18 Pro 可优雅承载 3~6 个高质感竖屏卡片（含图表、进度环、渐进抽屉、抓拍画廊、Tab 切换与清单），支持 \`Q1_TOOL\` / \`Q3_BRIEF\` / \`Q4_CARD\` 及分 Tab 竖屏 \`Q2_WORKBENCH\`；但拒绝桌面级超宽多列对照表与横排周历（\`calendar_agenda\`），并在 \`hardwareAdaptation.quadrantShiftNote\` 说明 iPhone 18 Pro 端侧传感器与竖屏适配策略。`,
     planningPromptGuidance:
-      "目标硬件为【iPhone 18 Pro 6.3\" 竖屏】：控件总数控制在 **3~6 个**，全部适配单列竖屏拇指操作，禁用 `calendar_agenda`，优先 `parameter_slider`、`segmented_toggle`（≤3 项）、`kpi_metric_row`、`item_card_grid`、`checklist_panel`、`tab_switcher` 与 `action_bar`。",
+      "目标硬件为【iPhone 18 Pro 6.3\" 竖屏】：控件总数控制在 **3~6 个**，全部适配单列竖屏拇指操作，禁用 `calendar_agenda`，优先 `stepper_toggle_group`、`parameter_slider`、`date_time_picker`、`segmented_toggle`（≤3 项）、`kpi_metric_row`、`gauge_activity_ring`、`disclosure_sheet`、`media_gallery`、`item_card_grid`、`checklist_panel`、`tab_switcher` 与 `action_bar`。",
   },
 };
 

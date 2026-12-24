@@ -3,13 +3,15 @@ export const WIDGET_TYPES = [
   "header_summary",
   "tab_switcher",
   "step_progress",
-  // control (5)
+  // control (7)
   "filter_bar",
   "parameter_slider",
   "segmented_toggle",
+  "stepper_toggle_group",
+  "date_time_picker",
   "form_group",
   "action_bar",
-  // display (7)
+  // display (9)
   "kpi_metric_row",
   "comparison_table",
   "item_card_grid",
@@ -17,9 +19,12 @@ export const WIDGET_TYPES = [
   "key_value_details",
   "markdown_brief",
   "checklist_panel",
-  // visualization (5)
+  "disclosure_sheet",
+  "media_gallery",
+  // visualization (6)
   "bar_line_chart",
   "donut_breakdown_chart",
+  "gauge_activity_ring",
   "map_route_placeholder",
   "calendar_agenda",
   "alert_callout",
@@ -63,12 +68,13 @@ export interface WidgetCatalogEntry {
 }
 
 export interface AppleHigGapCandidate {
-  proposedType: string;
+  proposedType: WidgetType;
   labelZh: string;
   appleHigCategory: AppleHigCategory;
   appleHigComponents: string[];
   liquidGlassLayer: LiquidGlassLayer;
   priority: "P0" | "P1";
+  status: "implemented" | "planned";
   rationale: string;
 }
 
@@ -90,6 +96,7 @@ export const APPLE_HIG_GAP_CANDIDATES: AppleHigGapCandidate[] = [
     appleHigComponents: ["Stepper", "Toggle"],
     liquidGlassLayer: "navigation_control",
     priority: "P0",
+    status: "implemented",
     rationale: "离散整数（人数/份数）和布尔开关在 iPhone 竖屏与 AI 眼镜微手势下比连续滑块更精准。",
   },
   {
@@ -99,6 +106,7 @@ export const APPLE_HIG_GAP_CANDIDATES: AppleHigGapCandidate[] = [
     appleHigComponents: ["Gauge", "Activity Rings"],
     liquidGlassLayer: "content_surface",
     priority: "P0",
+    status: "implemented",
     rationale: "适合热量达标、预算消耗率与单目 HUD 一眼扫读目标进度。",
   },
   {
@@ -108,6 +116,7 @@ export const APPLE_HIG_GAP_CANDIDATES: AppleHigGapCandidate[] = [
     appleHigComponents: ["Disclosure Group", "Sheet", "Popover"],
     liquidGlassLayer: "navigation_control",
     priority: "P1",
+    status: "implemented",
     rationale: "点击卡片或地图点位后通过 Liquid Glass 抽屉渐进披露次级参数，避免主画布拥挤。",
   },
   {
@@ -117,6 +126,7 @@ export const APPLE_HIG_GAP_CANDIDATES: AppleHigGapCandidate[] = [
     appleHigComponents: ["Image View", "Collection View"],
     liquidGlassLayer: "content_surface",
     priority: "P1",
+    status: "implemented",
     rationale: "承接 Meta Display 12MP RGB / iPhone 18 Pro 48MP 实时拍图回显与商品/景点视觉参考。",
   },
   {
@@ -126,6 +136,7 @@ export const APPLE_HIG_GAP_CANDIDATES: AppleHigGapCandidate[] = [
     appleHigComponents: ["Date Picker"],
     liquidGlassLayer: "navigation_control",
     priority: "P1",
+    status: "implemented",
     rationale: "替代通用文本输入，覆盖出行日期、会议改期与提醒设定等时间高频场景。",
   },
 ];
@@ -245,6 +256,36 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     liquidGlassLayer: "navigation_control",
     higDesignNote: "2~4 个互斥模式等宽短标签（2~4字），适配 Liquid Glass 滑块指示。",
     samplePropsHint: "options[{value,label}], stateKey",
+  },
+  {
+    type: "stepper_toggle_group",
+    labelZh: "步进器与开关组",
+    labelEn: "Stepper & Toggle Group",
+    category: "control",
+    description: "用 -/+ 步进按钮精准微调离散整数（人数/份数/天）并配合布尔 Switch 开关控制偏好。",
+    bestFor: ["用餐人数/份数步进", "布尔选项开关（是否带娃/含早/免辣）", "手机单手与 AI 眼镜微手势快调"],
+    defaultSizeHint: "compact",
+    shadcnPrimitives: ["Button", "Switch", "Label", "Card"],
+    appleHigCategory: "Selection and Input",
+    appleHigComponents: ["Stepper", "Toggle"],
+    liquidGlassLayer: "navigation_control",
+    higDesignNote: "离散整数使用 -/+ Stepper 与 tabular-nums 读数，二元开关采用标准 Switch；触控热区 ≥36px，适配 Neural Band 轻捏步进。",
+    samplePropsHint: "steppers[{key,label,min,max,step?,unit?}], toggles[{key,label,desc?}]",
+  },
+  {
+    type: "date_time_picker",
+    labelZh: "日期与时段选择器",
+    labelEn: "Date & Time Picker",
+    category: "control",
+    description: "提供快捷日期胶囊、日历日期/时间选择与时段点选，直接绑定状态驱动行程或排期重算。",
+    bestFor: ["出发/返程日期选择", "会议与预约时段切换", "提醒时间与倒计时基准"],
+    defaultSizeHint: "compact",
+    shadcnPrimitives: ["Calendar", "Input", "Badge", "Button"],
+    appleHigCategory: "Selection and Input",
+    appleHigComponents: ["Date Picker"],
+    liquidGlassLayer: "navigation_control",
+    higDesignNote: "高频日期采用快捷胶囊（今天/明天/周末）前置，精确日期走原生选择器，避免手打 YYYY-MM-DD。",
+    samplePropsHint: "stateKey, mode(date|time|datetime), label?, quickPresets[{label,value}], timeSlots[]?, timeStateKey?",
   },
   {
     type: "form_group",
@@ -383,6 +424,36 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     higDesignNote: "整行点击热区 + 完成态即时反馈，兼顾手机拇指与 Neural Band 轻捏确认。",
     samplePropsHint: "items[{id,label,checked,category?}]",
   },
+  {
+    type: "disclosure_sheet",
+    labelZh: "渐进展开与详情抽屉",
+    labelEn: "Disclosure & Detail Sheet",
+    category: "display",
+    description: "通过可折叠分组渐进披露次级参数与规则，并支持弹出详情抽屉查看完整明细，保持主画布清爽。",
+    bestFor: ["税率/计费规则与公式口径展开", "食材/行程细节渐进披露", "手机与桌面详情抽屉查看"],
+    defaultSizeHint: "medium",
+    shadcnPrimitives: ["Collapsible", "Accordion", "Sheet", "Button"],
+    appleHigCategory: "Presentation",
+    appleHigComponents: ["Disclosure Group", "Sheet", "Popover"],
+    liquidGlassLayer: "navigation_control",
+    higDesignNote: "默认仅展开最关键 1 项，次级细节折叠收纳；详情抽屉采用轻盈浮层并支持 Escape / 点击遮罩一键收起。",
+    samplePropsHint: "summary?, triggerLabel?, groups[{id?,title,subtitle?,badge?,content?,details[{label,value}]?,defaultOpen?}]",
+  },
+  {
+    type: "media_gallery",
+    labelZh: "图片与视觉抓拍画廊",
+    labelEn: "Media & Visual Capture Gallery",
+    category: "display",
+    description: "网格展示商品/景点视觉参考或第一视角镜头抓拍回显，支持 OCR/传感器识别标签叠加与点击聚焦查看。",
+    bestFor: ["Meta Display 12MP RGB 镜头抓拍与配料 OCR 标注", "iPhone 48MP 视觉智能实物识别回显", "景点/菜品/户型视觉参考画廊"],
+    defaultSizeHint: "medium",
+    shadcnPrimitives: ["AspectRatio", "Card", "Badge", "Dialog"],
+    appleHigCategory: "Content",
+    appleHigComponents: ["Image View", "Collection View"],
+    liquidGlassLayer: "content_surface",
+    higDesignNote: "遵循同心圆角与 4:3/16:9 规整画幅，无外部图源时自动呈现高质感取景框视觉卡片与识别标签。",
+    samplePropsHint: "aspectRatio(4:3|16:9|1:1)?, caption?, items[{id?,title,subtitle?,badge?,meta?,imageUrl?,visualTag?,annotations[{label,value}]?}]",
+  },
 
   // visualization
   {
@@ -414,6 +485,21 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     liquidGlassLayer: "content_surface",
     higDesignNote: "环心展示总值锚点，分项控制在 3~5 项保证清晰易读。",
     samplePropsHint: "segments[{label,value,colorToken}]",
+  },
+  {
+    type: "gauge_activity_ring",
+    labelZh: "仪表盘与进度环",
+    labelEn: "Gauge & Activity Ring",
+    category: "visualization",
+    description: "以同心多环进度圈或分段仪表条实时展示目标达成率、预算消耗水位与健康指标，极适合一眼扫读。",
+    bestFor: ["预算消耗水位与安全阈值", "每日热量/蛋白质/运动达标环", "Meta Display 单目 HUD 极简进度速览"],
+    defaultSizeHint: "compact",
+    shadcnPrimitives: ["Progress", "Card", "Badge", "SVG Activity Rings"],
+    appleHigCategory: "Status",
+    appleHigComponents: ["Gauge", "Activity Rings"],
+    liquidGlassLayer: "content_surface",
+    higDesignNote: "圆头圆弧进度环配合环心主数值与语义色（健康/预警/超限），1~3 环最清晰，在暗色光学 HUD 下高对比直观可读。",
+    samplePropsHint: "style(ring|linear)?, centerLabel?, centerValue?, rings[{label,value,max,displayValue?,unit?,tone?}]",
   },
   {
     type: "map_route_placeholder",

@@ -152,7 +152,15 @@ function verifyDynamicJsInBlueprint(bp) {
   const script = (bp.dataTrack?.computeScript ?? "").trim();
   const hasInteractive = (bp.widgetPlan?.stateModel?.length ?? 0) > 0 &&
     bp.widgetPlan.widgets.some((w) =>
-      ["parameter_slider", "segmented_toggle", "form_group", "filter_bar", "tab_switcher"].includes(w.componentType),
+      [
+        "parameter_slider",
+        "segmented_toggle",
+        "stepper_toggle_group",
+        "date_time_picker",
+        "form_group",
+        "filter_bar",
+        "tab_switcher",
+      ].includes(w.componentType),
     );
   if (!script) {
     return {
@@ -177,7 +185,7 @@ function verifyDynamicJsInBlueprint(bp) {
     const patchedKeys = Object.keys(out0 || {}).filter((k) => k in baseData);
     const snap0 = JSON.stringify(out0);
 
-    // Perturb first slider / toggle / form / numeric state
+    // Perturb first slider / stepper / toggle / date preset / form / numeric state
     let reactive = false;
     let mutatedKey = "";
     const probes = [];
@@ -189,10 +197,45 @@ function verifyDynamicJsInBlueprint(bp) {
           probes.push([s.key, next]);
         }
       }
+      if (Array.isArray(payload.steppers)) {
+        for (const s of payload.steppers) {
+          const min = HELPERS.num(s.min, 0);
+          const max = HELPERS.num(s.max, min + 10);
+          const step = HELPERS.num(s.step, 1) || 1;
+          const cur = HELPERS.num(initialState[s.key], min);
+          const next = cur + step <= max ? cur + step : cur - step >= min ? cur - step : max;
+          if (next !== cur) probes.push([s.key, next]);
+        }
+      }
+      if (Array.isArray(payload.toggles)) {
+        for (const t of payload.toggles) {
+          if (typeof t.key === "string") {
+            probes.push([t.key, !Boolean(initialState[t.key])]);
+          }
+        }
+      }
       if (typeof payload.stateKey === "string" && Array.isArray(payload.options)) {
         const cur = String(initialState[payload.stateKey] ?? "");
         const alt = payload.options.find((o) => o.value !== cur);
         if (alt) probes.push([payload.stateKey, alt.value]);
+      }
+      if (typeof payload.stateKey === "string" && Array.isArray(payload.quickPresets)) {
+        const cur = String(initialState[payload.stateKey] ?? "");
+        const alt = payload.quickPresets.find((p) => String(p.value) !== cur);
+        if (alt) probes.push([payload.stateKey, alt.value]);
+      }
+      if (Array.isArray(payload.timeSlots) && payload.timeSlots.length > 1) {
+        const tKey =
+          typeof payload.timeStateKey === "string" && payload.timeStateKey
+            ? payload.timeStateKey
+            : typeof payload.stateKey === "string" && payload.stateKey
+              ? `${payload.stateKey}Time`
+              : null;
+        if (tKey) {
+          const cur = String(initialState[tKey] ?? "");
+          const alt = payload.timeSlots.find((slot) => String(slot) !== cur);
+          if (alt !== undefined) probes.push([tKey, String(alt)]);
+        }
       }
       if (Array.isArray(payload.fields)) {
         for (const f of payload.fields) {

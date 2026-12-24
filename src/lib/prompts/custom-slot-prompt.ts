@@ -27,8 +27,11 @@ const SYSTEM_PROMPT = `你是 AUI 路线 B 的独立右轨「前端定制视觉�
    - \`donut_breakdown_chart\` → \`{ centerValue?, centerLabel?, segments: [{ label, value, color? }] }\`（直接渲染平滑动态 SVG 环形占比图！）
    - \`bar_line_chart\` → \`{ series: [{ label, value, secondary? }] }\`
    - \`parameter_slider\` → \`{ sliders: [{ key, label, min, max, step, unit? }] }\`（读取真实 min/max/step 做刻度位置计算与增减步进！）
+   - \`stepper_toggle_group\` → \`{ steppers?: [{ key, label, min, max, step?, unit? }], toggles?: [{ key, label }] }\`
+   - \`date_time_picker\` → \`{ stateKey, quickPresets?: [{ label, value }], timeSlots?: string[], timeStateKey? }\`
    - \`segmented_toggle\` → \`{ stateKey, options: [{ value, label }] }\`（**直接读取真实 \`options\` 动态生成可点击切换胶囊**，点击调用 \`ctx.patchState({ [stateKey]: opt.value })\`！）
    - \`tab_switcher\` → \`{ stateKey, tabs: [{ id, label }] }\`（点击调用 \`ctx.patchState({ [stateKey]: tab.id })\`！）
+   - \`gauge_activity_ring\` → \`{ centerLabel?, centerValue?, rings: [{ label, value, max, displayValue?, unit?, tone? }] }\`
    - \`comparison_table\` → \`{ columns: string[], rows: [{ dimension, values: string[] }] }\`
    - \`map_route_placeholder\` → \`{ stops: [{ order, name, area }] }\`
 3. \`ctx.patchState(partialObj)\`：通过 \`addEventListener("click", ...)\` 反向改写宿主状态（或微调滑块值 / 切换预设档位），实现真正**双向联动**！

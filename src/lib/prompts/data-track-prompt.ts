@@ -5,6 +5,8 @@ import type { PromptPair } from "@/lib/schemas/pipeline";
 const INTERACTIVE_CONTROL_TYPES = new Set([
   "parameter_slider",
   "segmented_toggle",
+  "stepper_toggle_group",
+  "date_time_picker",
   "form_group",
   "filter_bar",
   "tab_switcher",
@@ -26,7 +28,7 @@ export function widgetPlanNeedsDynamicCompute(
 }
 
 /**
- * Exact native JSON payload shapes expected by LiveUiRenderer.tsx for all 20 standard widgets.
+ * Exact native JSON payload shapes expected by LiveUiRenderer.tsx for all 25 standard widgets.
  * Output as NATIVE JSON objects (zero escaped JSON-in-JSON strings) to cut ~30% tokens & eliminate quoting errors.
  */
 export const WIDGET_DATA_SHAPES_GUIDE = `
@@ -36,6 +38,8 @@ export const WIDGET_DATA_SHAPES_GUIDE = `
 - \`filter_bar\`: \`{ "facets": [{ "key": string, "label": string, "options": [{ "value": string, "label": string }] }] }\`
 - \`parameter_slider\`: \`{ "sliders": [{ "key": string, "label": string, "min": number, "max": number, "step": number, "unit"?: string }] }\`
 - \`segmented_toggle\`: \`{ "stateKey": string, "options": [{ "value": string, "label": string }] }\`（窄槽≤3项，每项2~3字）
+- \`stepper_toggle_group\`: \`{ "steppers"?: [{ "key": string, "label": string, "min": number, "max": number, "step"?: number, "unit"?: string }], "toggles"?: [{ "key": string, "label": string, "desc"?: string }] }\`
+- \`date_time_picker\`: \`{ "stateKey": string, "mode"?: "date"|"time"|"datetime", "label"?: string, "quickPresets"?: [{ "label": string, "value": string }], "timeSlots"?: string[], "timeStateKey"?: string }\`
 - \`form_group\`: \`{ "fields": [{ "key": string, "label": string, "inputType": "text"|"number"|"select", "placeholder"?: string, "options"?: [{ "value": string, "label": string }] }] }\`
 - \`action_bar\`: \`{ "note": string, "resetLabel"?: string, "copyLabel"?: string, "copyText"?: string }\`
 - \`kpi_metric_row\`: \`{ "metrics": [{ "label": string, "value": string, "delta"?: string, "tone"?: "accent"|"positive"|"warning"|"neutral" }] }\`
@@ -45,8 +49,11 @@ export const WIDGET_DATA_SHAPES_GUIDE = `
 - \`key_value_details\`: \`{ "pairs": [{ "label": string, "value": string, "stateKey"?: string, "hint"?: string }] }\`
 - \`markdown_brief\`: \`{ "heading": string, "bullets": string[], "conclusion"?: string }\`
 - \`checklist_panel\`: \`{ "items": [{ "id": string, "label": string, "checked": boolean }] }\`
+- \`disclosure_sheet\`: \`{ "summary"?: string, "triggerLabel"?: string, "groups": [{ "id"?: string, "title": string, "subtitle"?: string, "badge"?: string, "content"?: string, "details"?: [{ "label": string, "value": string }], "defaultOpen"?: boolean }] }\`
+- \`media_gallery\`: \`{ "aspectRatio"?: "4:3"|"16:9"|"1:1", "caption"?: string, "items": [{ "id"?: string, "title": string, "subtitle"?: string, "badge"?: string, "meta"?: string, "imageUrl"?: string, "visualTag"?: string, "annotations"?: [{ "label": string, "value": string }] }] }\`
 - \`bar_line_chart\`: \`{ "chartType": "bar", "subtitle"?: string, "legend": [string, string?], "series": [{ "label": string, "value": number, "secondary"?: number }] }\`
 - \`donut_breakdown_chart\`: \`{ "centerValue"?: string, "centerLabel"?: string, "segments": [{ "label": string, "value": number, "color": "#1d4ed8"|"#3b82f6"|"#10b981"|"#f59e0b" }] }\`
+- \`gauge_activity_ring\`: \`{ "style"?: "ring"|"linear", "centerLabel"?: string, "centerValue"?: string, "rings": [{ "label": string, "value": number, "max": number, "displayValue"?: string, "unit"?: string, "tone"?: "accent"|"positive"|"warning"|"danger" }] }\`
 - \`map_route_placeholder\`: \`{ "centerLabel": string, "stops": [{ "order": number, "name": string, "area": string, "lat": number, "lng": number, "note"?: string }], "stateKey"?: string, "routes"?: { "<tabId>": Stop[] } }\`（务必为每个站点填真实近似经纬度 \`lat\`/\`lng\`，用于 2D 交互地图投影与里程计算）
 - \`calendar_agenda\`: \`{ "days": string[], "events": [{ "day": string, "timeRange": string, "title": string, "track": string, "owner": string, "conflict"?: boolean }] }\`
 - \`alert_callout\`: \`{ "severity": "info"|"warning", "title": string, "message": string }\`
@@ -103,7 +110,7 @@ ${WIDGET_DATA_SHAPES_GUIDE}
    - \`widgetData\` 只写**控制控件**（滑块/分段/表单/筛选/标签）、\`header_summary\`、纯静态控件以及计算型控件的**静态骨架**（如表格的 \`{ "columns": [...] }\`、图表的 \`{ "chartType":"bar", "legend":[...] }\`、KPI 可直接写 \`{}\`）；
    - **所有动态数值/行/曲线/清单统一放在 \`computeScript\` 里算一次**，服务端会自动执行 \`computeScript(initialState)\` 水合初始画面！
 3. \`computeScript\` 保持**极简紧凑（10~22 行）**，可用参数仅 \`(state, base, helpers)\`：
-   - \`state\` 键名必须与 \`initialState\` 及控件 \`sliders[].key\` / \`stateKey\` / \`fields[].key\` **逐字一致**；
+   - \`state\` 键名必须与 \`initialState\` 及控件 \`sliders[].key\` / \`steppers[].key\` / \`toggles[].key\` / \`stateKey\` / \`timeStateKey\` / \`fields[].key\` **逐字一致**；
    - \`helpers\`：\`{ num(v,def), str(v,def), bool(v,def), clamp(v,min,max), round(v,d), fmt(v,d), fmtYuan(v), fmtWan(v), pct(a,b,d) }\`。
 4. 必须 \`return { <displayWidgetId>: { ...符合原生结构的更新字段... } }\`，更新所有依赖状态的展示控件（会与 \`base[widgetId]\` 浅合并）。
 5. **安全零错**：禁用 \`window/document/fetch/eval/Function/this/globalThis/process\` 与无限循环；除法用 \`Math.max(1, ...)\` 防 \`NaN\`/\`Infinity\`。

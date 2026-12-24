@@ -1,6 +1,13 @@
 "use client";
 
-import { MapPin, AlertTriangle, CheckSquare } from "lucide-react";
+import {
+  MapPin,
+  AlertTriangle,
+  CheckSquare,
+  Calendar,
+  ChevronDown,
+  Image as ImageIcon,
+} from "lucide-react";
 import type { WidgetType } from "@/lib/catalog/components";
 
 interface WidgetSkeletonProps {
@@ -8,7 +15,7 @@ interface WidgetSkeletonProps {
 }
 
 /**
- * Schematic miniature blueprint renderings for all 20 standard GenUI widgets.
+ * Schematic miniature blueprint renderings for all 25 standard GenUI widgets.
  */
 export function WidgetSkeleton({ type }: WidgetSkeletonProps) {
   switch (type) {
@@ -404,6 +411,152 @@ export function WidgetSkeleton({ type }: WidgetSkeletonProps) {
           <div className="flex flex-1 flex-col gap-1">
             <div className="h-2 w-2/5 rounded bg-[#e6b35a]/70" />
             <div className="h-1.5 w-4/5 rounded bg-[#f1d39a]" />
+          </div>
+        </div>
+      );
+
+    case "stepper_toggle_group":
+      return (
+        <div className="flex flex-col gap-2 py-0.5">
+          <div className="flex items-center justify-between rounded border border-[#e5e2d9] bg-[#faf9f6] px-2 py-1.5">
+            <div className="h-2 w-14 rounded bg-[#d7d4ca]" />
+            <div className="flex items-center gap-1 rounded-md border border-[#dcd9cf] bg-white px-1 py-0.5">
+              <span className="h-3.5 w-4 rounded bg-[#efede6]" />
+              <span className="h-2 w-5 rounded bg-[#93b4fa]" />
+              <span className="h-3.5 w-4 rounded bg-[#efede6]" />
+            </div>
+          </div>
+          <div className="flex items-center justify-between rounded border border-[#e5e2d9] bg-[#faf9f6] px-2 py-1.5">
+            <div className="h-2 w-20 rounded bg-[#dedbd2]" />
+            <div className="flex h-4 w-7 items-center justify-end rounded-full bg-[var(--accent-cobalt)]/80 p-0.5">
+              <span className="h-3 w-3 rounded-full bg-white" />
+            </div>
+          </div>
+        </div>
+      );
+
+    case "date_time_picker":
+      return (
+        <div className="flex flex-col gap-2 py-0.5">
+          <div className="flex gap-1.5">
+            <span className="h-5 w-12 rounded-full bg-[#e6edfb]" />
+            <span className="h-5 w-12 rounded-full bg-[#efede6]" />
+            <span className="h-5 w-14 rounded-full bg-[#efede6]" />
+          </div>
+          <div className="flex items-center justify-between rounded border border-[#e0ddd4] bg-[#faf9f6] px-2 py-1.5">
+            <div className="flex items-center gap-1.5">
+              <Calendar className="h-3 w-3 text-[var(--accent-cobalt)]" />
+              <span className="h-2 w-20 rounded bg-[#d6d3c9]" />
+            </div>
+            <span className="h-2 w-10 rounded bg-[#bfd4fe]" />
+          </div>
+          <div className="flex gap-1.5">
+            {[0, 1, 2, 3].map((idx) => (
+              <span
+                key={idx}
+                className={`h-4 flex-1 rounded ${
+                  idx === 1 ? "bg-[#dbeafe] ring-1 ring-[#93c5fd]" : "bg-[#f2f0ea]"
+                }`}
+              />
+            ))}
+          </div>
+        </div>
+      );
+
+    case "disclosure_sheet":
+      return (
+        <div className="flex flex-col gap-1.5 py-0.5">
+          {[true, false].map((open, idx) => (
+            <div
+              key={idx}
+              className="rounded border border-[#e5e2d9] bg-[#faf9f6] px-2 py-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="h-2 w-2/5 rounded bg-[#d5d2c8]" />
+                <ChevronDown
+                  className={`h-3 w-3 text-[#9a968b] ${open ? "rotate-180" : ""}`}
+                />
+              </div>
+              {open ? (
+                <div className="mt-1.5 space-y-1 border-t border-[#ece9e0] pt-1.5">
+                  <div className="h-1.5 w-4/5 rounded bg-[#e5e2d9]" />
+                  <div className="h-1.5 w-3/5 rounded bg-[#ece9e0]" />
+                </div>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      );
+
+    case "media_gallery":
+      return (
+        <div className="grid grid-cols-2 gap-2 py-0.5">
+          {[0, 1].map((idx) => (
+            <div
+              key={idx}
+              className="flex flex-col gap-1.5 rounded-md border border-[#e5e2d9] bg-[#faf9f6] p-1.5"
+            >
+              <div className="flex h-12 items-center justify-center rounded bg-[#eceae2]">
+                <ImageIcon className="h-4 w-4 text-[#a8a498]" />
+              </div>
+              <div className="h-2 w-3/4 rounded bg-[#d7d4ca]" />
+              <div className="h-1.5 w-1/2 rounded bg-[#e7e4db]" />
+            </div>
+          ))}
+        </div>
+      );
+
+    case "gauge_activity_ring":
+      return (
+        <div className="flex items-center justify-center gap-4 py-1">
+          <svg viewBox="0 0 76 76" className="h-[68px] w-[68px]" aria-hidden="true">
+            <circle cx="38" cy="38" r="28" fill="none" stroke="#ebe8e0" strokeWidth="6" />
+            <circle
+              cx="38"
+              cy="38"
+              r="28"
+              fill="none"
+              stroke="#1d4ed8"
+              strokeWidth="6"
+              strokeLinecap="round"
+              strokeDasharray="132 176"
+              transform="rotate(-90 38 38)"
+            />
+            <circle cx="38" cy="38" r="20" fill="none" stroke="#ebe8e0" strokeWidth="6" />
+            <circle
+              cx="38"
+              cy="38"
+              r="20"
+              fill="none"
+              stroke="#10b981"
+              strokeWidth="6"
+              strokeLinecap="round"
+              strokeDasharray="88 126"
+              transform="rotate(-90 38 38)"
+            />
+            <circle cx="38" cy="38" r="12" fill="none" stroke="#ebe8e0" strokeWidth="5.5" />
+            <circle
+              cx="38"
+              cy="38"
+              r="12"
+              fill="none"
+              stroke="#f59e0b"
+              strokeWidth="5.5"
+              strokeLinecap="round"
+              strokeDasharray="46 75"
+              transform="rotate(-90 38 38)"
+            />
+          </svg>
+          <div className="flex flex-col gap-1.5">
+            {["#1d4ed8", "#10b981", "#f59e0b"].map((color) => (
+              <div key={color} className="flex items-center gap-1.5">
+                <span
+                  className="h-2 w-2 rounded-full"
+                  style={{ backgroundColor: color }}
+                />
+                <span className="h-1.5 w-14 rounded bg-[#e5e2d9]" />
+              </div>
+            ))}
           </div>
         </div>
       );

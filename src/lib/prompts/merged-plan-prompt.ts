@@ -36,7 +36,7 @@ export function buildMergedPlanSystemPrompt(intent: IntentResult): string {
 - 硬件排布约束：${hw.planningPromptGuidance}
 - 象限原则：${shell.designPrinciples.join("；")}
 
-## 20 个标准组件白名单
+## 25 个标准组件白名单
 ${catalogCompact}
 
 ## 100 分零告警硬约束

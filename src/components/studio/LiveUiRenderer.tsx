@@ -1,6 +1,6 @@
 "use client";
 
-import { Component, type ReactNode, useMemo, useState } from "react";
+import { Component, type ReactNode, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -22,6 +22,15 @@ import {
   Radio,
   Coins,
   Loader2,
+  Minus,
+  Plus,
+  ChevronDown,
+  ChevronUp,
+  Calendar,
+  Clock,
+  PanelBottomOpen,
+  ScanLine,
+  X,
 } from "lucide-react";
 import { InteractiveMap2D } from "@/components/studio/InteractiveMap2D";
 import { CustomSlotSandbox } from "@/components/studio/CustomSlotSandbox";
@@ -105,6 +114,31 @@ function asFiniteNum(val: unknown, fallback: number): number {
     return Number.isFinite(n) ? n : fallback;
   }
   return fallback;
+}
+
+function isSafeImageUrl(val: unknown): val is string {
+  if (typeof val !== "string") return false;
+  const trimmed = val.trim();
+  return (
+    /^https:\/\//i.test(trimmed) ||
+    /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)
+  );
+}
+
+interface DisclosureGroupData {
+  id: string;
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  content?: string;
+  details: Array<{ label: string; value: string }>;
+  defaultOpen: boolean;
+}
+
+interface ActiveSheetData {
+  title: string;
+  summary?: string;
+  groups: DisclosureGroupData[];
 }
 
 class WidgetErrorBoundary extends Component<
@@ -205,8 +239,21 @@ export function LiveUiRenderer({
 
   const [state, setState] = useState<Record<string, unknown>>(initialStateMap);
   const [checks, setChecks] = useState<Record<string, boolean>>({});
+  const [disclosureOpenMap, setDisclosureOpenMap] = useState<Record<string, boolean>>({});
+  const [activeSheet, setActiveSheet] = useState<ActiveSheetData | null>(null);
+  const [selectedMediaMap, setSelectedMediaMap] = useState<Record<string, number>>({});
+  const [failedImgUrls, setFailedImgUrls] = useState<Record<string, boolean>>({});
   const [resetNotice, setResetNotice] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
+
+  useEffect(() => {
+    if (!activeSheet) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setActiveSheet(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeSheet]);
 
   const computeOutcome = useMemo(
     () =>
@@ -432,6 +479,9 @@ export function LiveUiRenderer({
   const resetAll = () => {
     setState(initialStateMap);
     setChecks({});
+    setDisclosureOpenMap({});
+    setActiveSheet(null);
+    setSelectedMediaMap({});
     setLiveWeather({
       fetchedCity: null,
       data: null,
@@ -1528,6 +1578,824 @@ export function LiveUiRenderer({
         );
       }
 
+      case "stepper_toggle_group": {
+        const rawSteppers = asRecordArray(data.steppers);
+        const steppers = (
+          rawSteppers.length > 0
+            ? rawSteppers
+            : typeof data.key === "string" && (data.min !== undefined || data.max !== undefined)
+              ? [data]
+              : []
+        ).map((s, idx) => {
+          const rawMin = asFiniteNum(s.min, 0);
+          const rawMax = asFiniteNum(s.max, rawMin + 20);
+          const min = Math.min(rawMin, rawMax);
+          const max = rawMax > min ? rawMax : min + 1;
+          const rawStep = asFiniteNum(s.step, 1);
+          return {
+            key: String(s.key ?? s.stateKey ?? `stepper_${idx}`),
+            label: String(s.label ?? `数量 ${idx + 1}`),
+            min,
+            max,
+            step: rawStep > 0 ? rawStep : 1,
+            unit: s.unit ? String(s.unit) : undefined,
+          };
+        });
+        const rawToggles = asRecordArray(data.toggles);
+        const toggles = rawToggles.map((t, idx) => ({
+          key: String(t.key ?? t.stateKey ?? `toggle_${idx}`),
+          label: String(t.label ?? `开关 ${idx + 1}`),
+          desc: t.desc ? String(t.desc) : undefined,
+        }));
+
+        return (
+          <div className="flex flex-col gap-2.5">
+            {steppers.map((s, idx) => {
+              const current = asFiniteNum(state[s.key], s.min);
+              const atMin = current <= s.min;
+              const atMax = current >= s.max;
+              const stepValue = (delta: number) => {
+                const nextRaw = Math.min(s.max, Math.max(s.min, current + delta));
+                const next = Math.round(nextRaw * 1000) / 1000;
+                updateState(s.key, next);
+              };
+              return (
+                <div
+                  key={`${s.key}-${idx}`}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-3 py-2"
+                >
+                  <div className="flex flex-col">
+                    <span className="text-[12.5px] font-medium text-[var(--ink-primary)]">
+                      {s.label}
+                    </span>
+                    {!isGlassesDevice ? (
+                      <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+                        范围 {s.min}–{s.max}
+                        {s.unit ? ` ${s.unit}` : ""}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div
+                    className="inline-flex items-center overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--surface-card)]"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      id={`live-stepper-${s.key}-dec`}
+                      type="button"
+                      aria-label={`减少 ${s.label}`}
+                      disabled={atMin}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        stepValue(-s.step);
+                      }}
+                      className="flex h-8 w-8 items-center justify-center text-[var(--ink-primary)] transition hover:bg-[var(--surface-muted)] disabled:cursor-not-allowed disabled:opacity-35"
+                    >
+                      <Minus className="h-3.5 w-3.5" />
+                    </button>
+                    <span
+                      id={`live-stepper-${s.key}-val`}
+                      className="min-w-[56px] border-x border-[var(--border-hairline)] px-2.5 text-center font-mono text-[12.5px] font-semibold tabular-nums"
+                      style={{ color: accent }}
+                    >
+                      {current}
+                      {s.unit ? ` ${s.unit}` : ""}
+                    </span>
+                    <button
+                      id={`live-stepper-${s.key}-inc`}
+                      type="button"
+                      aria-label={`增加 ${s.label}`}
+                      disabled={atMax}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        stepValue(s.step);
+                      }}
+                      className="flex h-8 w-8 items-center justify-center text-[var(--ink-primary)] transition hover:bg-[var(--surface-muted)] disabled:cursor-not-allowed disabled:opacity-35"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+
+            {toggles.map((t, idx) => {
+              const raw = state[t.key];
+              const checked =
+                typeof raw === "boolean"
+                  ? raw
+                  : raw === "true" || raw === 1 || raw === "1";
+              return (
+                <div
+                  key={`${t.key}-${idx}`}
+                  className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-3 py-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12.5px] font-medium text-[var(--ink-primary)]">
+                      {t.label}
+                    </div>
+                    {t.desc ? (
+                      <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                        {t.desc}
+                      </div>
+                    ) : null}
+                  </div>
+                  <button
+                    id={`live-switch-${t.key}`}
+                    type="button"
+                    role="switch"
+                    aria-checked={checked}
+                    aria-label={t.label}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      updateState(t.key, !checked);
+                    }}
+                    className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors"
+                    style={{
+                      backgroundColor: checked ? accent : "var(--surface-subtle)",
+                      borderColor: checked ? accent : "var(--border-strong)",
+                    }}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 rounded-full transition-transform ${
+                        checked ? "translate-x-[22px]" : "translate-x-[3px]"
+                      }`}
+                      style={{
+                        backgroundColor: isGlassesDevice ? "#edf2f7" : "#ffffff",
+                      }}
+                    />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        );
+      }
+
+      case "date_time_picker": {
+        const stateKey =
+          typeof data.stateKey === "string" && data.stateKey.trim()
+            ? data.stateKey.trim()
+            : "selectedDate";
+        const mode =
+          data.mode === "time" || data.mode === "datetime" ? data.mode : "date";
+        const timeStateKey =
+          typeof data.timeStateKey === "string" && data.timeStateKey.trim()
+            ? data.timeStateKey.trim()
+            : `${stateKey}Time`;
+        const quickPresets = asRecordArray(data.quickPresets).map((p, idx) => ({
+          label: String(p.label ?? p.value ?? `预设 ${idx + 1}`),
+          value: String(p.value ?? p.label ?? ""),
+        }));
+        const timeSlots = asArray<unknown>(data.timeSlots)
+          .map((s) => String(s ?? "").trim())
+          .filter(Boolean);
+
+        const currentDateVal = String(
+          state[stateKey] ?? quickPresets[0]?.value ?? "",
+        );
+        const currentTimeSlot = String(
+          state[timeStateKey] ?? timeSlots[0] ?? "",
+        );
+
+        const inputType =
+          mode === "time"
+            ? "time"
+            : mode === "datetime"
+              ? "datetime-local"
+              : "date";
+        const isNativeIsoValid =
+          mode === "time"
+            ? /^\d{2}:\d{2}(:\d{2})?$/.test(currentDateVal)
+            : mode === "datetime"
+              ? /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(currentDateVal)
+              : /^\d{4}-\d{2}-\d{2}$/.test(currentDateVal);
+
+        return (
+          <div className="flex flex-col gap-2.5" onClick={(e) => e.stopPropagation()}>
+            {quickPresets.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {quickPresets.map((preset, idx) => {
+                  const active = currentDateVal === preset.value;
+                  return (
+                    <button
+                      key={`${preset.value}-${idx}`}
+                      id={`live-date-preset-${stateKey}-${idx}`}
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        updateState(stateKey, preset.value);
+                      }}
+                      className={`rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition ${
+                        active
+                          ? "border-transparent"
+                          : "border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                      }`}
+                      style={
+                        active
+                          ? {
+                              backgroundColor: accentSoft,
+                              color: accent,
+                              borderColor: accent,
+                            }
+                          : undefined
+                      }
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-3 py-2">
+              <div className="flex items-center gap-2 text-[12px] text-[var(--ink-secondary)]">
+                {mode === "time" ? (
+                  <Clock className="h-3.5 w-3.5 shrink-0" style={{ color: accent }} />
+                ) : (
+                  <Calendar className="h-3.5 w-3.5 shrink-0" style={{ color: accent }} />
+                )}
+                <span className="font-medium text-[var(--ink-primary)]">
+                  {typeof data.label === "string" && data.label.trim()
+                    ? data.label
+                    : mode === "time"
+                      ? "选择时间"
+                      : mode === "datetime"
+                        ? "日期与时间"
+                        : "选择日期"}
+                </span>
+                {currentDateVal && !isNativeIsoValid ? (
+                  <span
+                    className="rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold"
+                    style={{ backgroundColor: accentSoft, color: accent }}
+                  >
+                    {currentDateVal}
+                  </span>
+                ) : null}
+              </div>
+              <input
+                id={`live-datepicker-${stateKey}`}
+                type={inputType}
+                value={isNativeIsoValid ? currentDateVal : ""}
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => {
+                  if (e.target.value) updateState(stateKey, e.target.value);
+                }}
+                style={{ colorScheme: isGlassesDevice ? "dark" : "light" }}
+                className="rounded-md border border-[var(--border-strong)] bg-[var(--surface-card)] px-2.5 py-1 font-mono text-[12px] text-[var(--ink-primary)] focus:outline-none"
+              />
+            </div>
+
+            {timeSlots.length > 0 ? (
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[11px] text-[var(--ink-muted)]">
+                  可用时段
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {timeSlots.map((slot, idx) => {
+                    const active = currentTimeSlot === slot;
+                    return (
+                      <button
+                        key={`${slot}-${idx}`}
+                        id={`live-timeslot-${timeStateKey}-${idx}`}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          updateState(timeStateKey, slot);
+                        }}
+                        className={`rounded-md border px-2.5 py-1 font-mono text-[11.5px] font-medium transition ${
+                          active
+                            ? ""
+                            : "border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]"
+                        }`}
+                        style={
+                          active
+                            ? {
+                                backgroundColor: accentSoft,
+                                color: accent,
+                                borderColor: accent,
+                              }
+                            : undefined
+                        }
+                      >
+                        {slot}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        );
+      }
+
+      case "disclosure_sheet": {
+        const rawGroups =
+          asRecordArray(data.groups).length > 0
+            ? asRecordArray(data.groups)
+            : asRecordArray(data.items);
+        const groups: DisclosureGroupData[] = rawGroups.map((g, idx) => ({
+          id: String(g.id ?? `grp-${idx}`),
+          title: String(g.title ?? g.label ?? `明细组 ${idx + 1}`),
+          subtitle: g.subtitle ? String(g.subtitle) : undefined,
+          badge: g.badge ? String(g.badge) : undefined,
+          content: g.content ? String(g.content) : undefined,
+          details: asRecordArray(g.details).map((d, dIdx) => ({
+            label: String(d.label ?? `项 ${dIdx + 1}`),
+            value: String(d.value ?? "-"),
+          })),
+          defaultOpen:
+            typeof g.defaultOpen === "boolean"
+              ? g.defaultOpen
+              : idx === 0 && rawGroups.length === 1,
+        }));
+        const summary =
+          typeof data.summary === "string" && data.summary.trim()
+            ? data.summary.trim()
+            : undefined;
+        const triggerLabel =
+          typeof data.triggerLabel === "string" && data.triggerLabel.trim()
+            ? data.triggerLabel.trim()
+            : "展开明细抽屉";
+
+        return (
+          <div className="flex flex-col gap-2">
+            {summary || groups.length > 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {summary ? (
+                  <p className="text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
+                    {summary}
+                  </p>
+                ) : (
+                  <span className="text-[11px] text-[var(--ink-muted)]">
+                    共 {groups.length} 组可展开明细
+                  </span>
+                )}
+                {groups.length > 0 && !isGlassesDevice ? (
+                  <button
+                    id={`live-sheet-trigger-${widget.id}`}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActiveSheet({
+                        title: widget.title,
+                        summary,
+                        groups,
+                      });
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-primary)] transition hover:border-[var(--accent-cobalt)]"
+                    style={{ color: accent }}
+                  >
+                    <PanelBottomOpen className="h-3 w-3" />
+                    {triggerLabel}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="flex flex-col gap-1.5">
+              {groups.map((grp, idx) => {
+                const mapKey = `${widget.id}:${grp.id}:${idx}`;
+                const isOpen = disclosureOpenMap[mapKey] ?? grp.defaultOpen;
+                return (
+                  <div
+                    key={mapKey}
+                    className="overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)]"
+                  >
+                    <button
+                      id={`live-disclosure-${widget.id}-${idx}`}
+                      type="button"
+                      aria-expanded={isOpen}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDisclosureOpenMap((prev) => ({
+                          ...prev,
+                          [mapKey]: !(prev[mapKey] ?? grp.defaultOpen),
+                        }));
+                      }}
+                      className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-[var(--surface-muted)]/60"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[12.5px] font-medium text-[var(--ink-primary)]">
+                            {grp.title}
+                          </span>
+                          {grp.badge ? (
+                            <span
+                              className="rounded-full px-1.5 py-0.5 font-mono text-[10px] font-medium"
+                              style={{ backgroundColor: accentSoft, color: accent }}
+                            >
+                              {grp.badge}
+                            </span>
+                          ) : null}
+                        </div>
+                        {grp.subtitle ? (
+                          <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                            {grp.subtitle}
+                          </div>
+                        ) : null}
+                      </div>
+                      {isOpen ? (
+                        <ChevronUp className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
+                      )}
+                    </button>
+
+                    {isOpen ? (
+                      <div className="border-t border-[var(--border-hairline)] bg-[var(--surface-card)] px-3 py-2.5 text-[12px]">
+                        {grp.content ? (
+                          <p className="leading-relaxed text-[var(--ink-secondary)]">
+                            {grp.content}
+                          </p>
+                        ) : null}
+                        {grp.details.length > 0 ? (
+                          <dl
+                            className={`divide-y divide-[var(--border-hairline)] ${
+                              grp.content ? "mt-2 border-t border-[var(--border-hairline)] pt-1" : ""
+                            }`}
+                          >
+                            {grp.details.map((d, dIdx) => (
+                              <div
+                                key={`${d.label}-${dIdx}`}
+                                className="flex items-baseline justify-between gap-3 py-1.5 text-[11.5px]"
+                              >
+                                <dt className="text-[var(--ink-muted)]">{d.label}</dt>
+                                <dd className="font-mono font-medium text-[var(--ink-primary)] tabular-nums">
+                                  {d.value}
+                                </dd>
+                              </div>
+                            ))}
+                          </dl>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      }
+
+      case "media_gallery": {
+        const aspectRatio =
+          data.aspectRatio === "16:9" || data.aspectRatio === "1:1"
+            ? data.aspectRatio
+            : "4:3";
+        const aspectClass =
+          aspectRatio === "16:9"
+            ? "aspect-video"
+            : aspectRatio === "1:1"
+              ? "aspect-square"
+              : "aspect-[4/3]";
+        const items = asRecordArray(data.items).map((it, idx) => ({
+          id: String(it.id ?? `media-${idx}`),
+          title: String(it.title ?? `视觉帧 ${idx + 1}`),
+          subtitle: it.subtitle ? String(it.subtitle) : undefined,
+          badge: it.badge ? String(it.badge) : undefined,
+          meta: it.meta ? String(it.meta) : undefined,
+          imageUrl: isSafeImageUrl(it.imageUrl) ? it.imageUrl.trim() : undefined,
+          visualTag: it.visualTag ? String(it.visualTag) : undefined,
+          annotations: asRecordArray(it.annotations).map((a, aIdx) => ({
+            label: String(a.label ?? `标注 ${aIdx + 1}`),
+            value: String(a.value ?? ""),
+          })),
+        }));
+        const selectedIdx = Math.min(
+          Math.max(0, selectedMediaMap[widget.id] ?? 0),
+          Math.max(0, items.length - 1),
+        );
+        const gridCols =
+          device === "mobile" || device === "glasses"
+            ? "grid-cols-1"
+            : items.length >= 3
+              ? "grid-cols-3"
+              : "grid-cols-2";
+
+        return (
+          <div className="flex flex-col gap-2.5">
+            {data.caption ? (
+              <div className="text-[11.5px] text-[var(--ink-muted)]">
+                {String(data.caption)}
+              </div>
+            ) : null}
+            <div className={`grid gap-2.5 ${gridCols}`}>
+              {items.map((item, idx) => {
+                const isSelected = idx === selectedIdx && items.length > 1;
+                const canRenderImg =
+                  Boolean(item.imageUrl) && !failedImgUrls[item.imageUrl!];
+                return (
+                  <button
+                    key={`${item.id}-${idx}`}
+                    id={`live-media-${widget.id}-${idx}`}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedMediaMap((prev) => ({
+                        ...prev,
+                        [widget.id]: idx,
+                      }));
+                    }}
+                    className="group flex flex-col overflow-hidden rounded-xl border bg-[var(--surface-canvas)] text-left transition"
+                    style={{
+                      borderColor: isSelected ? accent : "var(--border-hairline)",
+                    }}
+                  >
+                    <div
+                      className={`relative w-full overflow-hidden bg-[var(--surface-muted)] ${aspectClass}`}
+                    >
+                      {canRenderImg ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={item.imageUrl}
+                          alt={item.title}
+                          loading="lazy"
+                          onError={() =>
+                            setFailedImgUrls((prev) => ({
+                              ...prev,
+                              [item.imageUrl!]: true,
+                            }))
+                          }
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <div className="relative flex h-full w-full flex-col items-center justify-center overflow-hidden p-3">
+                          <svg
+                            viewBox="0 0 200 130"
+                            className="pointer-events-none absolute inset-0 h-full w-full opacity-70"
+                            aria-hidden="true"
+                          >
+                            <defs>
+                              <pattern
+                                id={`vf-grid-${widget.id}-${idx}`}
+                                width="20"
+                                height="20"
+                                patternUnits="userSpaceOnUse"
+                              >
+                                <path
+                                  d="M 20 0 L 0 0 0 20"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="0.5"
+                                  opacity="0.16"
+                                />
+                              </pattern>
+                            </defs>
+                            <rect
+                              width="200"
+                              height="130"
+                              fill={`url(#vf-grid-${widget.id}-${idx})`}
+                            />
+                            <path
+                              d="M14,26 L14,14 L26,14 M174,14 L186,14 L186,26 M14,104 L14,116 L26,116 M174,116 L186,116 L186,104"
+                              fill="none"
+                              stroke={accent}
+                              strokeWidth="2"
+                              strokeLinecap="round"
+                              opacity="0.7"
+                            />
+                          </svg>
+                          <div className="relative flex flex-col items-center gap-1 text-center">
+                            <span
+                              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] font-medium"
+                              style={{ backgroundColor: accentSoft, color: accent }}
+                            >
+                              <ScanLine className="h-3 w-3" />
+                              {item.visualTag ?? "光学抓拍帧"}
+                            </span>
+                            {item.meta ? (
+                              <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+                                {item.meta}
+                              </span>
+                            ) : null}
+                          </div>
+                        </div>
+                      )}
+                      {item.badge ? (
+                        <span
+                          className="absolute top-2 right-2 rounded-full px-2 py-0.5 text-[10px] font-semibold backdrop-blur-xs"
+                          style={{
+                            backgroundColor: isGlassesDevice
+                              ? "rgba(13, 16, 21, 0.85)"
+                              : accentSoft,
+                            color: accent,
+                          }}
+                        >
+                          {item.badge}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <div className="flex flex-1 flex-col gap-1 p-2.5">
+                      <div className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                        {item.title}
+                      </div>
+                      {item.subtitle ? (
+                        <div className="text-[11px] leading-snug text-[var(--ink-secondary)]">
+                          {item.subtitle}
+                        </div>
+                      ) : null}
+                      {item.annotations.length > 0 ? (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {item.annotations.map((ann, aIdx) => (
+                            <span
+                              key={`${ann.label}-${aIdx}`}
+                              className="inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--surface-card)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]"
+                            >
+                              <span className="text-[var(--ink-muted)]">{ann.label}:</span>
+                              <span className="font-medium text-[var(--ink-primary)]">
+                                {ann.value}
+                              </span>
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      }
+
+      case "gauge_activity_ring": {
+        const styleMode = data.style === "linear" ? "linear" : "ring";
+        const rawRings =
+          asRecordArray(data.rings).length > 0
+            ? asRecordArray(data.rings)
+            : asRecordArray(data.gauges).length > 0
+              ? asRecordArray(data.gauges)
+              : asRecordArray(data.items);
+        const autoRingPalette = [accent, "#10b981", "#f59e0b", "#8b5cf6"];
+        const rings = rawRings.map((r, idx) => {
+          const max = Math.max(0.0001, asFiniteNum(r.max, 100));
+          const value = Math.max(0, asFiniteNum(r.value, 0));
+          const rawPct = Math.round((value / max) * 100);
+          const clampedRatio = Math.min(1, Math.max(0, value / max));
+          const tone =
+            r.tone === "positive" ||
+            r.tone === "warning" ||
+            r.tone === "danger" ||
+            r.tone === "accent"
+              ? r.tone
+              : "accent";
+          const color =
+            tone === "positive"
+              ? "var(--status-ok)"
+              : tone === "warning"
+                ? "var(--status-warn)"
+                : tone === "danger"
+                  ? "var(--status-err)"
+                  : idx === 0
+                    ? accent
+                    : autoRingPalette[idx % autoRingPalette.length];
+          const unit = r.unit ? String(r.unit) : "";
+          const displayValue =
+            typeof r.displayValue === "string" && r.displayValue.trim()
+              ? r.displayValue.trim()
+              : `${value}${unit ? ` ${unit}` : ""} / ${max}${unit ? ` ${unit}` : ""}`;
+          return {
+            label: String(r.label ?? `目标 ${idx + 1}`),
+            value,
+            max,
+            pct: rawPct,
+            ratio: clampedRatio,
+            displayValue,
+            color,
+          };
+        });
+
+        if (styleMode === "linear") {
+          return (
+            <div className="flex flex-col gap-3">
+              {rings.map((ring, idx) => (
+                <div key={`${ring.label}-${idx}`} className="flex flex-col gap-1">
+                  <div className="flex items-baseline justify-between gap-2 text-[12px]">
+                    <span className="font-medium text-[var(--ink-primary)]">
+                      {ring.label}
+                    </span>
+                    <span className="font-mono text-[11.5px] font-semibold tabular-nums text-[var(--ink-secondary)]">
+                      {ring.displayValue} ·{" "}
+                      <span style={{ color: ring.color }}>{ring.pct}%</span>
+                    </span>
+                  </div>
+                  <div className="h-2.5 w-full overflow-hidden rounded-full bg-[var(--surface-muted)]">
+                    <div
+                      className="h-full rounded-full transition-all duration-300"
+                      style={{
+                        width: `${Math.min(100, ring.pct)}%`,
+                        backgroundColor: ring.color,
+                      }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          );
+        }
+
+        const concentric = rings.slice(0, 3);
+        const radii = [48, 36, 24];
+        const avgPct =
+          rings.length > 0
+            ? Math.round(
+                rings.reduce((acc, r) => acc + Math.min(100, r.pct), 0) /
+                  rings.length,
+              )
+            : 0;
+        const centerValue =
+          typeof data.centerValue === "string" && data.centerValue.trim()
+            ? data.centerValue.trim()
+            : `${avgPct}%`;
+        const centerLabel =
+          typeof data.centerLabel === "string" && data.centerLabel.trim()
+            ? data.centerLabel.trim()
+            : "综合达标";
+
+        return (
+          <div className="flex flex-wrap items-center justify-center gap-5 py-1">
+            <div className="relative h-[120px] w-[120px] shrink-0">
+              <svg
+                viewBox="0 0 120 120"
+                className="h-full w-full -rotate-90"
+                aria-hidden="true"
+              >
+                {concentric.map((ring, idx) => {
+                  const r = radii[idx] ?? 24;
+                  const c = 2 * Math.PI * r;
+                  const dash = ring.ratio * c;
+                  return (
+                    <g key={`${ring.label}-${idx}`}>
+                      <circle
+                        cx="60"
+                        cy="60"
+                        r={r}
+                        fill="none"
+                        stroke={
+                          isGlassesDevice
+                            ? "rgba(255, 255, 255, 0.14)"
+                            : "var(--surface-subtle)"
+                        }
+                        strokeWidth="8.5"
+                      />
+                      <circle
+                        cx="60"
+                        cy="60"
+                        r={r}
+                        fill="none"
+                        stroke={ring.color}
+                        strokeWidth="8.5"
+                        strokeLinecap="round"
+                        strokeDasharray={`${dash} ${c}`}
+                      />
+                    </g>
+                  );
+                })}
+              </svg>
+              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
+                <span className="font-mono text-[15px] font-semibold tracking-tight text-[var(--ink-primary)] tabular-nums">
+                  {centerValue}
+                </span>
+                <span className="text-[9.5px] text-[var(--ink-muted)]">
+                  {centerLabel}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex min-w-[160px] flex-1 flex-col gap-2 text-[12px]">
+              {rings.map((ring, idx) => (
+                <div
+                  key={`${ring.label}-${idx}`}
+                  className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-2.5 py-1.5"
+                >
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: ring.color }}
+                    />
+                    <span className="font-medium text-[var(--ink-primary)]">
+                      {ring.label}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline gap-1.5 font-mono tabular-nums">
+                    <span className="text-[11px] text-[var(--ink-secondary)]">
+                      {ring.displayValue}
+                    </span>
+                    <span
+                      className="text-[11.5px] font-semibold"
+                      style={{ color: ring.color }}
+                    >
+                      {ring.pct}%
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      }
+
       default:
         return (
           <div className="text-[12px] text-[var(--ink-muted)]">
@@ -2056,6 +2924,93 @@ export function LiveUiRenderer({
           </div>
         ) : null}
       </div>
+
+      {activeSheet ? (
+        <div
+          id="live-disclosure-sheet-modal"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/30 p-4 backdrop-blur-[2px] sm:items-center"
+          role="dialog"
+          aria-modal="true"
+          aria-label={activeSheet.title}
+          onClick={() => setActiveSheet(null)}
+        >
+          <div
+            className="flex max-h-[82vh] w-full max-w-[540px] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-card)]/95 shadow-2xl backdrop-blur-md"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--surface-canvas)]/90 px-5 py-3.5">
+              <div>
+                <h3 className="text-[14.5px] font-semibold text-[var(--ink-primary)]">
+                  {activeSheet.title}
+                </h3>
+                {activeSheet.summary ? (
+                  <p className="mt-0.5 text-[11.5px] text-[var(--ink-secondary)]">
+                    {activeSheet.summary}
+                  </p>
+                ) : null}
+              </div>
+              <button
+                id="close-live-sheet-btn"
+                type="button"
+                aria-label="关闭明细抽屉"
+                onClick={() => setActiveSheet(null)}
+                className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 space-y-3 overflow-y-auto p-5">
+              {activeSheet.groups.map((grp, idx) => (
+                <div
+                  key={`${grp.id}-sheet-${idx}`}
+                  className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-canvas)] p-3.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[13px] font-semibold text-[var(--ink-primary)]">
+                        {grp.title}
+                      </div>
+                      {grp.subtitle ? (
+                        <div className="text-[11px] text-[var(--ink-muted)]">
+                          {grp.subtitle}
+                        </div>
+                      ) : null}
+                    </div>
+                    {grp.badge ? (
+                      <span
+                        className="rounded-full px-2 py-0.5 font-mono text-[10.5px] font-medium"
+                        style={{ backgroundColor: accentSoft, color: accent }}
+                      >
+                        {grp.badge}
+                      </span>
+                    ) : null}
+                  </div>
+                  {grp.content ? (
+                    <p className="mt-2 text-[12px] leading-relaxed text-[var(--ink-secondary)]">
+                      {grp.content}
+                    </p>
+                  ) : null}
+                  {grp.details.length > 0 ? (
+                    <dl className="mt-2.5 divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)] pt-1">
+                      {grp.details.map((d, dIdx) => (
+                        <div
+                          key={`${d.label}-sheet-${dIdx}`}
+                          className="flex items-baseline justify-between gap-3 py-1.5 text-[12px]"
+                        >
+                          <dt className="text-[var(--ink-muted)]">{d.label}</dt>
+                          <dd className="font-mono font-medium text-[var(--ink-primary)] tabular-nums">
+                            {d.value}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

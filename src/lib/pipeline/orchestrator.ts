@@ -409,9 +409,14 @@ export async function runPipelineStream(
       const requiredWidgetIds = wp.widgets.map((w) => w.id);
       const needsDynamicCompute = widgetPlanNeedsDynamicCompute(wp);
       const hasFormulaControl = wp.widgets.some((w) =>
-        ["parameter_slider", "segmented_toggle", "form_group", "filter_bar"].includes(
-          w.componentType,
-        ),
+        [
+          "parameter_slider",
+          "segmented_toggle",
+          "stepper_toggle_group",
+          "date_time_picker",
+          "form_group",
+          "filter_bar",
+        ].includes(w.componentType),
       );
 
       const strictNativeDataSchema = NativeDataTrackPayloadSchema.superRefine(

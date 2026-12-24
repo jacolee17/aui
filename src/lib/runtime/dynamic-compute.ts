@@ -462,6 +462,58 @@ function buildStatePerturbations(
       }
     }
 
+    // stepper_toggle_group (steppers + toggles)
+    const steppers = payload.steppers;
+    if (Array.isArray(steppers)) {
+      for (const s of steppers) {
+        if (!isPlainRecord(s) || typeof s.key !== "string" || seenKeys.has(s.key)) continue;
+        const min = COMPUTE_HELPERS.num(s.min, 0);
+        const max = COMPUTE_HELPERS.num(s.max, 20);
+        const step = Math.max(1, COMPUTE_HELPERS.num(s.step, 1));
+        const cur = COMPUTE_HELPERS.num(initialState[s.key], min);
+        const target = cur + step <= max ? cur + step : cur - step >= min ? cur - step : max;
+        if (target !== cur) {
+          seenKeys.add(s.key);
+          probes.push({ key: s.key, nextState: { ...initialState, [s.key]: target } });
+        }
+      }
+    }
+    const toggles = payload.toggles;
+    if (Array.isArray(toggles)) {
+      for (const t of toggles) {
+        if (!isPlainRecord(t) || typeof t.key !== "string" || seenKeys.has(t.key)) continue;
+        const cur = COMPUTE_HELPERS.bool(initialState[t.key], false);
+        seenKeys.add(t.key);
+        probes.push({ key: t.key, nextState: { ...initialState, [t.key]: !cur } });
+      }
+    }
+
+    // date_time_picker (quickPresets + timeSlots)
+    if (typeof payload.stateKey === "string" && Array.isArray(payload.quickPresets)) {
+      const k = payload.stateKey;
+      if (!seenKeys.has(k)) {
+        const cur = String(initialState[k] ?? "");
+        const alt = payload.quickPresets.find(
+          (p) => isPlainRecord(p) && typeof p.value === "string" && p.value !== cur,
+        );
+        if (alt && isPlainRecord(alt)) {
+          seenKeys.add(k);
+          probes.push({ key: k, nextState: { ...initialState, [k]: alt.value } });
+        }
+      }
+    }
+    if (typeof payload.timeStateKey === "string" && Array.isArray(payload.timeSlots)) {
+      const tk = payload.timeStateKey;
+      if (!seenKeys.has(tk)) {
+        const cur = String(initialState[tk] ?? "");
+        const alt = payload.timeSlots.find((s) => typeof s === "string" && s !== cur);
+        if (typeof alt === "string") {
+          seenKeys.add(tk);
+          probes.push({ key: tk, nextState: { ...initialState, [tk]: alt } });
+        }
+      }
+    }
+
     // form_group
     if (Array.isArray(payload.fields)) {
       for (const f of payload.fields) {

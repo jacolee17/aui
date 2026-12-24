@@ -223,6 +223,8 @@ function inferMinHeight(type: WidgetType): "sm" | "md" | "lg" {
     type === "tab_switcher" ||
     type === "step_progress" ||
     type === "segmented_toggle" ||
+    type === "stepper_toggle_group" ||
+    type === "date_time_picker" ||
     type === "filter_bar" ||
     type === "action_bar" ||
     type === "alert_callout" ||
@@ -573,7 +575,7 @@ ${hwSpec.phase1PromptGuidance}
 ${QUADRANT_COMPACT_TABLE}
 ${hardwareBudgetLine}
 
-## 2. 20 标准组件白名单
+## 2. 25 标准组件白名单
 ${formatCompactCatalogForPrompt()}
 
 ## 3. 硬约束（100 分零告警）

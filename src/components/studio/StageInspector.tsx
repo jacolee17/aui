@@ -78,7 +78,7 @@ const STAGE_WAITING_COPY: Record<StageName | "assembly", { title: string; desc: 
   },
   widgets: {
     title: "阶段 02 规划中 · 标准控件清单与双轨契约",
-    desc: "正在从 20 个标准组件中挑选控件并定义 stateModel 与 dataContract。",
+    desc: "正在从 25 个标准组件中挑选控件并定义 stateModel 与 dataContract。",
   },
   layout: {
     title: "阶段 03 排布中 · 壳子内 12 栅格布局树",

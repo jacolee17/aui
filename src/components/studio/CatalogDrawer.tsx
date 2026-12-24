@@ -106,7 +106,7 @@ export function CatalogDrawer({ open, onClose }: CatalogDrawerProps) {
                   : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
               }`}
             >
-              HIG 缺口候选（{APPLE_HIG_GAP_CANDIDATES.length}）
+              HIG 补齐清单（{APPLE_HIG_GAP_CANDIDATES.filter((g) => g.status === "implemented").length}/{APPLE_HIG_GAP_CANDIDATES.length} ✓）
             </button>
           </div>
 
@@ -131,8 +131,8 @@ export function CatalogDrawer({ open, onClose }: CatalogDrawerProps) {
                   Apple HIG (iOS 26/27 Liquid Glass) 分层准则
                 </div>
                 <p className="mt-1">
-                  <strong>悬浮控制/导航层</strong>（Tab Bar、Toolbar、Segmented Control、Filter、地图悬浮控件）适用半透明 Liquid Glass；
-                  <strong>内容层</strong>（表格、卡片、图表、2D 地图画布、简报）严格保持清晰不透明底面，避免视觉噪点。
+                  <strong>悬浮控制/导航层</strong>（Tab Bar、Toolbar、Segmented Control、Stepper/Toggle、Date Picker、Sheet/Disclosure、地图悬浮控件）适用半透明 Liquid Glass；
+                  <strong>内容层</strong>（表格、卡片、图表、进度环、媒体画廊、2D 地图画布、简报）严格保持清晰不透明底面，避免视觉噪点。
                 </p>
               </div>
 
@@ -226,8 +226,8 @@ export function CatalogDrawer({ open, onClose }: CatalogDrawerProps) {
             </div>
           ) : (
             <div className="space-y-3">
-              <div className="rounded-lg border border-amber-200/80 bg-amber-50/70 px-3.5 py-2.5 text-[12px] leading-relaxed text-amber-950">
-                以下 5 类属于 Apple HIG 常用但 AUI 当前 20 控件库尚未独立封装的组件，按对多硬件（桌面 / iPhone 18 Pro / Meta Ray-Ban Display）的增益排出 P0 / P1 建议优先级。
+              <div className="rounded-lg border border-emerald-200/90 bg-emerald-50/75 px-3.5 py-2.5 text-[12px] leading-relaxed text-emerald-950">
+                全部 5 类 Apple HIG 缺口候选组件均已完整落位至 AUI 标准 25 控件库（覆盖桌面 / iPhone 18 Pro / Meta Ray-Ban Display 渲染、线框骨架、左轨动态 JS 联动及硬件偏好路由）。
               </div>
               {APPLE_HIG_GAP_CANDIDATES.map((gap) => (
                 <div
@@ -251,6 +251,15 @@ export function CatalogDrawer({ open, onClose }: CatalogDrawerProps) {
                       <span className="rounded border border-[var(--border-hairline)] bg-white px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent-cobalt)]">
                         {gap.proposedType}
                       </span>
+                      {gap.status === "implemented" ? (
+                        <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                          已落位 ✓
+                        </span>
+                      ) : (
+                        <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700">
+                          规划中
+                        </span>
+                      )}
                     </div>
                     <span className="text-[10.5px] text-[var(--ink-muted)]">
                       {APPLE_HIG_CATEGORY_LABELS[gap.appleHigCategory]}

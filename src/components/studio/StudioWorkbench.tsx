@@ -1013,7 +1013,7 @@ export function StudioWorkbench({
                 AUI Studio
               </h1>
               <p className="text-[11px] text-[var(--ink-muted)]">
-                五问拆解 · 2×2 象限壳子 · 动态 JS 算力左轨 + 20 标准组件右轨 · 7 波次实测
+                五问拆解 · 2×2 象限壳子 · 动态 JS 算力左轨 + 25 标准组件右轨 · 7 波次实测
               </p>
             </div>
           </div>
@@ -1107,7 +1107,7 @@ export function StudioWorkbench({
               className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-card)] px-3 py-1.5 text-[12px] font-medium text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
             >
               <Blocks className="h-3.5 w-3.5" />
-              组件目录 (20)
+              组件目录 (25)
             </button>
 
             <button
@@ -1243,7 +1243,7 @@ export function StudioWorkbench({
                   }`}
                 >
                   <Blocks className="h-3.5 w-3.5" />
-                  <span>路线 A · 20 标准组件</span>
+                  <span>路线 A · 25 标准组件</span>
                 </button>
                 <button
                   id="fusion-route-b-btn"
@@ -1263,7 +1263,7 @@ export function StudioWorkbench({
             <span className="text-[11px] text-[var(--ink-muted)]">
               {fusionRoute === "route_b"
                 ? "三路并发：左轨动态 JS 算力 + 右轨独立定制 HTML/CSS/JS 沙箱槽位（iframe 隔离双向联动）+ 融合优化 Agent"
-                : "稳态默认：左轨动态 JS 算力 + 右轨 20 标准组件零白屏渲染 + 并发融合优化 Polish Agent"}
+                : "稳态默认：左轨动态 JS 算力 + 右轨 25 标准组件零白屏渲染 + 并发融合优化 Polish Agent"}
             </span>
           </div>
 
