@@ -1,29 +1,28 @@
 # AUI 架构设计说明（v0.3.0）
 
-AUI（AI-Generated UI System）采用 **Route A（契约式标准右轨 + 真动态算力左轨）** 架构：先通过「五问拆解 + 效率×内容 2×2 象限」锁定宏观 UX 框架与标准组件骨架，再由 **左轨动态算力 Agent**（现场合成受限沙箱纯 JS 公式 + 原生 JSON 数据）与 **合二为一 Polish Agent** 并发完成组装，最终交由 20 个预置标准 React 组件零代码幻觉地实时渲染与联动重算。
+AUI（AI-Generated UI System）支持 **Route A（契约式 20 标准右轨 + 真动态算力左轨）** 与 **Route B（标准骨架 + 右轨独立定制槽位代码 Agent · 混合沙箱模式）** 一键切换：先通过「五问拆解 + 效率×内容 2×2 象限 + 硬件场景」锁定宏观 UX 框架，再由 **左轨动态算力 Agent**（沙箱纯 JS 公式 + 真实外部 API 实时注数）、**融合优化 Polish Agent** 与（路线 B 下并发启动的）**右轨定制槽位代码 Agent** 并发完成组装。
 
 ## 总体管线与三种执行模式
 
 ```text
-用户输入 Prompt
+用户输入 Prompt（可选硬件：默认 / Meta Display / iPhone 18 Pro；可选路线：路线 A / 路线 B）
       │
       ├─► turbo_2hop（默认，极限 2 跳）
       │     [Hop 1] 极简 Wire JSON 单跳直出 → 0ms 水合为 intent + widgetPlan + layoutPlan
-      │     └─► [Hop 2] Promise.all([左轨 Dynamic JS + Native JSON, 融合 Polish Agent])
+      │     └─► [Hop 2] Promise.all([左轨 Dynamic JS + 真实API注数, 融合 Polish, (路线B)右轨定制代码])
       │
       ├─► fast_merged（3 跳，前端逐阶段流式上屏）
-      │     [Hop 1] intent → [Hop 2] widgetPlan + layoutPlan → [Hop 3] Promise.all([左轨, Polish])
+      │     [Hop 1] intent → [Hop 2] widgetPlan + layoutPlan → [Hop 3] 三路并发组装
       │
       └─► debug_staged（分步并行调试模式）
-            [Hop 1] intent → [Hop 2] widgets → [Hop 3] Promise.all([layout, 左轨, Polish])
+            [Hop 1] intent → [Hop 2] widgets → [Hop 3] Promise.all([layout, 左轨, (路线B)定制槽位]) → Polish
       │
       ├────────────────────────────────────┬────────────────────────────────────┐
-      ▼ 左轨（动态算力 + 数据，绝不碰 DOM）   ▼ 右轨（20 标准组件 + 融合优化）
-[Dynamic JS Sandbox + Native JSON]       [LiveUiRenderer + Merge Polish Agent]
-• 含交互控件时现场生成纯 JS computeScript   • 20 个预置 React 组件确定性渲染，0 白屏
-• 静态安全守卫禁 window/fetch/eval/死循环   • Polish Agent 并发输出配色/密度/材质/微调
-• 服务端编译 + initialState 自动水合        • 前端 60fps 缓存执行 computeScript 实时重算
-• 服务端参数扰动双态探针（防 NaN / 键错配）  • Tab 04 可视化生成公式代码与遥测
+      ▼ 左轨（动态算力 + 真实 API 数据）       ▼ 右轨（20 标准组件 + 路线 B 隔离沙箱）
+[Dynamic JS Sandbox + /api/tools]        [LiveUiRenderer + CustomSlotSandbox]
+• 含交互控件时现场生成纯 JS computeScript   • 20 个对标 Apple HIG 标准 React 组件，0 白屏
+• 自动注入 Open-Meteo/高德/OSM/OSRM/汇率  • 路线 B 独立生成 HTML/CSS/JS 运行于 CSP 隔离 iframe
+• 服务端编译 + 初始水合 + 双态联动探针      • postMessage 60fps 双向同步宿主状态 + Tab 04 看源码
       └────────────────────────────────────┴────────────────────────────────────┘
 ```
 

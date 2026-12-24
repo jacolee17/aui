@@ -1,0 +1,264 @@
+"use client";
+
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Code2, ShieldCheck, Sparkles } from "lucide-react";
+import type { PreviewDeviceMode } from "@/lib/catalog/hardware";
+import {
+  buildCustomSlotSrcDoc,
+  validateCustomSlotCode,
+} from "@/lib/runtime/custom-slot-guard";
+import type { CustomSlotPayload } from "@/lib/schemas/runtime";
+
+interface CustomSlotSandboxProps {
+  slot: CustomSlotPayload;
+  state: Record<string, unknown>;
+  liveData: Record<string, Record<string, unknown>>;
+  accent: string;
+  accentSoft: string;
+  device: PreviewDeviceMode;
+  onPatchState: (patch: Record<string, unknown>) => void;
+}
+
+export function CustomSlotSandbox({
+  slot,
+  state,
+  liveData,
+  accent,
+  accentSoft,
+  device,
+  onPatchState,
+}: CustomSlotSandboxProps) {
+  const slotId = useId();
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const isGlasses = device === "glasses";
+
+  const [height, setHeight] = useState<number>(slot.heightPx || 220);
+  const [ready, setReady] = useState(false);
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const [showSource, setShowSource] = useState(false);
+
+  const guard = useMemo(() => validateCustomSlotCode(slot), [slot]);
+
+  const srcDoc = useMemo(() => {
+    if (!guard.valid) return "";
+    return buildCustomSlotSrcDoc(slot, slotId, {
+      accent: isGlasses ? "#34d399" : accent,
+      accentSoft: isGlasses ? "rgba(52, 211, 153, 0.18)" : accentSoft,
+      isDarkHud: isGlasses,
+    });
+  }, [guard.valid, slot, slotId, accent, accentSoft, isGlasses]);
+
+  // Keep latest state/liveData in refs so `aui_slot_ready` pushes fresh data immediately
+  const latestPayloadRef = useRef({
+    state,
+    liveData,
+    accent,
+    accentSoft,
+    device,
+  });
+  useEffect(() => {
+    latestPayloadRef.current = { state, liveData, accent, accentSoft, device };
+  }, [state, liveData, accent, accentSoft, device]);
+
+  const onPatchStateRef = useRef(onPatchState);
+  useEffect(() => {
+    onPatchStateRef.current = onPatchState;
+  }, [onPatchState]);
+
+  const postStateToSandbox = () => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    const cur = latestPayloadRef.current;
+    try {
+      win.postMessage(
+        {
+          type: "aui_host_state",
+          slotId,
+          state: cur.state,
+          liveData: cur.liveData,
+          theme: { accent: cur.accent, accentSoft: cur.accentSoft },
+          device: cur.device,
+        },
+        "*",
+      );
+    } catch {
+      // iframe not mounted
+    }
+  };
+
+  useEffect(() => {
+    const handleMessage = (ev: MessageEvent) => {
+      const msg = ev.data as {
+        type?: string;
+        slotId?: string;
+        height?: number;
+        patch?: Record<string, unknown>;
+        message?: string;
+      } | null;
+      if (!msg || msg.slotId !== slotId) return;
+      if (ev.source !== iframeRef.current?.contentWindow) return;
+
+      if (msg.type === "aui_slot_ready") {
+        setReady(true);
+        setRuntimeError(null);
+        postStateToSandbox();
+      } else if (
+        msg.type === "aui_slot_resize" &&
+        typeof msg.height === "number" &&
+        Number.isFinite(msg.height)
+      ) {
+        setHeight(Math.max(92, Math.min(560, Math.ceil(msg.height))));
+      } else if (
+        msg.type === "aui_slot_patch_state" &&
+        msg.patch &&
+        typeof msg.patch === "object" &&
+        !Array.isArray(msg.patch)
+      ) {
+        onPatchStateRef.current(msg.patch);
+      } else if (msg.type === "aui_slot_error" && msg.message) {
+        setRuntimeError(msg.message);
+      }
+    };
+
+    window.addEventListener("message", handleMessage);
+    return () => window.removeEventListener("message", handleMessage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slotId]);
+
+  // Push reactive state updates at 60fps whenever host sliders/toggles/liveData change
+  useEffect(() => {
+    if (!ready) return;
+    postStateToSandbox();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, state, liveData, accent, accentSoft, device]);
+
+  if (!guard.valid) {
+    return (
+      <div
+        data-route-b-slot="blocked"
+        className="rounded-xl border border-amber-300 bg-amber-50/80 px-4 py-3 text-[12px] text-amber-900"
+      >
+        <div className="flex items-center gap-1.5 font-semibold">
+          <AlertTriangle className="h-4 w-4 text-amber-600" />
+          路线 B 定制槽位已被安全守卫拦截（已自动保留其余标准组件正常运行）
+        </div>
+        <p className="mt-1 text-[11.5px] text-amber-800">{guard.error}</p>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      id="route-b-custom-slot-card"
+      data-route-b-slot="active"
+      data-route-b-ready={ready ? "true" : "false"}
+      className={`overflow-hidden rounded-xl border transition-all ${
+        isGlasses
+          ? "border-emerald-400/35 bg-[#0e1726]"
+          : "border-[var(--accent-cobalt-border)] bg-white shadow-xs"
+      }`}
+    >
+      {/* Header strip */}
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2 ${
+          isGlasses
+            ? "border-emerald-400/20 bg-emerald-950/40 text-emerald-100"
+            : "border-[var(--border-hairline)] bg-[var(--accent-cobalt-soft)]/55 text-[var(--ink-primary)]"
+        }`}
+      >
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                isGlasses
+                  ? "bg-emerald-400/20 text-emerald-200"
+                  : "bg-[var(--accent-cobalt)] text-white"
+              }`}
+            >
+              <Sparkles className="h-2.5 w-2.5" />
+              路线 B · 定制槽位
+            </span>
+            <span className="truncate text-[12.5px] font-semibold">
+              {slot.title}
+            </span>
+          </div>
+          {slot.subtitle ? (
+            <p
+              className={`mt-0.5 text-[11px] ${
+                isGlasses ? "text-emerald-200/80" : "text-[var(--ink-muted)]"
+              }`}
+            >
+              {slot.subtitle}
+            </p>
+          ) : null}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          <span
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[9.5px] ${
+              isGlasses
+                ? "border-emerald-400/30 bg-black/40 text-emerald-300"
+                : "border-emerald-200 bg-emerald-50 text-emerald-700"
+            }`}
+          >
+            <ShieldCheck className="h-2.5 w-2.5" />
+            iframe 隔离 · 双向联动
+          </span>
+          <button
+            type="button"
+            data-route-b-toggle-source="true"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowSource((prev) => !prev);
+            }}
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-medium transition ${
+              isGlasses
+                ? "border-emerald-400/30 bg-black/40 text-emerald-200 hover:bg-emerald-400/15"
+                : "border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+            }`}
+          >
+            <Code2 className="h-3 w-3" />
+            {showSource ? "收起源码" : "看代码"}
+          </button>
+        </div>
+      </div>
+
+      {/* Sandboxed iframe (strictly allow-scripts ONLY; no allow-same-origin) */}
+      <div className="p-2.5">
+        <iframe
+          ref={iframeRef}
+          title={slot.title}
+          sandbox="allow-scripts"
+          srcDoc={srcDoc}
+          style={{ height: `${height}px` }}
+          className="block w-full rounded-lg border-0 bg-transparent transition-[height] duration-150"
+        />
+        {runtimeError ? (
+          <div className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 font-mono text-[10.5px] text-amber-800">
+            沙箱运行提示：{runtimeError}
+          </div>
+        ) : null}
+      </div>
+
+      {showSource ? (
+        <div
+          data-route-b-source-panel="true"
+          className="border-t border-[var(--border-hairline)] bg-[#0f172a] p-3 font-mono text-[10.5px] text-slate-200"
+        >
+          <div className="mb-1.5 flex items-center justify-between text-[10px] text-slate-400">
+            <span>
+              右轨定制代码（HTML {slot.html.length}c · CSS {slot.css.length}c · JS{" "}
+              {slot.js.length}c）
+            </span>
+            {slot.boundStateKeys.length > 0 ? (
+              <span>绑定状态：{slot.boundStateKeys.join(", ")}</span>
+            ) : null}
+          </div>
+          <pre className="max-h-[220px] overflow-auto whitespace-pre-wrap break-all leading-relaxed text-emerald-300">
+            {`<!-- HTML -->\n${slot.html}\n\n/* CSS */\n${slot.css}\n\n// JS\n${slot.js}`}
+          </pre>
+        </div>
+      ) : null}
+    </div>
+  );
+}

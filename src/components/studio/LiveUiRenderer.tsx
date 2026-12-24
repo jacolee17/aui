@@ -24,6 +24,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { InteractiveMap2D } from "@/components/studio/InteractiveMap2D";
+import { CustomSlotSandbox } from "@/components/studio/CustomSlotSandbox";
 import {
   fetchClientFx,
   fetchClientWeather,
@@ -37,6 +38,8 @@ import type {
   MapStopInput,
   MapWaterFeatureInput,
 } from "@/lib/runtime/map-projection";
+import { resolveMockCustomSlot } from "@/lib/runtime/mock-custom-slots";
+import type { FusionRoute } from "@/lib/schemas/runtime";
 import {
   HARDWARE_SCENARIOS,
   type PreviewDeviceMode,
@@ -53,6 +56,7 @@ import type { WidgetSpec } from "@/lib/schemas/widgets";
 interface LiveUiRendererProps {
   blueprint: UiBlueprint;
   device: PreviewDeviceMode;
+  fusionRouteOverride?: FusionRoute;
   selectedWidgetId: string | null;
   onSelectWidget: (widgetId: string) => void;
 }
@@ -102,9 +106,29 @@ interface DonutSegment {
 export function LiveUiRenderer({
   blueprint,
   device,
+  fusionRouteOverride,
   selectedWidgetId,
   onSelectWidget,
 }: LiveUiRendererProps) {
+  const effectiveFusionRoute: FusionRoute =
+    fusionRouteOverride ?? blueprint.fusionRoute ?? "route_a";
+  const activeCustomSlot = useMemo(() => {
+    if (effectiveFusionRoute !== "route_b") return null;
+    return (
+      blueprint.customSlot ??
+      resolveMockCustomSlot(
+        blueprint.prompt,
+        blueprint.intent,
+        blueprint.widgetPlan,
+      )
+    );
+  }, [
+    effectiveFusionRoute,
+    blueprint.customSlot,
+    blueprint.prompt,
+    blueprint.intent,
+    blueprint.widgetPlan,
+  ]);
   const initialStateMap = useMemo(
     () => parseStateMap(blueprint.dataTrack.initialState),
     [blueprint.dataTrack.initialState],
@@ -1365,6 +1389,15 @@ export function LiveUiRenderer({
                 ? `左轨: dynamic_js 回退 (${computeOutcome.error.slice(0, 24)})`
                 : `左轨: ${blueprint.dataTrack.engine}`}
           </span>
+          {effectiveFusionRoute === "route_b" ? (
+            <span
+              id="live-route-b-badge"
+              className="inline-flex items-center gap-1 rounded-full border border-violet-300 bg-violet-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-violet-700"
+            >
+              <Sparkles className="h-3 w-3" />
+              路线 B · 混合定制槽位
+            </span>
+          ) : null}
         </div>
         <div className="font-mono text-[10px] text-[var(--ink-muted)]">
           theme: {blueprint.polish.accent} · {blueprint.polish.density} ·{" "}
@@ -1590,81 +1623,138 @@ export function LiveUiRenderer({
           </div>
         ) : null}
 
-        {blueprint.layoutPlan.sections.map((section) => (
-          <div
-            key={section.id}
-            className={
-              isSingleColumn
-                ? "flex flex-col gap-2.5"
-                : "grid grid-cols-12 gap-3"
+        {activeCustomSlot &&
+        activeCustomSlot.placement === "hero_top" &&
+        blueprint.layoutPlan.sections[0]?.role !== "header" ? (
+          <CustomSlotSandbox
+            slot={activeCustomSlot}
+            state={state}
+            liveData={liveData}
+            accent={accent}
+            accentSoft={accentSoft}
+            device={device}
+            onPatchState={(patch) =>
+              setState((prev) => ({ ...prev, ...patch }))
             }
-            style={
-              !isSingleColumn
-                ? { gridAutoFlow: "row dense" }
-                : undefined
-            }
-          >
-            {section.slots.map((slot) => {
-              const widget = widgetMap.get(slot.widgetId);
-              if (!widget) return null;
-              const isSelected = selectedWidgetId === widget.id;
-              const isAlert = widget.componentType === "alert_callout";
+          />
+        ) : null}
 
-              return (
-                <div
-                  key={`${section.id}-${slot.widgetId}`}
-                  id={`live-slot-${slot.widgetId}`}
-                  onClick={() => onSelectWidget(slot.widgetId)}
-                  style={
-                    !isSingleColumn
-                      ? {
-                          gridColumn: `span ${Math.min(12, Math.max(1, slot.colSpan))} / span ${Math.min(12, Math.max(1, slot.colSpan))}`,
-                          gridRow: `span ${Math.min(4, Math.max(1, slot.rowSpan))} / span ${Math.min(4, Math.max(1, slot.rowSpan))}`,
-                        }
-                      : undefined
-                  }
-                  className={`cursor-pointer rounded-xl transition-all ${
-                    isAlert
-                      ? ""
-                      : `border ${
-                          isGlassesViewport
-                            ? "bg-white/95 border-emerald-200/70 p-3"
-                            : `bg-white ${
-                                blueprint.polish.density === "spacious"
-                                  ? "p-4"
-                                  : "p-3.5"
-                              }`
-                        }`
-                  } ${
-                    isSelected && !isAlert
-                      ? isGlassesViewport
-                        ? "ring-2 ring-emerald-400/60"
-                        : "ring-2 ring-[var(--accent-cobalt)]/25"
-                      : !isAlert && !isGlassesViewport
-                        ? "border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
-                        : ""
-                  }`}
-                >
-                  {!isAlert &&
-                  widget.componentType !== "header_summary" &&
-                  widget.componentType !== "tab_switcher" &&
-                  widget.componentType !== "action_bar" ? (
-                    <div className="mb-2.5 flex items-center justify-between gap-2">
-                      <span className="text-[12px] font-semibold text-[var(--ink-primary)]">
-                        {widget.title}
-                      </span>
-                      <span className="font-mono text-[9.5px] text-[var(--ink-muted)]">
-                        {widget.componentType}
-                      </span>
+        {blueprint.layoutPlan.sections.map((section, sectionIdx) => {
+          const showSlotAfterHeader =
+            activeCustomSlot &&
+            activeCustomSlot.placement === "hero_top" &&
+            sectionIdx === 0 &&
+            section.role === "header";
+          const showSlotAfterPrimary =
+            activeCustomSlot &&
+            activeCustomSlot.placement === "after_primary" &&
+            section.role === "primary_workspace";
+
+          return (
+            <div key={section.id} className="flex flex-col gap-3">
+              <div
+                className={
+                  isSingleColumn
+                    ? "flex flex-col gap-2.5"
+                    : "grid grid-cols-12 gap-3"
+                }
+                style={
+                  !isSingleColumn
+                    ? { gridAutoFlow: "row dense" }
+                    : undefined
+                }
+              >
+                {section.slots.map((slot) => {
+                  const widget = widgetMap.get(slot.widgetId);
+                  if (!widget) return null;
+                  const isSelected = selectedWidgetId === widget.id;
+                  const isAlert = widget.componentType === "alert_callout";
+
+                  return (
+                    <div
+                      key={`${section.id}-${slot.widgetId}`}
+                      id={`live-slot-${slot.widgetId}`}
+                      onClick={() => onSelectWidget(slot.widgetId)}
+                      style={
+                        !isSingleColumn
+                          ? {
+                              gridColumn: `span ${Math.min(12, Math.max(1, slot.colSpan))} / span ${Math.min(12, Math.max(1, slot.colSpan))}`,
+                              gridRow: `span ${Math.min(4, Math.max(1, slot.rowSpan))} / span ${Math.min(4, Math.max(1, slot.rowSpan))}`,
+                            }
+                          : undefined
+                      }
+                      className={`cursor-pointer rounded-xl transition-all ${
+                        isAlert
+                          ? ""
+                          : `border ${
+                              isGlassesViewport
+                                ? "bg-white/95 border-emerald-200/70 p-3"
+                                : `bg-white ${
+                                    blueprint.polish.density === "spacious"
+                                      ? "p-4"
+                                      : "p-3.5"
+                                  }`
+                            }`
+                      } ${
+                        isSelected && !isAlert
+                          ? isGlassesViewport
+                            ? "ring-2 ring-emerald-400/60"
+                            : "ring-2 ring-[var(--accent-cobalt)]/25"
+                          : !isAlert && !isGlassesViewport
+                            ? "border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
+                            : ""
+                      }`}
+                    >
+                      {!isAlert &&
+                      widget.componentType !== "header_summary" &&
+                      widget.componentType !== "tab_switcher" &&
+                      widget.componentType !== "action_bar" ? (
+                        <div className="mb-2.5 flex items-center justify-between gap-2">
+                          <span className="text-[12px] font-semibold text-[var(--ink-primary)]">
+                            {widget.title}
+                          </span>
+                          <span className="font-mono text-[9.5px] text-[var(--ink-muted)]">
+                            {widget.componentType}
+                          </span>
+                        </div>
+                      ) : null}
+
+                      {renderWidget(widget)}
                     </div>
-                  ) : null}
+                  );
+                })}
+              </div>
 
-                  {renderWidget(widget)}
-                </div>
-              );
-            })}
-          </div>
-        ))}
+              {showSlotAfterHeader || showSlotAfterPrimary ? (
+                <CustomSlotSandbox
+                  slot={activeCustomSlot}
+                  state={state}
+                  liveData={liveData}
+                  accent={accent}
+                  accentSoft={accentSoft}
+                  device={device}
+                  onPatchState={(patch) =>
+                    setState((prev) => ({ ...prev, ...patch }))
+                  }
+                />
+              ) : null}
+            </div>
+          );
+        })}
+
+        {activeCustomSlot && activeCustomSlot.placement === "bottom_panel" ? (
+          <CustomSlotSandbox
+            slot={activeCustomSlot}
+            state={state}
+            liveData={liveData}
+            accent={accent}
+            accentSoft={accentSoft}
+            device={device}
+            onPatchState={(patch) =>
+              setState((prev) => ({ ...prev, ...patch }))
+            }
+          />
+        ) : null}
 
         {isGlassesViewport ? (
           <div className="mt-0.5 flex items-center justify-between border-t border-slate-700/70 pt-2 font-mono text-[10px] text-slate-400">

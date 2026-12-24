@@ -7,7 +7,13 @@ import { IntentResultSchema, type IntentResult } from "./intent";
 import { WidgetPlanResultSchema, type WidgetPlanResult } from "./widgets";
 import type { LiveDataSourceTrace } from "@/lib/connectors/types";
 import type { LayoutPlanResult } from "./layout";
-import type { DataTrackPayload, ThemePolish } from "./runtime";
+import {
+  FUSION_ROUTES,
+  type CustomSlotPayload,
+  type DataTrackPayload,
+  type FusionRoute,
+  type ThemePolish,
+} from "./runtime";
 
 export const PROVIDER_MODES = ["auto", "mock", "ark"] as const;
 export const STAGE_NAMES = ["intent", "widgets", "layout"] as const;
@@ -100,6 +106,7 @@ export interface UiBlueprint {
   prompt: string;
   provider: ResolvedProvider;
   hardwareScenario?: HardwareScenarioId;
+  fusionRoute?: FusionRoute;
   executionMode: ExecutionMode;
   adaptiveThinking: boolean;
   llmPolish?: boolean;
@@ -112,12 +119,14 @@ export interface UiBlueprint {
   layoutPlan: LayoutPlanResult;
   dataTrack: DataTrackPayload;
   polish: ThemePolish;
+  customSlot?: CustomSlotPayload;
   liveDataSources?: LiveDataSourceTrace[];
   markdownSpec: string;
   integrity: IntegrityReport;
   telemetry: Record<StageName, StageTelemetry>;
   assemblyTelemetry?: StageTelemetry;
   polishTelemetry?: StageTelemetry;
+  customSlotTelemetry?: StageTelemetry;
   reasoning: Partial<Record<StageName, string>>;
   prompts: Record<StageName, PromptPair>;
 }
@@ -126,6 +135,7 @@ export const PipelineRunRequestSchema = z.object({
   prompt: z.string().trim().min(1, "请输入用户需求描述").max(4000),
   provider: z.enum(PROVIDER_MODES).default("auto"),
   hardwareScenario: z.enum(HARDWARE_SCENARIO_IDS).default("default"),
+  fusionRoute: z.enum(FUSION_ROUTES).default("route_a"),
   executionMode: z.enum(EXECUTION_MODES).default("turbo_2hop"),
   adaptiveThinking: z.boolean().default(true),
   llmPolish: z.boolean().default(true),
@@ -178,6 +188,8 @@ export type PipelineStreamEvent =
       polish: ThemePolish;
       telemetry: StageTelemetry;
       polishTelemetry?: StageTelemetry;
+      customSlot?: CustomSlotPayload;
+      customSlotTelemetry?: StageTelemetry;
       liveDataSources?: LiveDataSourceTrace[];
     }
   | {
@@ -201,6 +213,7 @@ export interface ModelPreset {
 export interface PublicStudioConfig {
   arkConfigured: boolean;
   baseUrl: string;
+  defaultFusionRoute?: FusionRoute;
   defaultExecutionMode: ExecutionMode;
   defaultAdaptiveThinking: boolean;
   defaultLlmPolish: boolean;

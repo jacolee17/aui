@@ -10,10 +10,13 @@ import {
   type LayoutPlanResult,
 } from "@/lib/schemas/layout";
 import {
+  CustomSlotPayloadSchema,
   NativeDataTrackPayloadSchema,
   ThemePolishSchema,
   normalizeNativeDataTrack,
+  type CustomSlotPayload,
   type DataTrackPayload,
+  type FusionRoute,
   type ThemePolish,
 } from "@/lib/schemas/runtime";
 import type {
@@ -75,6 +78,12 @@ import {
   verifyDynamicComputeScript,
 } from "@/lib/runtime/dynamic-compute";
 import { gatherLiveGrounding } from "@/lib/connectors/grounding";
+import {
+  CUSTOM_SLOT_COMPACT_SCHEMA_HINT,
+  buildCustomSlotPrompt,
+} from "@/lib/prompts/custom-slot-prompt";
+import { validateCustomSlotCode } from "@/lib/runtime/custom-slot-guard";
+import { resolveMockCustomSlot } from "@/lib/runtime/mock-custom-slots";
 import type {
   ConnectorCredentials,
   LiveDataSourceTrace,
@@ -157,6 +166,8 @@ export function resolveServerArkConfig(): PublicStudioConfig {
   return {
     arkConfigured: Boolean(process.env.ARK_API_KEY?.trim()),
     baseUrl,
+    defaultFusionRoute:
+      process.env.ARK_FUSION_ROUTE === "route_b" ? "route_b" : "route_a",
     defaultExecutionMode: parseExecutionModeEnv(process.env.ARK_EXECUTION_MODE),
     defaultAdaptiveThinking: parseBoolEnv(process.env.ARK_ADAPTIVE_THINKING, true),
     defaultLlmPolish: parseBoolEnv(process.env.ARK_LLM_POLISH, true),
@@ -314,6 +325,8 @@ export async function runPipelineStream(
     provider = hasKey ? "ark" : "mock";
   }
 
+  const fusionRoute: FusionRoute =
+    req.fusionRoute ?? serverCfg.defaultFusionRoute ?? "route_a";
   const executionMode: ExecutionMode =
     req.executionMode ?? serverCfg.defaultExecutionMode;
   const adaptiveThinking: boolean =
@@ -334,8 +347,10 @@ export async function runPipelineStream(
   let integrity!: IntegrityReport;
   let dataTrack!: DataTrackPayload;
   let polish!: ThemePolish;
+  let customSlot: CustomSlotPayload | undefined;
   let dataTrackTelemetry: StageTelemetry | undefined;
   let polishTelemetry: StageTelemetry | undefined;
+  let customSlotTelemetry: StageTelemetry | undefined;
   let liveDataSources: LiveDataSourceTrace[] = [];
   let assemblyLatencyMs = 0;
 
@@ -621,6 +636,89 @@ export async function runPipelineStream(
     }
   };
 
+  const runCustomSlotAgent = async (
+    currentIntent: IntentResult,
+    wp: WidgetPlanResult,
+  ): Promise<{
+    slot?: CustomSlotPayload;
+    telemetry?: StageTelemetry;
+  }> => {
+    if (fusionRoute !== "route_b") {
+      return {};
+    }
+
+    if (provider !== "ark") {
+      const start = Date.now();
+      const slot = resolveMockCustomSlot(req.prompt, currentIntent, wp);
+      return {
+        slot,
+        telemetry: {
+          provider: "mock",
+          model: "route-b-custom-slot (模拟定制代码)",
+          thinkingMode: "disabled",
+          latencyMs: Math.max(1, Date.now() - start),
+          promptTokens: 0,
+          completionTokens: 0,
+          totalTokens: 0,
+        },
+      };
+    }
+
+    const slotCfg = resolveAdaptiveStageConfig(
+      currentIntent.quadrantAssessment.quadrant,
+      "data",
+      stageConfigs.widgets,
+      adaptiveThinking,
+      req.dataModel ?? serverCfg.defaultDataModel,
+      Boolean(req.dataModel),
+    );
+
+    const guardedSlotSchema = CustomSlotPayloadSchema.superRefine((val, ctx) => {
+      const check = validateCustomSlotCode(val);
+      if (!check.valid) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["js"],
+          message: `安全守卫/语法校验未通过：${check.error}`,
+        });
+      }
+    });
+
+    try {
+      const slotRes = await callArkStructured({
+        schemaName: "aui_route_b_custom_slot",
+        zodSchema: guardedSlotSchema,
+        prompt: buildCustomSlotPrompt(req.prompt, currentIntent, wp),
+        config: { ...slotCfg, temperature: 0.35 },
+        preferJsonObject: true,
+        compactSchemaHint: CUSTOM_SLOT_COMPACT_SCHEMA_HINT,
+        baseUrl: serverCfg.baseUrl,
+        apiKey: options.apiKey,
+        fetchImpl: options.fetchImpl,
+      });
+      return {
+        slot: slotRes.data,
+        telemetry: {
+          ...slotRes.telemetry,
+          model: `${slotRes.telemetry.model} (Route B Custom UI ✓)`,
+        },
+      };
+    } catch {
+      return {
+        slot: resolveMockCustomSlot(req.prompt, currentIntent, wp),
+        telemetry: {
+          provider: "mock",
+          model: `${slotCfg.model} (Route B fallback slot)`,
+          thinkingMode: "disabled",
+          latencyMs: 1,
+          promptTokens: 0,
+          completionTokens: 0,
+          totalTokens: 0,
+        },
+      };
+    }
+  };
+
   const useTurbo2Hop =
     executionMode === "turbo_2hop" &&
     startFrom === "intent" &&
@@ -768,17 +866,20 @@ export async function runPipelineStream(
       promptPair: promptsMap.layout,
     });
 
-    // Hop 2: PARALLEL Left-Track Data (native JSON) + Merge/Polish Agent (LLM Critic)
+    // Hop 2: PARALLEL Left-Track Data (native JSON) + Merge/Polish Agent + (Route B) Right-Track Custom UI Code Agent
     llmHops += 1;
     const hop2Start = Date.now();
-    const [dt, polishRes] = await Promise.all([
+    const [dt, polishRes, slotRes] = await Promise.all([
       fetchDataTrack(intent, widgetPlan),
       runPolishPass(intent, widgetPlan, layoutPlan, integrity),
+      runCustomSlotAgent(intent, widgetPlan),
     ]);
     dataTrack = dt.payload;
     dataTrackTelemetry = dt.telemetry;
     polish = polishRes.polish;
     polishTelemetry = polishRes.telemetry;
+    customSlot = slotRes.slot;
+    customSlotTelemetry = slotRes.telemetry;
     assemblyLatencyMs = Math.max(1, Date.now() - hop2Start);
   } else {
     // Stage 1: Hardware-aware 5-Question + 2x2 Quadrant Routing
@@ -940,20 +1041,23 @@ export async function runPipelineStream(
         promptPair: promptsMap.layout,
       });
 
-      // Hop 3: PARALLEL Left-Track Data (native JSON) + Merge/Polish Agent (LLM Critic)
+      // Hop 3: PARALLEL Left-Track Data (native JSON) + Merge/Polish Agent + (Route B) Right-Track Custom UI Code Agent
       llmHops += 1;
       const hop3Start = Date.now();
-      const [dt, polishRes] = await Promise.all([
+      const [dt, polishRes, slotRes] = await Promise.all([
         fetchDataTrack(intent, widgetPlan),
         runPolishPass(intent, widgetPlan, layoutPlan, integrity),
+        runCustomSlotAgent(intent, widgetPlan),
       ]);
       dataTrack = dt.payload;
       dataTrackTelemetry = dt.telemetry;
       polish = polishRes.polish;
       polishTelemetry = polishRes.telemetry;
+      customSlot = slotRes.slot;
+      customSlotTelemetry = slotRes.telemetry;
       assemblyLatencyMs = Math.max(1, Date.now() - hop3Start);
     } else {
-      // debug_staged (or partial rerun from layout): Stage 2 -> PARALLEL(Stage 3 layout, Stage 4 dataTrack) -> Polish
+      // debug_staged (or partial rerun from layout): Stage 2 -> PARALLEL(Stage 3 layout, Stage 4 dataTrack, Route B slot) -> Polish
       const widgetsPrompt = buildWidgetsPrompt(req.prompt, intent);
       promptsMap.widgets = widgetsPrompt;
       const widgetsCfg = resolveAdaptiveStageConfig(
@@ -1009,7 +1113,7 @@ export async function runPipelineStream(
         });
       }
 
-      // Parallel Hop: Stage 3 Layout + Stage 4 Left-Track Data concurrently
+      // Parallel Hop: Stage 3 Layout + Stage 4 Left-Track Data + (Route B) Right-Track Custom UI concurrently
       const layoutPrompt = buildLayoutPrompt(req.prompt, intent, widgetPlan);
       promptsMap.layout = layoutPrompt;
       const layoutCfg = resolveAdaptiveStageConfig(
@@ -1022,7 +1126,7 @@ export async function runPipelineStream(
       llmHops += 1;
       onEvent({ type: "stage_start", stage: "layout", provider, model: layoutCfg.model });
 
-      const [layoutRes, dt] = await Promise.all([
+      const [layoutRes, dt, slotRes] = await Promise.all([
         provider === "ark"
           ? callArkStructured({
               schemaName: "aui_layout_plan",
@@ -1042,6 +1146,7 @@ export async function runPipelineStream(
               effectiveHardware,
             ),
         fetchDataTrack(intent, widgetPlan),
+        runCustomSlotAgent(intent, widgetPlan),
       ]);
 
       layoutPlan = layoutRes.data;
@@ -1049,6 +1154,8 @@ export async function runPipelineStream(
       if (layoutRes.reasoningContent) reasoningMap.layout = layoutRes.reasoningContent;
       dataTrack = dt.payload;
       dataTrackTelemetry = dt.telemetry;
+      customSlot = slotRes.slot;
+      customSlotTelemetry = slotRes.telemetry;
       assemblyLatencyMs = dt.latencyMs;
 
       onEvent({
@@ -1103,6 +1210,8 @@ export async function runPipelineStream(
     polish,
     telemetry: assemblyTelemetry,
     polishTelemetry,
+    customSlot,
+    customSlotTelemetry,
     liveDataSources: activeLiveSources,
   });
 
@@ -1114,6 +1223,7 @@ export async function runPipelineStream(
     prompt: req.prompt,
     provider,
     hardwareScenario: resolvedHardware,
+    fusionRoute,
     executionMode,
     adaptiveThinking,
     llmPolish,
@@ -1124,12 +1234,14 @@ export async function runPipelineStream(
     layoutPlan,
     dataTrack,
     polish,
+    customSlot,
     liveDataSources: activeLiveSources,
     markdownSpec,
     integrity,
     telemetry: telemetryMap,
     assemblyTelemetry,
     polishTelemetry,
+    customSlotTelemetry,
     reasoning: reasoningMap,
     prompts: promptsMap,
   };

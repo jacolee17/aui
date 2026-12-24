@@ -30,6 +30,7 @@ import { validatePipelineIntegrity } from "@/lib/pipeline/validator";
 import type { IntentResult } from "@/lib/schemas/intent";
 import type { LayoutPlanResult } from "@/lib/schemas/layout";
 import type { WidgetPlanResult } from "@/lib/schemas/widgets";
+import type { FusionRoute } from "@/lib/schemas/runtime";
 import type {
   ExecutionMode,
   ModelPreset,
@@ -94,6 +95,9 @@ export function StudioWorkbench({
     initialBlueprint.hardwareScenario ??
       initialBlueprint.intent.hardwareAdaptation?.hardware ??
       "default",
+  );
+  const [fusionRoute, setFusionRoute] = useState<FusionRoute>(
+    initialBlueprint.fusionRoute ?? "route_a",
   );
   const [providerMode, setProviderMode] = useState<ProviderMode>("mock");
   const [executionMode, setExecutionMode] = useState<ExecutionMode>(
@@ -420,6 +424,7 @@ export function StudioWorkbench({
             prompt: trimmed,
             provider: providerMode,
             hardwareScenario,
+            fusionRoute,
             executionMode,
             adaptiveThinking,
             llmPolish,
@@ -542,8 +547,12 @@ export function StudioWorkbench({
               setLiveAssemblyTelemetry(event.telemetry);
               setBlueprint((prev) => ({
                 ...prev,
+                fusionRoute,
                 dataTrack: event.dataTrack,
                 polish: event.polish,
+                customSlot: event.customSlot,
+                customSlotTelemetry: event.customSlotTelemetry,
+                liveDataSources: event.liveDataSources,
                 assemblyTelemetry: event.telemetry,
                 polishTelemetry: event.polishTelemetry,
               }));
@@ -583,6 +592,7 @@ export function StudioWorkbench({
       widgetDraftJson,
       providerMode,
       hardwareScenario,
+      fusionRoute,
       arkConfigured,
       browserApiKey,
       executionMode,
@@ -845,6 +855,52 @@ export function StudioWorkbench({
                 </span>
               ) : null}
             </div>
+          </div>
+
+          {/* Dual-Track Fusion Route Selector (Route A Standard vs Route B Hybrid Custom Slot) */}
+          <div
+            className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-3 py-2"
+            role="group"
+            aria-label="双轨融合路线选择"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11.5px] font-semibold text-[var(--ink-primary)]">
+                双轨融合路线:
+              </span>
+              <div className="flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-muted)] p-0.5">
+                <button
+                  id="fusion-route-a-btn"
+                  type="button"
+                  onClick={() => setFusionRoute("route_a")}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition ${
+                    fusionRoute === "route_a"
+                      ? "bg-white text-[var(--ink-primary)] shadow-xs"
+                      : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  <Blocks className="h-3.5 w-3.5" />
+                  <span>路线 A · 20 标准组件</span>
+                </button>
+                <button
+                  id="fusion-route-b-btn"
+                  type="button"
+                  onClick={() => setFusionRoute("route_b")}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition ${
+                    fusionRoute === "route_b"
+                      ? "bg-white text-violet-700 shadow-xs ring-1 ring-violet-300"
+                      : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>路线 B · 混合定制槽位</span>
+                </button>
+              </div>
+            </div>
+            <span className="text-[11px] text-[var(--ink-muted)]">
+              {fusionRoute === "route_b"
+                ? "三路并发：左轨动态 JS 算力 + 右轨独立定制 HTML/CSS/JS 沙箱槽位（iframe 隔离双向联动）+ 融合优化 Agent"
+                : "稳态默认：左轨动态 JS 算力 + 右轨 20 标准组件零白屏渲染 + 并发融合优化 Polish Agent"}
+            </span>
           </div>
 
           <div className="flex flex-col gap-3 lg:flex-row lg:items-end">
@@ -1176,6 +1232,7 @@ export function StudioWorkbench({
                     key={blueprint.waveId ?? `${blueprint.intent.taskTitle}-${blueprint.generatedAt}`}
                     blueprint={blueprint}
                     device={device}
+                    fusionRouteOverride={fusionRoute}
                     selectedWidgetId={selectedWidgetId}
                     onSelectWidget={handleSelectWidget}
                   />

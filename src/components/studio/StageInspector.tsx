@@ -879,6 +879,62 @@ export function StageInspector({
               ) : null}
             </div>
 
+            {/* Route B Right-Track Custom UI Code Agent Inspector */}
+            {blueprint.customSlot ? (
+              <div
+                id="inspector-route-b-card"
+                className="rounded-lg border border-violet-200 bg-violet-50/45 p-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-violet-950">
+                    <Sparkles className="h-4 w-4 text-violet-600" />
+                    右轨定制槽位代码 Agent（路线 B · 隔离 iframe 沙箱）
+                  </span>
+                  <span className="rounded-full border border-violet-300 bg-white px-2 py-0.5 font-mono text-[10px] text-violet-700">
+                    placement: {blueprint.customSlot.placement}
+                  </span>
+                </div>
+                {blueprint.customSlotTelemetry ? (
+                  <div className="mt-2">
+                    <TelemetryStrip telemetry={blueprint.customSlotTelemetry} />
+                  </div>
+                ) : null}
+                <div className="mt-2 text-[12px] font-medium text-[var(--ink-primary)]">
+                  {blueprint.customSlot.title}
+                </div>
+                {blueprint.customSlot.designConcept ? (
+                  <p className="mt-0.5 text-[11.5px] text-[var(--ink-secondary)]">
+                    设计隐喻：{blueprint.customSlot.designConcept}
+                  </p>
+                ) : null}
+                {blueprint.customSlot.boundStateKeys.length > 0 ? (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {blueprint.customSlot.boundStateKeys.map((k) => (
+                      <span
+                        key={k}
+                        className="rounded border border-violet-200 bg-white px-2 py-0.5 font-mono text-[10px] text-violet-800"
+                      >
+                        state.{k}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+                <div className="mt-2.5">
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="font-mono text-[10px] font-semibold text-violet-800">
+                      HTML + CSS + JS 沙箱源码（静态守卫通过 · CSP 零外联）
+                    </span>
+                    <CopySnippetButton
+                      text={`<!-- HTML -->\n${blueprint.customSlot.html}\n\n/* CSS */\n${blueprint.customSlot.css}\n\n// JS\n${blueprint.customSlot.js}`}
+                    />
+                  </div>
+                  <pre className="max-h-[240px] overflow-auto rounded-lg border border-violet-200 bg-white p-3 font-mono text-[10.5px] leading-relaxed text-[var(--ink-primary)]">
+                    {`<!-- HTML -->\n${blueprint.customSlot.html}\n\n/* CSS */\n${blueprint.customSlot.css}\n\n// JS\n${blueprint.customSlot.js}`}
+                  </pre>
+                </div>
+              </div>
+            ) : null}
+
             {/* Right Track + Merge/Polish Agent */}
             <div className="rounded-lg border border-[var(--border-hairline)] bg-white p-3">
               <div className="flex items-center justify-between">

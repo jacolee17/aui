@@ -7,6 +7,7 @@
 - **左轨真动态算力（Route A）**：针对任意陌生需求，左轨 Agent 自动合成受限沙箱可执行的纯 JS 重算函数 `computeScript`（禁 DOM/网络/危险全局对象），服务端完成编译、初始水合与**参数扰动双态联动探针**，前端拖动任意滑块/切换任意选项 60fps 实时重算。
 - **右轨确定性标准组件 + Apple HIG (iOS 26/27 Liquid Glass) 全量对标 + 2D 交互地图**：20 个预置标准 React 组件全部完成与 Apple HIG 官方法分类、组件原语、Liquid Glass 分层规范（悬浮控制层 vs 不透明内容层）及 5 项 HIG 缺口候选的对标；地图组件已升级为独立零外链 **2D 矢量交互地图（`InteractiveMap2D`）**，支持真实 WGS84 经纬度等比投影、Haversine 里程估算、比例尺、缩放/拖拽漫游、站点点击详情卡与无坐标优雅降级，并由融合优化 Polish Agent 并发微调。
 - **真实外部 API 实时接入（生成期自动注数 + 运行期界面内交互）**：新增 `/api/tools` 统一后端代理，支持 **免 Key 开箱直连**（Open-Meteo 全球实况天气 + OSM Nominatim 真实 POI + OSRM 真实驾车/骑行/步行路网 + 实时汇率）以及 **高德地图 Web服务 API（`AMAP_WEB_KEY`，含商户评分/人均消费、GCJ-02→WGS84 纠偏与高德路网）** 和 **大众点评/美团企业代理适配器（`DIANPING_PROXY_URL`）**；生成期自动注入实况数据并展示溯源，运行期可在 2D 地图内实时切换真实道路导航、搜索周边真实咖啡/餐厅并一键加入路线，或在天气卡片内实时切换任意城市刷新实况。
+- **双轨融合路线一键切换（路线 A 标准组件 / 路线 B 混合定制槽位）**：默认 **路线 A** 保持 20 标准组件零白屏渲染；切至 **路线 B** 时，新增独立右轨 **「前端定制槽位代码 Agent」** 与左轨动态 JS 算力、融合 Polish Agent **三路并发**，现场生成自包含 HTML/CSS/JS 交互可视化组件并在 `<iframe sandbox="allow-scripts">`（严格禁用 `allow-same-origin` + CSP `default-src 'none'` + 静态守卫）内与宿主状态 60fps 双向联动，同时支持内联及 Tab 04 源码检视。
 - **三种执行模式**：默认 **`turbo_2hop`**（极限 2 跳 + Compact Wire），同时支持 **`fast_merged`**（3 跳渐进上屏）与 **`debug_staged`**（分步并行调试）。
 - **内置 7 个全链路实测波次**（含 1 个零预置、纯 LLM 动态 JS 算力驱动的 `wave_q1_fitness_dyn` 健身热量配比计算器）。
 

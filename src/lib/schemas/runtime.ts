@@ -144,6 +144,33 @@ export function normalizeNativeDataTrack(
   };
 }
 
+export const FUSION_ROUTES = ["route_a", "route_b"] as const;
+export const CUSTOM_SLOT_PLACEMENTS = [
+  "hero_top",
+  "after_primary",
+  "bottom_panel",
+] as const;
+
+export const CustomSlotPayloadSchema = z.object({
+  title: z.string().min(1).max(80).describe("定制槽位卡片标题"),
+  subtitle: z.string().max(160).optional().default("").describe("一句话说明该定制交互组件的亮点"),
+  placement: z.enum(CUSTOM_SLOT_PLACEMENTS).catch("hero_top"),
+  heightPx: z.number().int().min(160).max(520).catch(240),
+  boundStateKeys: z.array(z.string()).default([]),
+  designConcept: z.string().max(240).optional().default(""),
+  html: z.string().min(1).max(16000).describe("自包含语义 HTML 片段（不含 html/head/body/script 标签）"),
+  css: z.string().max(10000).optional().default("").describe("局部 CSS 样式"),
+  js: z
+    .string()
+    .max(14000)
+    .optional()
+    .default("")
+    .describe("实现 window.__AUI_RENDER__({ state, liveData, patchState }) 的纯前端脚本"),
+});
+
+export type FusionRoute = (typeof FUSION_ROUTES)[number];
+export type CustomSlotPlacement = (typeof CUSTOM_SLOT_PLACEMENTS)[number];
+export type CustomSlotPayload = z.infer<typeof CustomSlotPayloadSchema>;
 export type ComputeProfile = (typeof COMPUTE_PROFILES)[number];
 export type DataTrackEngine = (typeof DATA_TRACK_ENGINES)[number];
 export type ThemeAccent = (typeof THEME_ACCENTS)[number];
