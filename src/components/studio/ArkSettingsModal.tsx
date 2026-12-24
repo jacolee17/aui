@@ -11,6 +11,9 @@ import {
   Check,
   Zap,
   Sparkles,
+  Eye,
+  EyeOff,
+  Trash2,
 } from "lucide-react";
 import type {
   ExecutionMode,
@@ -25,6 +28,8 @@ interface ArkSettingsModalProps {
   open: boolean;
   onClose: () => void;
   arkConfigured: boolean;
+  browserApiKey: string;
+  onSaveBrowserApiKey: (key: string) => void;
   baseUrl: string;
   presets: ModelPreset[];
   executionMode: ExecutionMode;
@@ -63,6 +68,8 @@ export function ArkSettingsModal({
   open,
   onClose,
   arkConfigured,
+  browserApiKey,
+  onSaveBrowserApiKey,
   baseUrl,
   presets,
   executionMode,
@@ -78,8 +85,15 @@ export function ArkSettingsModal({
   onChangeStageConfig,
 }: ArkSettingsModalProps) {
   const [copiedEnv, setCopiedEnv] = useState(false);
+  const [draftKey, setDraftKey] = useState<string | null>(null);
+  const [showKey, setShowKey] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
 
   if (!open) return null;
+
+  const inputVal = draftKey ?? browserApiKey;
+  const hasBrowserKey = browserApiKey.trim().length > 0;
+  const effectiveConfigured = arkConfigured || hasBrowserKey;
 
   const activeProfile =
     stageConfigs.widgets.model === "deepseek-v4-1-flash-261214"
@@ -98,6 +112,20 @@ export function ArkSettingsModal({
     } catch {
       // clipboard unavailable
     }
+  };
+
+  const handleSaveKey = () => {
+    const trimmed = inputVal.trim();
+    onSaveBrowserApiKey(trimmed);
+    setDraftKey(null);
+    setSavedNotice(true);
+    setTimeout(() => setSavedNotice(false), 1800);
+  };
+
+  const handleClearKey = () => {
+    onSaveBrowserApiKey("");
+    setDraftKey("");
+    setShowKey(false);
   };
 
   return (
@@ -134,41 +162,34 @@ export function ArkSettingsModal({
         </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto p-5">
-          {/* API Key Status Card + 1-click env template copy */}
+          {/* API Key Status Card + In-Browser Key Input (localStorage) + .env.local copy */}
           <div
             className={`rounded-lg border p-3.5 text-[12px] ${
-              arkConfigured
+              effectiveConfigured
                 ? "border-[#a7f3d0] bg-[var(--status-ok-soft)] text-[var(--status-ok)]"
                 : "border-[var(--accent-cobalt-border)] bg-[var(--accent-cobalt-soft)] text-[var(--ink-secondary)]"
             }`}
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-start gap-2.5">
-                {arkConfigured ? (
+                {effectiveConfigured ? (
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-ok)]" />
                 ) : (
                   <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent-cobalt)]" />
                 )}
                 <div className="space-y-1">
                   <div className="font-semibold text-[var(--ink-primary)]">
-                    {arkConfigured
-                      ? "服务端已接入 ARK_API_KEY（DeepSeek V4.1 主力 + Seed 2.2 Turbo 对照）"
-                      : "填入 ARK_API_KEY 后，10 秒即可接入实测"}
+                    {hasBrowserKey
+                      ? "已启用浏览器本地 ARK_API_KEY（免改 .env.local）"
+                      : arkConfigured
+                        ? "服务端 .env.local 已接入 ARK_API_KEY"
+                        : "在下方粘贴 ARK_API_KEY，免配 .env.local 立即实测"}
                   </div>
-                  {!arkConfigured ? (
-                    <p className="leading-relaxed">
-                      在项目根目录新建 <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px]">.env.local</code> 粘贴模板并填入 Key，重启服务后运行{" "}
-                      <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px]">npm run eval:ark:models</code> 即可对比模型效果。
-                    </p>
-                  ) : (
-                    <p className="text-[var(--ink-secondary)]">
-                      API Key 仅在服务端读取，绝不下发浏览器；运行{" "}
-                      <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px]">
-                        npm run eval:ark:models
-                      </code>{" "}
-                      可横向对比 DeepSeek V4.1 Flash 与 Seed 2.2 Turbo。
-                    </p>
-                  )}
+                  <p className="leading-relaxed text-[var(--ink-secondary)]">
+                    Key 仅保存在当前浏览器 <code className="rounded bg-white px-1 py-0.5 font-mono text-[10.5px]">localStorage</code>，通过请求头{" "}
+                    <code className="rounded bg-white px-1 py-0.5 font-mono text-[10.5px]">x-ark-api-key</code>{" "}
+                    传给本机后端转发火山方舟，绝不写入 Git 代码库。
+                  </p>
                 </div>
               </div>
               <button
@@ -189,6 +210,70 @@ export function ArkSettingsModal({
                   </>
                 )}
               </button>
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <div className="relative min-w-[240px] flex-1">
+                <input
+                  id="ark-api-key-input"
+                  type={showKey ? "text" : "password"}
+                  value={inputVal}
+                  onChange={(e) => setDraftKey(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleSaveKey();
+                    }
+                  }}
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={
+                    arkConfigured
+                      ? "可选：填入其他 ARK_API_KEY 覆盖服务端 .env.local"
+                      : "粘贴你的火山方舟 ARK_API_KEY（例如 ark-xxxx...）"
+                  }
+                  className="w-full rounded-md border border-[var(--border-strong)] bg-white py-1.5 pl-2.5 pr-8 font-mono text-[11.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent-cobalt)] focus:outline-none"
+                />
+                <button
+                  id="toggle-key-visibility-btn"
+                  type="button"
+                  onClick={() => setShowKey((v) => !v)}
+                  aria-label={showKey ? "隐藏 API Key" : "显示 API Key"}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                >
+                  {showKey ? (
+                    <EyeOff className="h-3.5 w-3.5" />
+                  ) : (
+                    <Eye className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+              <button
+                id="save-browser-key-btn"
+                type="button"
+                onClick={handleSaveKey}
+                className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-cobalt)] px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-[var(--accent-cobalt-hover)]"
+              >
+                {savedNotice ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" />
+                    已保存
+                  </>
+                ) : (
+                  "保存至浏览器"
+                )}
+              </button>
+              {hasBrowserKey ? (
+                <button
+                  id="clear-browser-key-btn"
+                  type="button"
+                  onClick={handleClearKey}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-white px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--status-err)]"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  清除
+                </button>
+              ) : null}
             </div>
           </div>
 

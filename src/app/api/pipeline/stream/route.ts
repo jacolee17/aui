@@ -30,6 +30,7 @@ export async function POST(request: Request) {
     );
   }
 
+  const headerApiKey = request.headers.get("x-ark-api-key")?.trim() || undefined;
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream<Uint8Array>({
@@ -43,7 +44,7 @@ export async function POST(request: Request) {
       };
 
       try {
-        await runPipelineStream(parsed.data, writeEvent);
+        await runPipelineStream(parsed.data, writeEvent, { apiKey: headerApiKey });
       } catch (err) {
         if (err instanceof ArkApiError) {
           writeEvent({

@@ -431,4 +431,30 @@ describe("API Route Handlers", () => {
     );
     expect(types.at(-1)).toBe("pipeline_complete");
   });
+
+  it("POST /api/pipeline/run returns 401 MISSING_ARK_API_KEY when ark mode has neither env nor x-ark-api-key header", async () => {
+    const prevKey = process.env.ARK_API_KEY;
+    delete process.env.ARK_API_KEY;
+    try {
+      const req = new Request("http://localhost:3000/api/pipeline/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: "测试缺少 API Key",
+          provider: "ark",
+          startFrom: "intent",
+        }),
+      });
+      const res = await runRoutePost(req);
+      expect(res.status).toBe(401);
+      const json = (await res.json()) as { ok: boolean; code: string; message: string };
+      expect(json.ok).toBe(false);
+      expect(json.code).toBe("MISSING_ARK_API_KEY");
+      expect(json.message).toContain("模型配置");
+    } finally {
+      if (prevKey !== undefined) {
+        process.env.ARK_API_KEY = prevKey;
+      }
+    }
+  });
 });

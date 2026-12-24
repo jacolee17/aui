@@ -281,7 +281,7 @@ export async function runPipelineStream(
   if (req.provider === "ark") {
     if (!hasKey) {
       throw new ArkApiError(
-        "当前选择了「火山方舟 Ark」模式，但服务端尚未配置 ARK_API_KEY。请在项目根目录创建 .env.local 添加 ARK_API_KEY 后重启服务，或切回 Mock 演示模式。",
+        "当前选择了「火山方舟 Ark」模式，但尚未配置 ARK_API_KEY。请在右上角「模型配置」中直接粘贴 API Key（仅存本机浏览器），或在项目根目录 .env.local 中添加后重启服务。",
         401,
         "MISSING_ARK_API_KEY",
       );

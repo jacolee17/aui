@@ -28,8 +28,10 @@ export async function POST(request: Request) {
     );
   }
 
+  const headerApiKey = request.headers.get("x-ark-api-key")?.trim() || undefined;
+
   try {
-    const blueprint = await runPipeline(parsed.data);
+    const blueprint = await runPipeline(parsed.data, { apiKey: headerApiKey });
     return NextResponse.json({ ok: true, blueprint });
   } catch (err) {
     if (err instanceof ArkApiError) {

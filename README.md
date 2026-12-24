@@ -32,9 +32,9 @@ npm run eval:ark:models  # 同 Key 横向对比 DeepSeek V4.1 Flash（主力）v
 
 ## 火山方舟 Ark 实测与模型对比
 
-1. 复制 `.env.example` 为 `.env.local`（也可在工作台「模型配置」弹窗一键复制模板），填入 `ARK_API_KEY`。
-2. 重启 `npm run dev`，确认顶部「火山方舟 Ark」指示灯变绿；顶部可直接一键切换 **DeepSeek V4.1（主力）** / **Seed 2.2 Turbo（对照）**。
-3. 在「模型配置」中可自由切换 `turbo_2hop` / `fast_merged` / `debug_staged` 及「合二为一 Polish Agent（LLM 并发 vs 确定性规则）」开关，并在 Tab 04 查看左轨现场生成的动态 JS 代码。
+1. **免改 `.env.local`（最快）**：直接运行 `npm run dev`，打开网页点击右上角 **「模型配置」**，粘贴你的 `ARK_API_KEY` 点 **「保存至浏览器」**（仅存浏览器 `localStorage`，通过 `x-ark-api-key` 请求头传给本机后端，绝不入库）。
+2. **命令行评测用 `.env.local`**：如需跑 `npm run eval:ark:*`，可复制 `.env.example` 为 `.env.local` 填入 `ARK_API_KEY`。
+3. 顶部确认 **「火山方舟 Ark」绿灯**，可一键切换 **DeepSeek V4.1（主力）** / **Seed 2.2 Turbo（对照）**；在「模型配置」中切换 `turbo_2hop` / `fast_merged` / `debug_staged` 及「合二为一 Polish Agent」开关，并在 Tab 04 查看左轨现场生成的动态 JS 代码。
 
 更多架构细节与实测说明见 [docs/architecture.md](./docs/architecture.md)。
 

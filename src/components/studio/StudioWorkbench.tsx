@@ -90,6 +90,7 @@ export function StudioWorkbench({
   );
   const [dataModel, setDataModel] = useState<string>("deepseek-v4-1-flash-261214");
   const [arkConfigured, setArkConfigured] = useState(false);
+  const [browserApiKey, setBrowserApiKey] = useState("");
   const [baseUrl, setBaseUrl] = useState("https://ark.cn-beijing.volces.com/api/v3");
   const [presets, setPresets] = useState<ModelPreset[]>([]);
   const [stageConfigs, setStageConfigs] =
@@ -127,6 +128,24 @@ export function StudioWorkbench({
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [exported, setExported] = useState(false);
+
+  const handleSaveBrowserApiKey = useCallback((nextKey: string) => {
+    const trimmed = nextKey.trim();
+    setBrowserApiKey(trimmed);
+    try {
+      if (trimmed) {
+        window.localStorage.setItem("aui_studio_ark_api_key", trimmed);
+      } else {
+        window.localStorage.removeItem("aui_studio_ark_api_key");
+      }
+    } catch {
+      // localStorage unavailable
+    }
+    if (trimmed) {
+      setProviderMode("ark");
+      setErrorMsg(null);
+    }
+  }, []);
 
   useEffect(() => {
     if (!isRunning) return;
@@ -167,10 +186,22 @@ export function StudioWorkbench({
 
   useEffect(() => {
     let active = true;
+    const readSavedKey = () => {
+      try {
+        return window.localStorage.getItem("aui_studio_ark_api_key")?.trim() ?? "";
+      } catch {
+        return "";
+      }
+    };
+
     fetch("/api/config")
       .then((res) => res.json())
       .then((data: PublicStudioConfig) => {
         if (!active) return;
+        const savedKey = readSavedKey();
+        if (savedKey) {
+          setBrowserApiKey(savedKey);
+        }
         setArkConfigured(Boolean(data.arkConfigured));
         setBaseUrl(data.baseUrl);
         setPresets(data.presets ?? []);
@@ -206,12 +237,17 @@ export function StudioWorkbench({
             temperature: 0.2,
           },
         });
-        if (data.arkConfigured) {
+        if (data.arkConfigured || savedKey) {
           setProviderMode("ark");
         }
       })
       .catch(() => {
-        // stay in mock mode cleanly
+        if (!active) return;
+        const savedKey = readSavedKey();
+        if (savedKey) {
+          setBrowserApiKey(savedKey);
+          setProviderMode("ark");
+        }
       });
 
     return () => {
@@ -240,6 +276,12 @@ export function StudioWorkbench({
       const trimmed = targetPrompt.trim();
       if (!trimmed) {
         setErrorMsg("请先输入你的界面需求描述。");
+        return;
+      }
+
+      if (providerMode === "ark" && !arkConfigured && !browserApiKey.trim()) {
+        setErrorMsg("尚未配置 ARK_API_KEY：请先在弹窗中粘贴你的火山方舟 API Key（仅存本机浏览器）。");
+        setSettingsOpen(true);
         return;
       }
 
@@ -289,9 +331,15 @@ export function StudioWorkbench({
       }
 
       try {
+        const headers: Record<string, string> = {
+          "Content-Type": "application/json",
+        };
+        if (browserApiKey.trim()) {
+          headers["x-ark-api-key"] = browserApiKey.trim();
+        }
         const res = await fetch("/api/pipeline/stream", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers,
           body: JSON.stringify({
             prompt: trimmed,
             provider: providerMode,
@@ -455,6 +503,8 @@ export function StudioWorkbench({
       intentDraftJson,
       widgetDraftJson,
       providerMode,
+      arkConfigured,
+      browserApiKey,
       executionMode,
       adaptiveThinking,
       llmPolish,
@@ -490,6 +540,7 @@ export function StudioWorkbench({
   };
 
   const integrity = blueprint.integrity;
+  const effectiveArkConfigured = arkConfigured || browserApiKey.trim().length > 0;
   const isDeepSeekActive = stageConfigs.widgets.model
     .toLowerCase()
     .startsWith("deepseek");
@@ -543,7 +594,7 @@ export function StudioWorkbench({
               >
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${
-                    arkConfigured
+                    effectiveArkConfigured
                       ? "bg-[var(--status-ok)]"
                       : "bg-[var(--status-warn)]"
                   }`}
@@ -669,9 +720,9 @@ export function StudioWorkbench({
                 <span>用户输入 Prompt</span>
                 <span className="font-mono text-[10.5px] text-[var(--ink-muted)]">
                   {providerMode === "ark"
-                    ? arkConfigured
-                      ? `真实调用 · ${stageConfigs.widgets.model}`
-                      : "未配置 ARK_API_KEY（可先体验上方 7 波次实测）"
+                    ? effectiveArkConfigured
+                      ? `真实调用 · ${stageConfigs.widgets.model}${browserApiKey.trim() ? " (浏览器Key)" : ""}`
+                      : "未配置 ARK_API_KEY（点右上「模型配置」直接填入即可）"
                     : "自定义 Prompt 运行走 /api/pipeline/stream"}
                 </span>
               </label>
@@ -996,6 +1047,8 @@ export function StudioWorkbench({
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         arkConfigured={arkConfigured}
+        browserApiKey={browserApiKey}
+        onSaveBrowserApiKey={handleSaveBrowserApiKey}
         baseUrl={baseUrl}
         presets={presets}
         executionMode={executionMode}
