@@ -414,7 +414,7 @@ export function StageInspector({
                             ) : (
                               <Monitor className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
                             )}
-                            硬件特性与 Phase 1 推理适配 · {hwSpec.labelZh}
+                            硬件特性与 Phase 1 推理适配 · {hwSpec.benchmarkDevice}
                           </span>
                           <span className="font-mono text-[10px] text-[var(--ink-muted)]">
                             {hwAdapt.hardware}

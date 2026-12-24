@@ -139,9 +139,9 @@ export function buildDataTrackPrompt(
   const hwId = intent.hardwareAdaptation?.hardware ?? "default";
   const hwHint =
     hwId === "ai_glasses_rgb"
-      ? `\n目标硬件：带 RGB Camera 的 AI 眼镜 HUD（文案极致简短便于抬头扫读；若含视觉传感器感知项，请在标题/指标中自然体现第一视角 RGB 识别结果，如“镜头识别”“估重/计数”，避免手填长表单）`
+      ? `\n目标硬件：Meta Ray-Ban Display + Neural Band 单目 600×600 HUD（文案极致简短一眼扫读；自然体现 12MP RGB 镜头第一视角识别结果与 Neural Band 轻捏/滑动微调，避免手填长表单）`
       : hwId === "smartphone"
-        ? `\n目标硬件：手机竖屏移动端（文案精炼适合 390px 单列竖屏与单手拇指操作，可体现定位或拍照识图辅助）`
+        ? `\n目标硬件：iPhone 18 Pro（6.3\" XDR 竖屏 + A20 Pro 端侧算力 + 全 48MP Visual Intelligence / LiDAR + 缩小版灵动岛，文案精炼适合单手操作与实时活动挂起）`
         : "";
 
   return {

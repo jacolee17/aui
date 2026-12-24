@@ -13,7 +13,7 @@ export function buildIntentSystemPrompt(
 你的职责是**紧密结合目标硬件的传感器、输入模态与显示约束**，完成 **五问任务拆解**，从「交互效率密度」与「内容信息复杂度」两个维度打分（1~10 分），并将需求准确路由至 4 个固定宏观 UX 大框架之一。
 
 ## 零、目标硬件场景与 Phase 1 硬约束
-- 目标硬件：\`${hwSpec.id}\`（${hwSpec.labelZh}）
+- 目标硬件：\`${hwSpec.id}\`（${hwSpec.labelZh} · 对标机型：${hwSpec.benchmarkDevice}）
 - 可用传感器：${hwSpec.sensors.join("、")}
 - 核心输入模态：${hwSpec.inputModalities.join("、")}
 - 显示与密度约束：${hwSpec.displayConstraints}
@@ -26,13 +26,13 @@ ${hwSpec.phase1PromptGuidance}
 3. **decisionsToMake**：用户需要拍板/调节/权衡的决策点（这是交互控件存在的唯一正当理由；若当前硬件的摄像头或传感器可直接感知，则**不要**强行做成手动输入决策点）。
 4. **requiredInfo**：支撑上述决策必须展示的关键信息清单。
 5. **acquisitionPlan**：每项信息怎么获取？明确标注 \`channel\`（\`user_input\` | \`camera_vision\` | \`device_sensor\` | \`llm_knowledge\` | \`tool_or_api\` | \`compute\`）与 \`runtime\`（\`none\` | \`edge_vlm\` | \`browser_js\` | \`python_sandbox\` | \`external_api\`）。
-   - 眼前实物识别/估重/人数计数/OCR/价签读取 → \`channel: "camera_vision"\`, \`runtime: "edge_vlm"\`；
-   - GPS 定位/环境时间/姿态感知 → \`channel: "device_sensor"\`, \`runtime: "none"\`；
-   - 实时交互算术 → \`channel: "compute"\`, \`runtime: "browser_js"\`；重数学优化 → \`python_sandbox\`。
+   - 眼前实物识别/估重/人数计数/3x或48MP变焦OCR/配料表与价签读取（Visual Intelligence / Meta AI 视觉）→ \`channel: "camera_vision"\`, \`runtime: "edge_vlm"\`；
+   - LiDAR 激光雷达测距/体积测量、双频 GPS 定位、U2 超宽带、气压计与环境感知 → \`channel: "device_sensor"\`, \`runtime: "none"\`；
+   - 端侧实时算术与加权排序 → \`channel: "compute"\`, \`runtime: "browser_js"\`；重数学优化 → \`python_sandbox\`。
 
 ## 二、「效率 × 内容」二维评分（threshold = 5.5）
-- **efficiencyScore（1~10）**：结合目标硬件交互成本评估交互效率密度（如 AI 眼镜语音/镜腿免手场景应克制重表单/多滑块）。
-- **contentScore（1~10）**：结合目标硬件屏幕承载上限评估内容信息复杂度（AI 眼镜窄视场 HUD 应主动压低 \`contentScore\`，避免落入重型工作台）。
+- **efficiencyScore（1~10）**：结合目标硬件交互成本评估交互效率密度（如 Meta Ray-Ban Display 依托 Neural Band 肌电微手势与语音，克制多滑块与重表单）。
+- **contentScore（1~10）**：结合目标硬件屏幕承载上限评估内容信息复杂度（Meta 眼镜 600×600 · 20° FOV 单目 HUD 必须压低 \`contentScore ≤ 4\`，避免重型工作台）。
 - **边界防抖规则**：当 \`efficiencyScore\` 处于 4.5~6.5 时，以 \`decisionsToMake\` 是否存在可调决策点作为决胜依据。
 
 ## 三、四象限固定宏观框架

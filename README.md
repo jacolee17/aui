@@ -3,7 +3,7 @@
 基于 **「五问任务拆解 + 效率×内容 2×2 象限大框架 + 左轨动态算力 Agent（沙箱纯 JS 公式 + Python 求解）+ 右轨 20 标准 React 组件 + 并发融合优化 Polish Agent」** 思路实现的 GenUI 全链路工作台。默认主力模型为火山方舟 **`deepseek-v4-1-flash-261214`**，保留 **`doubao-seed-2-2-turbo-261215`** 作为对照组，使用 **Next.js 16 (App Router) + TypeScript + Tailwind CSS v4 + Zod + Vitest**。
 
 核心特性：
-- **硬件感知的 Phase 1 推理（默认 / AI 眼镜 · RGB / 手机）**：支持在控制台一键切换三种目标硬件，结合传感器（第一视角 RGB Camera 视觉估重/OCR `camera_vision`/`edge_vlm`、手机 GPS/拍照 `device_sensor`）、输入模态（键鼠 / 语音+镜腿 / 单手拇指）与显示约束自动改写五问拆解与 2×2 象限收敛，并同步切换桌面 / **AI 眼镜光学 HUD** / 390px 移动预览画布。
+- **硬件感知的 Phase 1 推理（默认 / AI 眼镜 · 对照 Meta Ray-Ban Display + Neural Band / 手机 · 对照 iPhone 18 Pro）**：支持在控制台一键切换三种目标硬件，结合真实 flagship 传感器与交互模态（Meta 12MP RGB 3x 镜头 + 右眼 600×600 20° HUD + Neural Band sEMG 肌电微手势；iPhone 18 Pro 全 48MP 可变光圈三摄 Visual Intelligence + LiDAR 测距 + 缩小版灵动岛 3 项 Live Activities + A20 Pro）自动改写五问拆解与 2×2 象限收敛，并同步切换桌面 / **Meta Display HUD** / **iPhone 18 Pro** 预览画布。
 - **左轨真动态算力（Route A）**：针对任意陌生需求，左轨 Agent 自动合成受限沙箱可执行的纯 JS 重算函数 `computeScript`（禁 DOM/网络/危险全局对象），服务端完成编译、初始水合与**参数扰动双态联动探针**，前端拖动任意滑块/切换任意选项 60fps 实时重算。
 - **右轨确定性标准组件 + 并发 LLM Polish Agent**：20 个预置标准 React 组件零幻觉渲染，融合优化 Agent 与左轨通过 `Promise.all` 并发输出领域配色/密度/材质与微调建议（0ms 额外墙钟等待）。
 - **三种执行模式**：默认 **`turbo_2hop`**（极限 2 跳 + Compact Wire），同时支持 **`fast_merged`**（3 跳渐进上屏）与 **`debug_staged`**（分步并行调试）。

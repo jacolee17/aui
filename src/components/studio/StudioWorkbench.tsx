@@ -824,7 +824,7 @@ export function StudioWorkbench({
                   }
                 }}
                 rows={2}
-                placeholder="输入任意需求，切换上方硬件场景（默认 / AI 眼镜·RGB / 手机），点击运行体验硬件感知的 Phase 1 推理…"
+                placeholder="输入任意需求，切换上方硬件场景（默认 / AI 眼镜·Meta / 手机·iPhone 18 Pro），点击运行体验硬件感知的 Phase 1 推理…"
                 className="w-full resize-none rounded-lg border border-[var(--border-strong)] bg-[var(--surface-canvas)] px-3.5 py-2.5 text-[13.5px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent-cobalt)] focus:bg-white focus:outline-none"
               />
             </div>
@@ -1008,7 +1008,7 @@ export function StudioWorkbench({
                     }`}
                   >
                     <Glasses className="h-3.5 w-3.5" />
-                    AI 眼镜
+                    Meta 眼镜
                   </button>
                   <button
                     id="viewport-mobile-btn"
@@ -1016,12 +1016,12 @@ export function StudioWorkbench({
                     onClick={() => setDevice("mobile")}
                     className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
                       device === "mobile"
-                        ? "bg-white text-[var(--ink-primary)] shadow-xs"
+                        ? "bg-white text-[var(--accent-cobalt)] shadow-xs"
                         : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                     }`}
                   >
                     <Smartphone className="h-3.5 w-3.5" />
-                    移动
+                    iPhone 18 Pro
                   </button>
                 </div>
               </div>

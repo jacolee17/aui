@@ -100,6 +100,11 @@ const HARDWARE_CASES = [
     expected: "Q1_TOOL",
     prompt: "我在超市买鲜牛奶，想快速挑出蛋白质含量最高、配料最干净、性价比最好的那一款。",
   },
+  {
+    id: "hw_living_room_sofa",
+    expected: "Q1_TOOL",
+    prompt: "我想给客厅换一张新沙发，不确定放多长合适、怎么选布艺还是科技布，并帮我按预算控好尺寸与材质。",
+  },
 ];
 
 const SOURCE_CASES = novelOnly ? NOVEL_CASES : ALL_CASES;

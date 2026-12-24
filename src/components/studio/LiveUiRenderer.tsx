@@ -1224,12 +1224,18 @@ export function LiveUiRenderer({
 
       {/* Live UI Artboard */}
       <div
-        id={isGlassesViewport ? "glasses-hud-frame" : undefined}
+        id={
+          isGlassesViewport
+            ? "glasses-hud-frame"
+            : device === "mobile"
+              ? "iphone-18-pro-frame"
+              : undefined
+        }
         className={`mx-auto flex w-full flex-col transition-all duration-200 ${
           isGlassesViewport
             ? "max-w-[440px] rounded-[24px] border border-emerald-500/40 bg-[#0b1220] p-4 shadow-[0_14px_34px_rgba(11,18,32,0.26)]"
             : device === "mobile"
-              ? "max-w-[390px] rounded-2xl border border-[var(--border-strong)] bg-white p-3.5 shadow-sm"
+              ? "max-w-[396px] rounded-[30px] border-2 border-neutral-800/85 bg-white p-3.5 shadow-[0_12px_28px_rgba(23,23,23,0.12)]"
               : isInlineCard
                 ? "max-w-[520px] rounded-2xl border border-[var(--border-strong)] bg-white p-4 shadow-sm"
                 : "w-full"
@@ -1246,11 +1252,24 @@ export function LiveUiRenderer({
             <span className="inline-flex items-center gap-1.5 font-mono font-medium">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
               <Camera className="h-3 w-3 text-emerald-300" />
-              RGB CAM · 第一视角视觉就绪
+              Meta Display · 12MP RGB · 600×600 · 20°
             </span>
             <span className="inline-flex items-center gap-1 font-mono text-[10px] text-emerald-300/90">
               <Mic className="h-3 w-3" />
-              语音 / 镜腿轻滑 · HUD
+              Neural Band sEMG · 6 麦
+            </span>
+          </div>
+        ) : device === "mobile" ? (
+          <div className="mb-0.5 flex items-center justify-between gap-2 px-1 pt-0.5 text-[10px]">
+            <span className="font-mono font-semibold text-[var(--ink-secondary)]">
+              9:41
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-neutral-950 px-3 py-1 font-mono text-[9.5px] font-medium text-white shadow-xs">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              iPhone 18 Pro · 灵动岛 (3 实时活动)
+            </span>
+            <span className="font-mono text-[9.5px] text-[var(--ink-muted)]">
+              A20 Pro
             </span>
           </div>
         ) : null}
@@ -1333,8 +1352,16 @@ export function LiveUiRenderer({
 
         {isGlassesViewport ? (
           <div className="mt-0.5 flex items-center justify-between border-t border-slate-700/70 pt-2 font-mono text-[10px] text-slate-400">
-            <span>轻点镜腿确认 · 前后滑动切换</span>
-            <span>HUD 模块 {blueprint.widgetPlan.widgets.length}/4</span>
+            <span>Neural Band：轻捏确认 · 指尖滑动 · 旋腕微调</span>
+            <span>HUD {blueprint.widgetPlan.widgets.length}/4 · 5000nits</span>
+          </div>
+        ) : device === "mobile" ? (
+          <div className="mt-0.5 flex flex-col items-center gap-1.5 border-t border-[var(--border-hairline)] pt-2">
+            <div className="flex w-full items-center justify-between font-mono text-[9.5px] text-[var(--ink-muted)]">
+              <span>Camera Control · 48MP + LiDAR</span>
+              <span>6.3&quot; 120Hz · {blueprint.widgetPlan.widgets.length}/6 模块</span>
+            </div>
+            <div className="h-1 w-24 rounded-full bg-neutral-900/80" />
           </div>
         ) : null}
       </div>

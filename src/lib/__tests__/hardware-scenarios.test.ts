@@ -48,13 +48,19 @@ describe("Hardware scenarios — Phase 1 reasoning & constraints", () => {
     expect(HARDWARE_SCENARIO_IDS).toEqual(["default", "ai_glasses_rgb", "smartphone"]);
   });
 
-  it("injects distinct hardware Phase 1 reasoning guidance into Intent & Turbo prompts", () => {
+  it("injects distinct Meta Ray-Ban Display & iPhone 18 Pro Phase 1 reasoning guidance into Intent & Turbo prompts", () => {
     const glassesIntentPrompt = buildIntentPrompt("我要准备烤羊肉", "ai_glasses_rgb");
+    expect(glassesIntentPrompt.system).toContain("Meta Ray-Ban Display");
+    expect(glassesIntentPrompt.system).toContain("Neural Band");
+    expect(glassesIntentPrompt.system).toContain("600×600");
     expect(glassesIntentPrompt.system).toContain("camera_vision");
     expect(glassesIntentPrompt.system).toContain("edge_vlm");
     expect(glassesIntentPrompt.user).toContain("ai_glasses_rgb");
 
-    const phoneTurboPrompt = buildTurboPlanPrompt("我要准备烤羊肉", "smartphone");
+    const phoneTurboPrompt = buildTurboPlanPrompt("我想给客厅换新沙发测尺寸", "smartphone");
+    expect(phoneTurboPrompt.system).toContain("iPhone 18 Pro");
+    expect(phoneTurboPrompt.system).toContain("LiDAR");
+    expect(phoneTurboPrompt.system).toContain("Visual Intelligence");
     expect(phoneTurboPrompt.system).toContain("device_sensor");
     expect(phoneTurboPrompt.system).toContain("3~6");
     expect(phoneTurboPrompt.user).toContain("smartphone");

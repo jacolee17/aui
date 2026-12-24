@@ -56,46 +56,52 @@ export const TurboWireSchema = z.object({
     primaryIntent: z.enum(PRIMARY_INTENTS).catch("calculate_simulate"),
     taskDomain: z.string().min(1),
     taskTitle: z.string().min(1),
-    coreProblem: z.string().min(1),
-    nextActions: z.array(z.string().min(1)).min(1),
+    coreProblem: z.coerce.string().min(1),
+    nextActions: z
+      .array(z.coerce.string().transform((s) => s.trim()))
+      .transform((arr) => arr.filter(Boolean))
+      .pipe(z.array(z.string().min(1)).min(1)),
     decisions: z
       .array(
         z.object({
-          k: z.string().min(1),
-          q: z.string().min(1),
+          k: z.coerce.string().min(1),
+          q: z.coerce.string().min(1),
           range: z.union([z.string(), z.number(), z.array(z.unknown())]).transform((v) =>
             typeof v === "string" ? v : Array.isArray(v) ? v.join("/") : String(v),
           ),
         }),
       )
       .default([]),
-    requiredInfo: z.array(z.string().min(1)).min(1),
+    requiredInfo: z
+      .array(z.coerce.string().transform((s) => s.trim()))
+      .transform((arr) => arr.filter(Boolean))
+      .pipe(z.array(z.string().min(1)).min(1)),
     acq: z
       .array(
         z.object({
-          n: z.string().min(1),
+          n: z.coerce.string().min(1),
           ch: z.enum(ACQUISITION_CHANNELS).catch("llm_knowledge"),
           rt: z.enum(COMPUTE_RUNTIMES).catch("none"),
-          d: z.string().default("").transform((v) => v.trim() || "按硬件与算力规则获取"),
+          d: z.coerce.string().default("").transform((v) => v.trim() || "按硬件与算力规则获取"),
         }),
       )
       .default([]),
     hw: z
       .object({
         inputs: z
-          .union([z.array(z.string()), z.string()])
+          .union([z.array(z.coerce.string()), z.coerce.string()])
           .default([])
           .transform((v) =>
             (Array.isArray(v) ? v : [v]).map((s) => s.trim()).filter(Boolean),
           ),
         sensors: z
-          .union([z.array(z.string()), z.string()])
+          .union([z.array(z.coerce.string()), z.coerce.string()])
           .default([])
           .transform((v) =>
             (Array.isArray(v) ? v : [v]).map((s) => s.trim()).filter(Boolean),
           ),
-        constraint: z.string().default(""),
-        shift: z.string().default(""),
+        constraint: z.coerce.string().default(""),
+        shift: z.coerce.string().default(""),
       })
       .optional(),
     runtime: z
@@ -523,9 +529,9 @@ export function hydrateTurboWire(
     designNotes: `${shell.shellName} · ${HARDWARE_SCENARIOS[hardware].shortLabel} · ${wire.intent.rationale}`,
     responsiveRules:
       hardware === "ai_glasses_rgb"
-        ? ["AI 眼镜光学 HUD：单栏 12 列高对比卡片，语音与镜腿免手切换"]
+        ? ["Meta Ray-Ban Display 单目 600×600 · 20° HUD：单栏高对比轻卡，Neural Band 肌电微手势与 6 麦语音免手操作"]
         : hardware === "smartphone"
-          ? ["手机 390px 竖屏：单手拇指优先，控件自动单列堆叠"]
+          ? ["iPhone 18 Pro 6.3\" ProMotion 竖屏：单手拇指单列堆叠，支持灵动岛 Live Activities 挂起"]
           : ["移动端与窄屏自动折叠为 12 列单列堆叠"],
   };
 
@@ -548,15 +554,15 @@ export function buildTurboPlanPrompt(
   const hwSpec = HARDWARE_SCENARIOS[hardware];
   const hardwareBudgetLine =
     hardware === "ai_glasses_rgb"
-      ? `- **AI 眼镜 HUD 硬约束**：控件总数**严控 2~4 个**（纯展示无切换选 \`Q4_CARD\` 且限 **2~3 个**控件；若带 1 个镜腿切换 \`segmented_toggle\` 且 3~4 个控件请给 \`eff:6, cnt:3\` 走极简 \`Q1_TOOL\`），\`layout.archetype\` 填 \`"single_column_flow"\`，所有 \`slots[].span\` 填 \`12\`（\`type:"stack"\`）；**严禁使用** \`comparison_table\` / \`form_group\` / \`calendar_agenda\`；\`intent.acq\` 必须体现 \`ch:"camera_vision"\` + \`rt:"edge_vlm"\` 视觉感知替代手填！`
+      ? `- **Meta Ray-Ban Display 单目 HUD 硬约束**：控件总数**严控 2~4 个**（纯展示无切换选 \`Q4_CARD\` 且限 **2~3 个**控件；若带 1 个 Neural Band 快捷切换 \`segmented_toggle\` 且 3~4 个控件请给 \`eff:6, cnt:3\` 走极简 \`Q1_TOOL\`），\`layout.archetype\` 填 \`"single_column_flow"\`，所有 \`slots[].span\` 填 \`12\`（\`type:"stack"\`）；**严禁使用** \`comparison_table\` / \`form_group\` / \`calendar_agenda\`；\`intent.acq\` 必须体现 12MP RGB 镜头的 \`ch:"camera_vision"\` + \`rt:"edge_vlm"\` 视觉感知替代手填！`
       : hardware === "smartphone"
-        ? `- **手机竖屏硬约束**：控件总数控制在 **3~6 个**，适配 390px 单手竖屏阅读，禁用 \`calendar_agenda\`，优先滑块/短胶囊切换/卡片列表/勾选清单；\`intent.acq\` 涉及定位或实物拍照时积极使用 \`device_sensor\` 或 \`camera_vision\`+\`edge_vlm\`。`
+        ? `- **iPhone 18 Pro 竖屏硬约束**：控件总数控制在 **3~6 个**，适配 6.3\" ProMotion 单手竖屏与灵动岛实时活动，禁用 \`calendar_agenda\`，优先滑块/短胶囊切换/卡片列表/勾选清单；\`intent.acq\` 涉及实物/营养表/远近价签用 48MP Visual Intelligence（\`camera_vision\`+\`edge_vlm\`），涉及测距/体积/位置用 LiDAR 或双频 GPS（\`device_sensor\`）。`
         : `- 为压低端到端延迟，推荐精简高信噪比控件数：\`Q4_CARD\` 2~3 个、\`Q3_BRIEF\` 4~5 个、\`Q1_TOOL\` 4~6 个、\`Q2_WORKBENCH\` 5~7 个。`;
 
   return {
     system: `你是 AUI 硬件感知的极限 2 跳规划器（Turbo Wire 第 1 跳）：结合目标硬件特性，用最精简 JSON 一次产出五问象限、硬件适配、控件与 12 栅格排布。
 
-## 0. 目标硬件场景：${hwSpec.labelZh}（\`${hwSpec.id}\`）
+## 0. 目标硬件场景：${hwSpec.labelZh}（\`${hwSpec.id}\` · 对标：${hwSpec.benchmarkDevice}）
 ${hwSpec.phase1PromptGuidance}
 - 排布规划约束：${hwSpec.planningPromptGuidance}
 

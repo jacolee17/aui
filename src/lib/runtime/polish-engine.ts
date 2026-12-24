@@ -25,11 +25,11 @@ export function runDeterministicPolish(
 
   if (hwId === "ai_glasses_rgb") {
     adjustments.push(
-      "AI 眼镜 RGB HUD：启用高对比单栏平视卡片，减少文字遮挡并优先突出视觉识别结论。",
+      "Meta Ray-Ban Display 单目 600×600 · 20° HUD：启用高对比平视轻卡（5000 nits 可读），适配 Neural Band 轻捏/滑动与语音播报。",
     );
   } else if (hwId === "smartphone") {
     adjustments.push(
-      "手机移动端：按 390px 单手竖屏优化交互间距，滑块与勾选按钮适配拇指热区。",
+      "iPhone 18 Pro 6.3\" ProMotion 竖屏：优化单手拇指热区与卡片节奏，关键进度可挂起至缩小版灵动岛（Live Activities）。",
     );
   }
 

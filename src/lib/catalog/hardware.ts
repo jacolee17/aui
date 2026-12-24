@@ -14,6 +14,7 @@ export type PreviewDeviceMode = "desktop" | "glasses" | "mobile";
 export interface HardwareScenarioSpec {
   id: HardwareScenarioId;
   shortLabel: string;
+  benchmarkDevice: string;
   labelZh: string;
   tagline: string;
   defaultPreviewDevice: PreviewDeviceMode;
@@ -35,10 +36,11 @@ export const HARDWARE_SCENARIOS: Record<
   default: {
     id: "default",
     shortLabel: "默认",
+    benchmarkDevice: "桌面宽屏 / 通用 Web",
     labelZh: "默认（桌面 / 通用 Web）",
     tagline: "桌面宽屏 12 栅格 · 键鼠精确调参 · 全象限自由发挥",
     defaultPreviewDevice: "desktop",
-    sensors: ["键鼠输入", "本地浏览器算力"],
+    sensors: ["键鼠精准输入", "桌面浏览器算力"],
     inputModalities: ["键盘输入", "鼠标精准拖拽", "多标签切换"],
     displayConstraints: "宽屏多栏画布（12 栅格），适合左参右果、对比矩阵与多图表并排。",
     maxRecommendedWidgets: 10,
@@ -46,25 +48,31 @@ export const HARDWARE_SCENARIOS: Record<
     avoidWidgets: [],
     preferredWidgets: [],
     phase1PromptGuidance:
-      "目标硬件为【默认桌面 Web】：支持宽屏多栏布局、滑块精细调参、多维对照表与长结构阅读，按标准 2×2 象限打分即可，无需假设前置视觉摄像头。",
+      "目标硬件为【默认桌面 Web】：支持宽屏多栏布局、滑块精细调参、多维对照表与长结构阅读，按标准 2×2 象限打分即可，无需假设前置视觉摄像头或移动传感器。",
     planningPromptGuidance:
       "目标硬件为【默认桌面 Web】：按桌面 12 栅格正常排布，支持左参右果、对比表与复合工作台。",
   },
   ai_glasses_rgb: {
     id: "ai_glasses_rgb",
-    shortLabel: "AI 眼镜 · RGB",
-    labelZh: "带 RGB Camera 的 AI 眼镜",
-    tagline: "第一视角 RGB 视觉感知 · 语音+镜腿免手操作 · 窄视场 HUD 轻卡（≤4 模块）",
+    shortLabel: "AI 眼镜 · Meta",
+    benchmarkDevice: "Meta Ray-Ban Display + Neural Band",
+    labelZh: "带 RGB Camera 的 AI 眼镜（对照 Meta Ray-Ban Display）",
+    tagline:
+      "Meta Ray-Ban Display · 12MP RGB 3x · 右眼 600×600 20° HUD (5000nits) · Neural Band sEMG 肌电微手势 + 6 麦语音",
     defaultPreviewDevice: "glasses",
     sensors: [
-      "第一视角 RGB Camera（物体识别/估重/OCR/人数计数）",
-      "语音麦克风 + 定向播报",
-      "镜腿轻点/前后滑动",
-      "IMU 姿态 + GPS",
+      "12MP 超广角 RGB Camera（3x 变焦 + 镜内实时取景框，第一视角识物/估重/OCR/读价签）",
+      "Meta Neural Band（sEMG 肌电腕带，隐蔽捏合/指尖滑动/旋腕微调 + 触觉反馈）",
+      "6 麦克风空间阵列 + 开放式定向扬声器（语音指令/实时双语字幕/私密播报）",
+      "协同手机算力与定位（69g 镜框 · 单次约 6h 综合续航）",
     ],
-    inputModalities: ["第一视角 RGB 拍照/扫视", "自然语音指令", "镜腿轻点/滑动切换"],
+    inputModalities: [
+      "12MP RGB 第一视角扫视/3x 变焦拍照",
+      "Meta Neural Band sEMG 肌电微手势（捏合/滑动/旋腕）",
+      "6 麦自然语音指令 + 实时字幕",
+    ],
     displayConstraints:
-      "窄视场光学平视 HUD，不能遮挡真实视野、禁止键鼠式表单与宽表格滚动；必须一眼扫读（Glanceable），控件严控在 2~4 个以内。",
+      "右眼单目全彩光波导 2D 平面私密 HUD（600×600px · 20° FOV · 42 PPD · 5000 nits，非 3D 空间锚定 AR），用完即隐、必须一眼扫读，控件严控 2~4 个，禁用键鼠表单与宽表。",
     maxRecommendedWidgets: 4,
     preferredQuadrants: ["Q4_CARD", "Q1_TOOL"],
     avoidWidgets: ["comparison_table", "form_group", "calendar_agenda"],
@@ -77,28 +85,35 @@ export const HARDWARE_SCENARIOS: Record<
       "alert_callout",
       "key_value_details",
     ],
-    phase1PromptGuidance: `目标硬件为【带 RGB Camera 的 AI 眼镜（第一视角 HUD 穿戴端）】，Phase 1 推理必须严格结合以下硬件特性：
-1. **RGB Camera 主动感知（大幅重写 Q3 决策点与 Q5 获取方式）**：凡是眼前可见的物理信息（如人数、食材/羊肉分量与肥瘦、商品配料表/价签、外文菜单、环境天气、设备状态、路线地标），**禁止让用户手填表单**！在 \`acquisitionPlan\` 中标注 \`channel:"camera_vision"\`、\`runtime:"edge_vlm"\`，明确由第一视角 RGB 摄像头自动识图/估重/OCR/计数；\`decisionsToMake\` 只保留 0~2 个可用「语音一句或镜腿左右滑」快调的关键变量。
-2. **解放双手与语音优先（重写 Q2 下一步）**：用户双手常被占用（烹饪/逛街/出行/检修），\`nextActions\` 必须是「镜头扫一眼确认」「语音微调」「按步骤语音播报/镜腿勾选」，绝不能写“填写表单”“拖动多个复杂滑块”。
-3. **窄视场安全与象限收敛（重写效率×内容打分）**：HUD 严禁高信息密度大工作台！\`contentScore\` 应克制压低（尽量 ≤5），优先路由至 \`Q4_CARD\`（抬头微卡片）或极简 \`Q1_TOOL\`（最多 1~2 个镜腿/语音快调控件 + 核心 KPI/步骤/预警），杜绝 \`Q2_WORKBENCH\` 重后台感；在 \`hardwareAdaptation.quadrantShiftNote\` 中明确说明为何按眼镜端收敛。`,
+    phase1PromptGuidance: `目标硬件为【带 RGB Camera 的 AI 眼镜 — 严格对照 Meta Ray-Ban Display + Meta Neural Band】，Phase 1 推理必须严格基于以下真实硬件能力与边界：
+1. **12MP RGB 镜头（3x 变焦 + 镜内取景框）主动感知（重写 Q3/Q5）**：眼前可见的物理信息（桌上面肉/食材分量与肥瘦、在场人数、货架价签与营养配料表 OCR、外文菜单、路牌地标）**严禁让用户手填**！在 \`acquisitionPlan\` 中标注 \`channel:"camera_vision"\`、\`runtime:"edge_vlm"\`，明确由第一视角 12MP RGB 镜头自动识图/3x 变焦读小字/估重/计数；\`decisionsToMake\` 仅保留 0~2 个可单步快调的核心变量。
+2. **Meta Neural Band sEMG 肌电微手势 + 6 麦语音免手操作（重写 Q2 下一步）**：佩戴者双手可自然下垂或在烹饪/购物中免抬手碰镜腿，通过「Neural Band 拇指轻捏确认 / 指尖滑动切项 / 旋腕微调」或「6 麦语音指令 + 定向播报/实时字幕」完成交互；\`nextActions\` 必须体现「镜头扫一眼确认」「Neural Band 轻捏/滑动切换」或「语音播报」，绝不能写“打字填表”“精细拖多滑块”。
+3. **右眼单目 600×600px · 20° FOV · 42 PPD · 5000 nits 2D 平面私密 HUD 硬约束（重写打分与象限）**：文字清晰但视窗极窄，且是**平面私密 HUD（非 3D 空间锚定 AR）**、单次续航约 6 小时，信息必须用完即隐、一眼扫读！\`contentScore\` 必须压低（≤4），优先路由至 \`Q4_CARD\`（2~3 模块纯提示）或极简 \`Q1_TOOL\`（3~4 模块 + 1 个 Neural Band 快捷切换），严禁落入 \`Q2_WORKBENCH\`；在 \`hardwareAdaptation.quadrantShiftNote\` 中说明如何按 Meta Ray-Ban Display 单目 HUD 收敛。`,
     planningPromptGuidance:
-      "目标硬件为【带 RGB Camera 的 AI 眼镜 HUD】：控件总数**严控 2~4 个**；布局仅用 `single_column_flow` 单栏堆叠；**禁用** `comparison_table`、`form_group`、`calendar_agenda`；优先 `header_summary` + `kpi_metric_row` + 最多 1 个 2~3 项短标签 `segmented_toggle`（镜腿切换）+ `step_progress`/`checklist_panel`/`alert_callout`。",
+      "目标硬件为【Meta Ray-Ban Display + Neural Band 单目 HUD】：控件总数**严控 2~4 个**；布局强制 `single_column_flow` 单栏高对比卡片；**禁用** `comparison_table`、`form_group`、`calendar_agenda`；优先 `header_summary` + `kpi_metric_row` + 最多 1 个 2~3 项短标签 `segmented_toggle`（适配 Neural Band 指尖滑动/轻捏）+ `step_progress`/`checklist_panel`/`alert_callout`。",
   },
   smartphone: {
     id: "smartphone",
-    shortLabel: "手机",
-    labelZh: "手机（单手竖屏移动端）",
-    tagline: "单手拇指竖屏 · 后置拍照/OCR + GPS 定位 · 轻量卡片与一键勾选分享",
+    shortLabel: "手机 · iPhone 18 Pro",
+    benchmarkDevice: "iPhone 18 Pro (A20 Pro · iOS 27)",
+    labelZh: "手机（对照 iPhone 18 Pro）",
+    tagline:
+      "iPhone 18 Pro · 6.3\" 120Hz XDR + 3 项灵动岛 · A20 Pro 2nm · 全 48MP 可变光圈三摄 + LiDAR + Camera Control 视觉智能",
     defaultPreviewDevice: "mobile",
     sensors: [
-      "后置 RGB 相机（拍照识图/扫码/OCR）",
-      "GPS 实时定位 + LBS",
-      "语音输入 + 触屏手势",
-      "剪贴板/系统分享",
+      "全 48MP Pro Fusion 三摄（物理可变光圈 ƒ/1.48–ƒ/4.0 主摄 + 13mm 微距超广角 + 4x/8x 光学品质长焦）+ 18MP Center Stage 双摄同录",
+      "LiDAR 激光雷达扫描仪（精准 3D 测距 / 物体体积与空间尺寸测量）",
+      "高精度双频 GPS（GPS/北斗/Galileo）+ Apple U2 超宽带（厘米级指向）+ 气压计 + HDR 陀螺仪",
+      "2nm Apple A20 Pro + 12GB 内存（端侧 Apple Intelligence / Visual Intelligence 隐私视觉与本地算力）",
     ],
-    inputModalities: ["单手拇指触控", "拍照识图/扫码", "语音快捷录入", "底部滑块与胶囊切换"],
+    inputModalities: [
+      "6.3\" 120Hz ProMotion 单手拇指触控 + Haptic Touch",
+      "Camera Control 相机控制键 / Action Button 一键 Visual Intelligence",
+      "缩小版灵动岛（同时展示最多 3 项 Live Activities 实时状态）",
+      "Siri AI 语音 + 系统一键分享 / Apple Pay",
+    ],
     displayConstraints:
-      "390px 竖屏单列为主，适合碎片化移动场景与拇指操作；拒绝宽屏多列复杂矩阵，控件控制在 3~6 个紧凑卡片。",
+      "6.3 英寸 Super Retina XDR OLED（2622×1206 @ 460 ppi · 1–120Hz · 3000 nits）+ 缩小版灵动岛，适合单手竖屏 3~6 个紧凑卡片与图表，拒绝桌面超宽多列矩阵与横排周历。",
     maxRecommendedWidgets: 6,
     preferredQuadrants: ["Q1_TOOL", "Q4_CARD", "Q3_BRIEF", "Q2_WORKBENCH"],
     avoidWidgets: ["calendar_agenda"],
@@ -112,12 +127,18 @@ export const HARDWARE_SCENARIOS: Record<
       "tab_switcher",
       "action_bar",
     ],
-    phase1PromptGuidance: `目标硬件为【手机（单手竖屏移动终端）】，Phase 1 推理必须结合以下硬件特性：
-1. **移动传感器提效（Q5 获取方式）**：涉及位置/天气/路线/周边时优先用 \`channel:"device_sensor"\`（GPS 定位自动获取，免手输城市）；涉及实物估重/商品比价/票据识别时，可结合 \`channel:"camera_vision"\`、\`runtime:"edge_vlm"\`（随手拍一张识别）降低手机打字成本。
-2. **单手拇指与碎片化场景（Q2/Q3）**：用户常在采购、通勤或旅行途中单手操作，\`decisionsToMake\` 聚焦 1~3 个高频拇指可调参数（滑块/短选项胶囊），\`nextActions\` 强调「一键勾选采购清单」「切换标签速览」「复制/分享给同行人」。
-3. **竖屏信息克制（打分与象限）**：避免桌面端超宽多列对照表或 8~10 控件重型看板，中等以上复杂任务收口为分 Tab 竖屏工作台或紧凑 Q1 工具卡，并在 \`hardwareAdaptation.quadrantShiftNote\` 中说明移动端单列适配策略。`,
+    phase1PromptGuidance: `目标硬件为【手机 — 严格对照 iPhone 18 Pro（2nm A20 Pro · 6.3" XDR · 全 48MP 可变光圈三摄 + LiDAR + 缩小版灵动岛）】，Phase 1 推理必须充分结合其真实硬件能力：
+1. **全 48MP 变焦/微距视觉 + LiDAR 测距 + 双频 GPS/U2 多传感器采集（重写 Q5）**：
+   - 涉及商品包装营养表/远距离货架价签/微距小字/实物识别 → 通过 **Camera Control 相机控制键或 Action Button 一键呼出 Visual Intelligence（48MP 变焦/微距 + A20 Pro 端侧推理）**，标 \`channel:"camera_vision"\`、\`runtime:"edge_vlm"\`；
+   - 涉及**尺寸测量、物体体积/份量估计、空间面积、海拔气压、精准定位或近场寻物** → 充分利用 **LiDAR 激光雷达 / 双频 GPS / U2 超宽带 / 气压计**，标 \`channel:"device_sensor"\`、\`runtime:"none"\`；
+   - 涉及实时加权对比、配方/预算重算 → 凭借 **2nm A20 Pro + 12GB 内存**强端侧算力，标 \`channel:"compute"\`、\`runtime:"browser_js"\`。
+2. **单手拇指 + 缩小版灵动岛（最多 3 项 Live Activities）交互（重写 Q2/Q3）**：
+   - \`decisionsToMake\` 聚焦 1~3 个流畅的拇指可调参数（滑块 / 短选项胶囊 / 分段切换）；
+   - \`nextActions\` 结合「按 Camera Control / Action Button 一键拍图或 LiDAR 测量」「将腌制倒计时/烹饪火候/行程下一站挂起到灵动岛 Live Activity」「一键勾选并分享给同行人」。
+3. **6.3 英寸 460ppi ProMotion 竖屏承载力（打分与象限）**：
+   - 相比 AI 眼镜 20° 窄 HUD，iPhone 18 Pro 可优雅承载 3~6 个高质感竖屏卡片（含图表、Tab 切换、卡片流与清单），支持 \`Q1_TOOL\` / \`Q3_BRIEF\` / \`Q4_CARD\` 及分 Tab 竖屏 \`Q2_WORKBENCH\`；但拒绝桌面级超宽多列对照表与横排周历（\`calendar_agenda\`），并在 \`hardwareAdaptation.quadrantShiftNote\` 说明 iPhone 18 Pro 端侧传感器与竖屏适配策略。`,
     planningPromptGuidance:
-      "目标硬件为【手机竖屏】：控件总数建议控制在 **3~6 个**，所有控件适配 390px 单列竖屏阅读，避免超宽多列复杂表格，优先 `parameter_slider`、`segmented_toggle`（≤3 项）、`kpi_metric_row`、`item_card_grid`、`checklist_panel` 与 `action_bar`。",
+      "目标硬件为【iPhone 18 Pro 6.3\" 竖屏】：控件总数控制在 **3~6 个**，全部适配单列竖屏拇指操作，禁用 `calendar_agenda`，优先 `parameter_slider`、`segmented_toggle`（≤3 项）、`kpi_metric_row`、`item_card_grid`、`checklist_panel`、`tab_switcher` 与 `action_bar`。",
   },
 };
 
@@ -134,19 +155,33 @@ export function getDefaultHardwareAdaptation(
   if (hardware === "ai_glasses_rgb") {
     return {
       hardware,
-      primaryInputModalities: ["RGB 镜头视觉识别", "自然语音指令", "镜腿滑动确认"],
-      sensorInputs: ["第一视角 RGB 摄像头自动识别眼前物体/份量/文字"],
-      displayConstraint: "窄视场 HUD 一眼扫读，严控 2~4 个轻量高对比模块",
-      quadrantShiftNote: "眼镜端收敛重型工作台为 HUD 微卡/单步快调，以视觉采集替代手填表单",
+      primaryInputModalities: [
+        "12MP RGB 镜头视觉识别",
+        "Neural Band sEMG 肌电微手势",
+        "6 麦自然语音指令",
+      ],
+      sensorInputs: [
+        "Meta Ray-Ban Display 12MP RGB 摄像头（3x 变焦 + 镜内取景器）自动识物/估重/OCR",
+      ],
+      displayConstraint: "右眼单目 600×600 · 20° FOV 平面私密 HUD（≤4 模块，5000 nits）",
+      quadrantShiftNote:
+        "对照 Meta Ray-Ban Display 单目 HUD 收敛重看板，以 RGB 视觉与 Neural Band 微手势替代手填表单",
     };
   }
   if (hardware === "smartphone") {
     return {
       hardware,
-      primaryInputModalities: ["单手拇指触控", "拍照识图/GPS", "快捷勾选分享"],
-      sensorInputs: ["后置相机拍照识别与 GPS 定位辅助"],
-      displayConstraint: "390px 竖屏单列堆叠，紧凑 3~6 模块便于拇指操作",
-      quadrantShiftNote: "手机端避免宽屏多列矩阵，强调单手调参与一键勾选/复制分享",
+      primaryInputModalities: [
+        "6.3\" ProMotion 单手拇指触控",
+        "Camera Control / Action Button 视觉智能",
+        "灵动岛 Live Activities + 一键分享",
+      ],
+      sensorInputs: [
+        "iPhone 18 Pro 全 48MP 三摄 Visual Intelligence + LiDAR 测距 + 双频 GPS",
+      ],
+      displayConstraint: "6.3\" XDR 竖屏单列紧凑卡片（3~6 模块），支持灵动岛多任务挂起",
+      quadrantShiftNote:
+        "对照 iPhone 18 Pro 依托 A20 Pro 端侧算力与 LiDAR/48MP 视觉，收口为单手竖屏卡片流",
     };
   }
   return {
