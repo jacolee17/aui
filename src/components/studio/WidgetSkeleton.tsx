@@ -370,7 +370,7 @@ export function WidgetSkeleton({ type }: WidgetSkeletonProps) {
           </svg>
           <span className="relative inline-flex items-center gap-1 rounded-full border border-[#d6d9d2] bg-white/90 px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
             <MapPin className="h-3 w-3 text-[var(--accent-cobalt)]" />
-            路线空间占位
+            2D 交互地图
           </span>
         </div>
       );

@@ -177,10 +177,22 @@ const TOKYO_BUNDLE: MockBundle = {
           { time: "18:30", title: "六本木之丘展望台", location: "六本木", duration: "1.5h", note: "东京塔经典机位" },
         ],
       } }) },
-      { widgetId: "w_route_map", payloadJson: JSON.stringify({ centerLabel: "东京市区动线", routes: {
-        day1: [{ order: 1, name: "清澄白河", area: "咖啡" }, { order: 2, name: "浅草寺", area: "街区" }, { order: 3, name: "隅田川", area: "夜景" }],
-        day2: [{ order: 1, name: "代官山", area: "书店" }, { order: 2, name: "目黑川", area: "漫步" }, { order: 3, name: "涩谷", area: "展望" }],
-        day3: [{ order: 1, name: "表参道", area: "建筑" }, { order: 2, name: "根津美术馆", area: "艺术" }, { order: 3, name: "六本木", area: "夜景" }],
+      { widgetId: "w_route_map", payloadJson: JSON.stringify({ centerLabel: "东京市区 2D 动线", routes: {
+        day1: [
+          { order: 1, name: "清澄白河", area: "咖啡", lat: 35.682, lng: 139.802, note: "Blue Bottle 旗舰店手冲与清澄庭园" },
+          { order: 2, name: "浅草寺", area: "街区", lat: 35.715, lng: 139.797, note: "避开仲见世主街漫步周边手作小巷" },
+          { order: 3, name: "隅田川", area: "夜景", lat: 35.710, lng: 139.810, note: "河岸晴空塔倒影与晚风散步" },
+        ],
+        day2: [
+          { order: 1, name: "代官山", area: "书店", lat: 35.649, lng: 139.700, note: "茑屋书店早餐与设计感街区" },
+          { order: 2, name: "目黑川", area: "漫步", lat: 35.644, lng: 139.699, note: "Onibus Coffee 等沿河独立咖啡馆" },
+          { order: 3, name: "涩谷", area: "展望", lat: 35.658, lng: 139.702, note: "SHIBUYA SKY 落日夜景机位" },
+        ],
+        day3: [
+          { order: 1, name: "表参道", area: "建筑", lat: 35.665, lng: 139.712, note: "建筑巡礼与 Koffee Mameya 品鉴" },
+          { order: 2, name: "根津美术馆", area: "艺术", lat: 35.662, lng: 139.717, note: "竹林入口与静谧日式庭园" },
+          { order: 3, name: "六本木", area: "夜景", lat: 35.660, lng: 139.729, note: "六本木之丘展望台东京塔夜景" },
+        ],
       } }) },
       { widgetId: "w_checklist", payloadJson: JSON.stringify({ items: [
         { id: "t1", label: "预约 SHIBUYA SKY 落日场", checked: false },

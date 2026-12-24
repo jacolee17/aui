@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Cpu,
   Info,
-  MapPin,
   RotateCcw,
   Sparkles,
   CheckSquare,
@@ -19,6 +18,11 @@ import {
   Monitor,
   Smartphone,
 } from "lucide-react";
+import { InteractiveMap2D } from "@/components/studio/InteractiveMap2D";
+import type {
+  MapStopInput,
+  MapWaterFeatureInput,
+} from "@/lib/runtime/map-projection";
 import {
   HARDWARE_SCENARIOS,
   type PreviewDeviceMode,
@@ -697,45 +701,24 @@ export function LiveUiRenderer({
         const stateKey = (data.stateKey as string) ?? "activeDay";
         const activeVal = String(state[stateKey] ?? data.activeDay ?? "");
         const routesMap = data.routes as
-          | Record<string, Array<{ order: number; name: string; area: string }>>
+          | Record<string, MapStopInput[]>
           | undefined;
         const stops =
           (routesMap && activeVal ? routesMap[activeVal] : undefined) ??
-          (data.stops as Array<{ order: number; name: string; area: string }> | undefined) ??
+          (data.stops as MapStopInput[] | undefined) ??
           (routesMap ? Object.values(routesMap)[0] : undefined) ??
           [];
+        const waterFeatures = data.waterFeatures as
+          | MapWaterFeatureInput[]
+          | undefined;
         return (
-          <div className="flex flex-col gap-2.5">
-            <div className="flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
-              <span className="inline-flex items-center gap-1">
-                <MapPin className="h-3.5 w-3.5" style={{ color: accent }} />
-                {String(data.centerLabel ?? "动线示意")}
-              </span>
-              <span>共 {stops.length} 站</span>
-            </div>
-            <div className="relative rounded-lg border border-[var(--border-hairline)] bg-[#f4f6f2] p-3">
-              <div className="flex flex-col gap-2">
-                {stops.map((stop, idx) => (
-                  <div key={stop.name} className="flex items-center gap-2.5">
-                    <div
-                      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-[10px] font-semibold text-white"
-                      style={{ backgroundColor: idx === stops.length - 1 ? "#047857" : accent }}
-                    >
-                      {stop.order}
-                    </div>
-                    <div className="flex flex-1 items-center justify-between rounded-md bg-white/90 px-2.5 py-1.5 text-[12px] shadow-2xs">
-                      <span className="font-medium text-[var(--ink-primary)]">
-                        {stop.name}
-                      </span>
-                      <span className="text-[10.5px] text-[var(--ink-muted)]">
-                        {stop.area}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
+          <InteractiveMap2D
+            centerLabel={String(data.centerLabel ?? "2D 空间动线")}
+            stops={stops}
+            waterFeatures={waterFeatures}
+            accent={accent}
+            device={device}
+          />
         );
       }
 

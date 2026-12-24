@@ -5,7 +5,7 @@
 核心特性：
 - **硬件感知的 Phase 1 推理（默认 / AI 眼镜 · 对照 Meta Ray-Ban Display + Neural Band / 手机 · 对照 iPhone 18 Pro）**：支持在控制台一键切换三种目标硬件，结合真实 flagship 传感器与交互模态（Meta 12MP RGB 3x 镜头 + 右眼 600×600 20° HUD + Neural Band sEMG 肌电微手势；iPhone 18 Pro 全 48MP 可变光圈三摄 Visual Intelligence + LiDAR 测距 + 缩小版灵动岛 3 项 Live Activities + A20 Pro）自动改写五问拆解与 2×2 象限收敛，并同步切换桌面 / **Meta Display HUD** / **iPhone 18 Pro** 预览画布。
 - **左轨真动态算力（Route A）**：针对任意陌生需求，左轨 Agent 自动合成受限沙箱可执行的纯 JS 重算函数 `computeScript`（禁 DOM/网络/危险全局对象），服务端完成编译、初始水合与**参数扰动双态联动探针**，前端拖动任意滑块/切换任意选项 60fps 实时重算。
-- **右轨确定性标准组件 + 并发 LLM Polish Agent**：20 个预置标准 React 组件零幻觉渲染，融合优化 Agent 与左轨通过 `Promise.all` 并发输出领域配色/密度/材质与微调建议（0ms 额外墙钟等待）。
+- **右轨确定性标准组件 + Apple HIG (iOS 26/27 Liquid Glass) 全量对标 + 2D 交互地图**：20 个预置标准 React 组件全部完成与 Apple HIG 官方法分类、组件原语、Liquid Glass 分层规范（悬浮控制层 vs 不透明内容层）及 5 项 HIG 缺口候选的对标；地图组件已升级为独立零外链 **2D 矢量交互地图（`InteractiveMap2D`）**，支持真实 WGS84 经纬度等比投影、Haversine 里程估算、比例尺、缩放/拖拽漫游、站点点击详情卡与无坐标优雅降级，并由融合优化 Polish Agent 并发微调。
 - **三种执行模式**：默认 **`turbo_2hop`**（极限 2 跳 + Compact Wire），同时支持 **`fast_merged`**（3 跳渐进上屏）与 **`debug_staged`**（分步并行调试）。
 - **内置 7 个全链路实测波次**（含 1 个零预置、纯 LLM 动态 JS 算力驱动的 `wave_q1_fitness_dyn` 健身热量配比计算器）。
 

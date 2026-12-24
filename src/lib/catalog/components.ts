@@ -35,6 +35,17 @@ export type WidgetCategory =
 
 export type SizeHint = "compact" | "medium" | "wide" | "full";
 
+export type AppleHigCategory =
+  | "Content"
+  | "Layout and Organization"
+  | "Menus and Actions"
+  | "Navigation and Search"
+  | "Presentation"
+  | "Selection and Input"
+  | "Status";
+
+export type LiquidGlassLayer = "navigation_control" | "content_surface";
+
 export interface WidgetCatalogEntry {
   type: WidgetType;
   labelZh: string;
@@ -44,8 +55,80 @@ export interface WidgetCatalogEntry {
   bestFor: string[];
   defaultSizeHint: SizeHint;
   shadcnPrimitives: string[];
+  appleHigCategory: AppleHigCategory;
+  appleHigComponents: string[];
+  liquidGlassLayer: LiquidGlassLayer;
+  higDesignNote: string;
   samplePropsHint: string;
 }
+
+export interface AppleHigGapCandidate {
+  proposedType: string;
+  labelZh: string;
+  appleHigCategory: AppleHigCategory;
+  appleHigComponents: string[];
+  liquidGlassLayer: LiquidGlassLayer;
+  priority: "P0" | "P1";
+  rationale: string;
+}
+
+export const APPLE_HIG_CATEGORY_LABELS: Record<AppleHigCategory, string> = {
+  Content: "内容与可视化",
+  "Layout and Organization": "布局与组织",
+  "Menus and Actions": "菜单与动作",
+  "Navigation and Search": "导航与搜索",
+  Presentation: "呈现与提示",
+  "Selection and Input": "选择与输入",
+  Status: "状态与进度",
+};
+
+export const APPLE_HIG_GAP_CANDIDATES: AppleHigGapCandidate[] = [
+  {
+    proposedType: "stepper_toggle_group",
+    labelZh: "步进器与开关组",
+    appleHigCategory: "Selection and Input",
+    appleHigComponents: ["Stepper", "Toggle"],
+    liquidGlassLayer: "navigation_control",
+    priority: "P0",
+    rationale: "离散整数（人数/份数）和布尔开关在 iPhone 竖屏与 AI 眼镜微手势下比连续滑块更精准。",
+  },
+  {
+    proposedType: "gauge_activity_ring",
+    labelZh: "仪表盘与进度环",
+    appleHigCategory: "Status",
+    appleHigComponents: ["Gauge", "Activity Rings"],
+    liquidGlassLayer: "content_surface",
+    priority: "P0",
+    rationale: "适合热量达标、预算消耗率与单目 HUD 一眼扫读目标进度。",
+  },
+  {
+    proposedType: "disclosure_sheet",
+    labelZh: "渐进展开与详情抽屉",
+    appleHigCategory: "Presentation",
+    appleHigComponents: ["Disclosure Group", "Sheet", "Popover"],
+    liquidGlassLayer: "navigation_control",
+    priority: "P1",
+    rationale: "点击卡片或地图点位后通过 Liquid Glass 抽屉渐进披露次级参数，避免主画布拥挤。",
+  },
+  {
+    proposedType: "media_gallery",
+    labelZh: "图片与视觉抓拍画廊",
+    appleHigCategory: "Content",
+    appleHigComponents: ["Image View", "Collection View"],
+    liquidGlassLayer: "content_surface",
+    priority: "P1",
+    rationale: "承接 Meta Display 12MP RGB / iPhone 18 Pro 48MP 实时拍图回显与商品/景点视觉参考。",
+  },
+  {
+    proposedType: "date_time_picker",
+    labelZh: "日期与时段选择器",
+    appleHigCategory: "Selection and Input",
+    appleHigComponents: ["Date Picker"],
+    liquidGlassLayer: "navigation_control",
+    priority: "P1",
+    rationale: "替代通用文本输入，覆盖出行日期、会议改期与提醒设定等时间高频场景。",
+  },
+];
 
 export const WIDGET_CATEGORY_META: Record<
   WidgetCategory,
@@ -65,7 +148,7 @@ export const WIDGET_CATEGORY_META: Record<
   },
   visualization: {
     labelZh: "可视化与空间",
-    description: "柱折线图、环形占比图、路线地图占位、日历议程与提示框",
+    description: "柱折线图、环形占比图、2D 交互地图、日历议程与提示框",
   },
 };
 
@@ -80,6 +163,10 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     bestFor: ["页面顶部锚点", "动态工具主标题", "快速交代约束与目标"],
     defaultSizeHint: "full",
     shadcnPrimitives: ["Card", "Badge", "Separator"],
+    appleHigCategory: "Navigation and Search",
+    appleHigComponents: ["Navigation Bar (Large Title)", "Group Header"],
+    liquidGlassLayer: "content_surface",
+    higDesignNote: "主标题层级清晰，标签≤3枚，适配大字号动态字体与一目扫读。",
     samplePropsHint: "title, subtitle, tags[], metaItems[]",
   },
   {
@@ -91,6 +178,10 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     bestFor: ["多日行程按天切换", "不同方案视图切换", "信息分组降噪"],
     defaultSizeHint: "full",
     shadcnPrimitives: ["Tabs", "TabsList", "TabsTrigger"],
+    appleHigCategory: "Navigation and Search",
+    appleHigComponents: ["Tab Bar", "Tab View"],
+    liquidGlassLayer: "navigation_control",
+    higDesignNote: "悬浮 Liquid Glass 胶囊导航层，控制 2~5 项平行层级。",
     samplePropsHint: "tabs[{id,label,badge}], activeTabStateKey",
   },
   {
@@ -102,6 +193,10 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     bestFor: ["分步表单引导", "计划执行进度", "里程碑总览"],
     defaultSizeHint: "full",
     shadcnPrimitives: ["Progress", "Badge", "Button"],
+    appleHigCategory: "Status",
+    appleHigComponents: ["Progress Indicators", "Page Controls"],
+    liquidGlassLayer: "content_surface",
+    higDesignNote: "清晰区分已完成/进行中/待办，窄屏与单目 HUD 保持低认知负担。",
     samplePropsHint: "steps[{id,title,status}], currentStep",
   },
 
@@ -115,6 +210,10 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     bestFor: ["商品横评筛选", "任务与日程过滤", "列表快速收窄"],
     defaultSizeHint: "full",
     shadcnPrimitives: ["Input", "Select", "ToggleGroup", "Button"],
+    appleHigCategory: "Navigation and Search",
+    appleHigComponents: ["Search Field", "Pull-Down Button", "Token Field"],
+    liquidGlassLayer: "navigation_control",
+    higDesignNote: "归属顶部悬浮控制层，用胶囊/下拉菜单收窄列表不遮挡正文。",
     samplePropsHint: "searchPlaceholder, facets[{key,label,options[]}]",
   },
   {
@@ -126,6 +225,10 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     bestFor: ["预算重分配", "房贷/理财试算", "灵敏度模拟"],
     defaultSizeHint: "compact",
     shadcnPrimitives: ["Slider", "Label", "Input", "Card"],
+    appleHigCategory: "Selection and Input",
+    appleHigComponents: ["Slider", "Stepper (companion)"],
+    liquidGlassLayer: "navigation_control",
+    higDesignNote: "连续数值使用 Slider 实时反馈读数；小步长整数可进一步演进为 Stepper。",
     samplePropsHint: "sliders[{key,label,min,max,step,unit,defaultValue}]",
   },
   {
@@ -137,6 +240,10 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     bestFor: ["对比视图切换", "计算模式切换", "排序/偏好开关"],
     defaultSizeHint: "medium",
     shadcnPrimitives: ["ToggleGroup", "ToggleGroupItem", "Label"],
+    appleHigCategory: "Selection and Input",
+    appleHigComponents: ["Segmented Control"],
+    liquidGlassLayer: "navigation_control",
+    higDesignNote: "2~4 个互斥模式等宽短标签（2~4字），适配 Liquid Glass 滑块指示。",
     samplePropsHint: "options[{value,label}], stateKey",
   },
   {
@@ -148,6 +255,10 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     bestFor: ["试算基础参数录入", "偏好补充", "快速新建条目"],
     defaultSizeHint: "compact",
     shadcnPrimitives: ["Form", "Input", "Select", "DatePicker", "Label"],
+    appleHigCategory: "Selection and Input",
+    appleHigComponents: ["Form", "Text Field", "Picker"],
+    liquidGlassLayer: "content_surface",
+    higDesignNote: "内嵌于 Inset Grouped 分组容器并提供合理默认值；AI 眼镜场景禁用。",
     samplePropsHint: "fields[{key,label,inputType,defaultValue,options?}]",
   },
   {
@@ -159,6 +270,10 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     bestFor: ["结果确认与导出", "参数重置", "触发下一步对话"],
     defaultSizeHint: "full",
     shadcnPrimitives: ["Button", "DropdownMenu", "Separator"],
+    appleHigCategory: "Menus and Actions",
+    appleHigComponents: ["Toolbar", "Buttons (Prominent / Bordered)"],
+    liquidGlassLayer: "navigation_control",
+    higDesignNote: "底部 Liquid Glass 工具栏聚焦 1 个主动作 + 1~2 个次动作，触控热区 ≥44pt。",
     samplePropsHint: "primaryAction, secondaryActions[]",
   },
 
@@ -172,6 +287,10 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     bestFor: ["总预算与结余", "节省利息与周期", "综合评分概览"],
     defaultSizeHint: "full",
     shadcnPrimitives: ["Card", "Badge"],
+    appleHigCategory: "Status",
+    appleHigComponents: ["Metric Tile", "Gauge / Activity Summary"],
+    liquidGlassLayer: "content_surface",
+    higDesignNote: "核心数值采用 tabular-nums 等宽排版，正负/预警变化量用语义色区分。",
     samplePropsHint: "metrics[{label,value,delta?,hint?}]",
   },
   {
@@ -183,6 +302,10 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     bestFor: ["产品参数比价", "方案利弊对照", "多维度打分"],
     defaultSizeHint: "wide",
     shadcnPrimitives: ["Table", "Badge", "Tooltip"],
+    appleHigCategory: "Layout and Organization",
+    appleHigComponents: ["Table (Multi-Column)", "List"],
+    liquidGlassLayer: "content_surface",
+    higDesignNote: "桌面端用多列 Table 高亮最优列；手机端横滑或切卡片视图，AI 眼镜禁用。",
     samplePropsHint: "columns[], rows[{dimension,values[],highlightIndex?}]",
   },
   {
@@ -194,6 +317,10 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     bestFor: ["候选商品浏览", "亮点推荐列表", "方案卡片视图"],
     defaultSizeHint: "wide",
     shadcnPrimitives: ["Card", "Badge", "Button", "AspectRatio"],
+    appleHigCategory: "Layout and Organization",
+    appleHigComponents: ["Collection View", "Lockup Cards"],
+    liquidGlassLayer: "content_surface",
+    higDesignNote: "遵循同心圆角（Concentric Corner Radius）规范，每卡聚焦主标题/副标题/关键标签。",
     samplePropsHint: "items[{id,title,subtitle,tags[],score?}]",
   },
   {
@@ -205,6 +332,10 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     bestFor: ["每日旅游行程", "会议流程安排", "阶段里程碑"],
     defaultSizeHint: "wide",
     shadcnPrimitives: ["Card", "Badge", "Separator", "Accordion"],
+    appleHigCategory: "Layout and Organization",
+    appleHigComponents: ["List (Inset Grouped)", "Disclosure Row"],
+    liquidGlassLayer: "content_surface",
+    higDesignNote: "时间锚点左对齐排列，主内容与地点/耗时分层降噪，可与 2D 地图联动。",
     samplePropsHint: "items[{time,title,location?,duration?,note?}]",
   },
   {
@@ -216,6 +347,10 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     bestFor: ["右侧详情检视", "参数口径解释", "订单/配置摘要"],
     defaultSizeHint: "compact",
     shadcnPrimitives: ["Card", "Separator", "Badge"],
+    appleHigCategory: "Layout and Organization",
+    appleHigComponents: ["Labeled Content", "Inspector"],
+    liquidGlassLayer: "content_surface",
+    higDesignNote: "标签弱化、数值加粗对齐，适合辅助检视栏与单目 HUD 速览。",
     samplePropsHint: "pairs[{label,value,hint?}]",
   },
   {
@@ -227,6 +362,10 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     bestFor: ["最终购买建议", "方案取舍说明", "风险补充解释"],
     defaultSizeHint: "medium",
     shadcnPrimitives: ["Card", "ScrollArea"],
+    appleHigCategory: "Content",
+    appleHigComponents: ["Text View", "Editorial Content Card"],
+    liquidGlassLayer: "content_surface",
+    higDesignNote: "结论前置 + 精简要点，严格保持高对比度不透明内容底面。",
     samplePropsHint: "heading, bullets[], conclusion",
   },
   {
@@ -238,6 +377,10 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     bestFor: ["出行行前清单", "评审会待办", "执行检查项"],
     defaultSizeHint: "compact",
     shadcnPrimitives: ["Checkbox", "Label", "Badge", "Card"],
+    appleHigCategory: "Selection and Input",
+    appleHigComponents: ["Checkbox", "Selectable List"],
+    liquidGlassLayer: "content_surface",
+    higDesignNote: "整行点击热区 + 完成态即时反馈，兼顾手机拇指与 Neural Band 轻捏确认。",
     samplePropsHint: "items[{id,label,checked,category?}]",
   },
 
@@ -251,6 +394,10 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     bestFor: ["还款本息走势", "多指标得分对比", "时间序列变化"],
     defaultSizeHint: "wide",
     shadcnPrimitives: ["ChartContainer", "ChartTooltip", "Card"],
+    appleHigCategory: "Content",
+    appleHigComponents: ["Charts (Swift Charts: BarMark / LineMark)"],
+    liquidGlassLayer: "content_surface",
+    higDesignNote: "遵循 Swift Charts 极简原则：弱化辅助线、突出数值对比与清晰图例。",
     samplePropsHint: "chartType, xAxis, series[{name,dataKey}]",
   },
   {
@@ -262,18 +409,26 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     bestFor: ["预算分项占比", "总成本结构", "任务类型分布"],
     defaultSizeHint: "compact",
     shadcnPrimitives: ["ChartContainer", "ChartLegend", "Card"],
+    appleHigCategory: "Content",
+    appleHigComponents: ["Charts (Swift Charts: SectorMark)", "Gauge"],
+    liquidGlassLayer: "content_surface",
+    higDesignNote: "环心展示总值锚点，分项控制在 3~5 项保证清晰易读。",
     samplePropsHint: "segments[{label,value,colorToken}]",
   },
   {
     type: "map_route_placeholder",
-    labelZh: "地图路线视图",
-    labelEn: "Map Route View",
+    labelZh: "2D 交互地图视图",
+    labelEn: "Interactive 2D Map View",
     category: "visualization",
-    description: "展示地理点位顺序、区域片区与动线概览（Phase 2 可接真实地图）。",
+    description: "交互式 2D 矢量地图：支持经纬度投影、缩放/拖拽漫游、路线折线与里程估算、可点击站点详情浮卡。",
     bestFor: ["城市旅行路线", "周边点位分布", "多站通勤动线"],
     defaultSizeHint: "medium",
-    shadcnPrimitives: ["Card", "Badge", "Button"],
-    samplePropsHint: "centerLabel, stops[{order,name,area}]",
+    shadcnPrimitives: ["Card", "Badge", "Button", "InteractiveMap2D (SVG)"],
+    appleHigCategory: "Content",
+    appleHigComponents: ["Map View (MapKit)", "Map Annotations", "Polyline Overlay"],
+    liquidGlassLayer: "content_surface",
+    higDesignNote: "2D 空间画布承载坐标点与路线折线；缩放/复位按钮与选中站点浮卡采用悬浮 Liquid Glass 覆盖层。",
+    samplePropsHint: "centerLabel, stops[{order,name,area,lat?,lng?,note?}], stateKey?, routes?",
   },
   {
     type: "calendar_agenda",
@@ -284,6 +439,10 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     bestFor: ["周评审排期", "课程/值班表", "资源占用总览"],
     defaultSizeHint: "wide",
     shadcnPrimitives: ["Calendar", "Card", "Badge", "Popover"],
+    appleHigCategory: "Layout and Organization",
+    appleHigComponents: ["Multi-Day Calendar Grid", "Popover"],
+    liquidGlassLayer: "content_surface",
+    higDesignNote: "适合桌面/iPad 多列时间块与冲突高亮；手机与 AI 眼镜端自动规避改用列表流。",
     samplePropsHint: "days[], events[{day,timeRange,title,conflict?}]",
   },
   {
@@ -295,6 +454,10 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     bestFor: ["日程时间冲突提醒", "超预算预警", "Mock 数据说明"],
     defaultSizeHint: "full",
     shadcnPrimitives: ["Alert", "AlertTitle", "AlertDescription"],
+    appleHigCategory: "Presentation",
+    appleHigComponents: ["Inline Banner", "Alert / Status Callout"],
+    liquidGlassLayer: "content_surface",
+    higDesignNote: "采用非阻塞内联提示卡替代打断式 Modal Alert，清晰区分 info / warning 语义。",
     samplePropsHint: "severity(info|warning|danger), title, message",
   },
 ];
@@ -326,7 +489,7 @@ export function formatCatalogForPrompt(): string {
       const rows = byCategory[category]
         .map(
           (w) =>
-            `- \`${w.type}\`（${w.labelZh} / ${w.labelEn}）| 默认尺寸: ${w.defaultSizeHint} | 用途: ${w.description} | 适用: ${w.bestFor.join("、")} | Phase2组件: ${w.shadcnPrimitives.join(", ")}`,
+            `- \`${w.type}\`（${w.labelZh} / ${w.labelEn}）| 默认尺寸: ${w.defaultSizeHint} | 用途: ${w.description} | 适用: ${w.bestFor.join("、")} | Apple HIG: ${w.appleHigComponents.join(", ")} | Phase2组件: ${w.shadcnPrimitives.join(", ")}`,
         )
         .join("\n");
       return `### ${meta.labelZh}（${category}）\n${rows}`;

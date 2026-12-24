@@ -47,7 +47,7 @@ export const WIDGET_DATA_SHAPES_GUIDE = `
 - \`checklist_panel\`: \`{ "items": [{ "id": string, "label": string, "checked": boolean }] }\`
 - \`bar_line_chart\`: \`{ "chartType": "bar", "subtitle"?: string, "legend": [string, string?], "series": [{ "label": string, "value": number, "secondary"?: number }] }\`
 - \`donut_breakdown_chart\`: \`{ "centerValue"?: string, "centerLabel"?: string, "segments": [{ "label": string, "value": number, "color": "#1d4ed8"|"#3b82f6"|"#10b981"|"#f59e0b" }] }\`
-- \`map_route_placeholder\`: \`{ "centerLabel": string, "stops": [{ "order": number, "name": string, "area": string }], "stateKey"?: string, "routes"?: { "<tabId>": Stop[] } }\`
+- \`map_route_placeholder\`: \`{ "centerLabel": string, "stops": [{ "order": number, "name": string, "area": string, "lat": number, "lng": number, "note"?: string }], "stateKey"?: string, "routes"?: { "<tabId>": Stop[] } }\`（务必为每个站点填真实近似经纬度 \`lat\`/\`lng\`，用于 2D 交互地图投影与里程计算）
 - \`calendar_agenda\`: \`{ "days": string[], "events": [{ "day": string, "timeRange": string, "title": string, "track": string, "owner": string, "conflict"?: boolean }] }\`
 - \`alert_callout\`: \`{ "severity": "info"|"warning", "title": string, "message": string }\`
 `.trim();

@@ -9,6 +9,9 @@ export interface Phase2ComponentBinding {
   widgetId: string;
   componentType: WidgetCatalogEntry["type"];
   shadcnPrimitives: string[];
+  appleHigCategory: WidgetCatalogEntry["appleHigCategory"];
+  appleHigComponents: string[];
+  liquidGlassLayer: WidgetCatalogEntry["liquidGlassLayer"];
   title: string;
   readsState: string[];
   writesState: string[];
@@ -52,6 +55,9 @@ export function buildPhase2Bundle(blueprint: UiBlueprint): Phase2RenderBundle {
         widgetId: widget.id,
         componentType: widget.componentType,
         shadcnPrimitives: entry.shadcnPrimitives,
+        appleHigCategory: entry.appleHigCategory,
+        appleHigComponents: entry.appleHigComponents,
+        liquidGlassLayer: entry.liquidGlassLayer,
         title: widget.title,
         readsState: widget.readsState,
         writesState: widget.writesState,
