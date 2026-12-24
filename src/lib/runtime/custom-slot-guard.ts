@@ -9,7 +9,14 @@ const FORBIDDEN_HTML_PATTERNS: Array<{ re: RegExp; reason: string }> = [
   { re: /\bsrcdoc\s*=/i, reason: "HTML 中禁止 srcdoc 属性" },
   { re: /javascript\s*:/i, reason: "禁止 javascript: 伪协议" },
   { re: /data\s*:\s*text\/html/i, reason: "禁止 data:text/html 嵌入" },
-  { re: /(?:https?:)?\/\/[^\s"'<>]+/i, reason: "沙箱禁用外部网络资源链接，请使用纯 CSS/SVG 实现视觉" },
+  {
+    re: /https?:\/\/[^\s"'<>]+/i,
+    reason: "沙箱禁用外部网络资源链接，请使用纯 CSS/SVG 实现视觉",
+  },
+  {
+    re: /(?:src|href|action|poster|data|xlink:href|srcset)\s*=\s*["']?\s*\/\//i,
+    reason: "沙箱禁用协议相对外部链接（//...），请使用纯 CSS/SVG 实现视觉",
+  },
 ];
 
 const FORBIDDEN_JS_PATTERNS: Array<{ re: RegExp; reason: string }> = [
@@ -117,6 +124,59 @@ function sanitizeCssColor(raw: string | undefined, fallback: string): string {
 const SAFE_XMLNS_DECL_RE =
   /\bxmlns(?::xlink)?\s*=\s*["']http:\/\/www\.w3\.org\/(?:2000\/svg|1999\/xlink|1999\/xhtml)["']/gi;
 
+function stripCodeFenceIfWrapped(raw: string): string {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^```(?:html|css|js|javascript)?\s*([\s\S]*?)\s*```$/i);
+  return match && match[1] !== undefined ? match[1].trim() : trimmed;
+}
+
+/**
+ * Normalizes benign LLM formatting quirks before running strict security validation:
+ * - Unwraps stray markdown code fences inside JSON string fields
+ * - Strips accidental full-document wrappers (<!doctype>, <html>, <head>, <body>)
+ * - Hoists safe inline <style> blocks out of html into css
+ */
+export function sanitizeLlmCustomSlotPayload(
+  slot: CustomSlotPayload,
+): CustomSlotPayload {
+  let html = stripCodeFenceIfWrapped(slot.html ?? "");
+  let css = stripCodeFenceIfWrapped(slot.css ?? "");
+  const js = stripCodeFenceIfWrapped(slot.js ?? "");
+
+  // Extract body contents if the LLM mistakenly emitted a full HTML document
+  const bodyMatch = html.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+  if (bodyMatch && bodyMatch[1]) {
+    html = bodyMatch[1].trim();
+  } else {
+    html = html
+      .replace(/<!doctype[^>]*>/gi, "")
+      .replace(/<\/?(?:html|head|body)\b[^>]*>/gi, "")
+      .trim();
+  }
+
+  // Hoist benign <style> blocks from html into css so security guard stays clean
+  const hoistedStyles: string[] = [];
+  html = html
+    .replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (_full, inner: string) => {
+      if (inner && inner.trim()) {
+        hoistedStyles.push(inner.trim());
+      }
+      return "";
+    })
+    .trim();
+
+  if (hoistedStyles.length > 0) {
+    css = [css, ...hoistedStyles].filter(Boolean).join("\n");
+  }
+
+  return {
+    ...slot,
+    html,
+    css,
+    js,
+  };
+}
+
 export function validateCustomSlotCode(
   slot: Pick<CustomSlotPayload, "html" | "css" | "js">,
   options?: { skipSyntaxCompile?: boolean },
@@ -129,9 +189,11 @@ export function validateCustomSlotCode(
     return { valid: false, error: "html 不能为空" };
   }
 
-  // Strip exact W3C SVG/XML namespace URIs so `<svg xmlns="http://www.w3.org/2000/svg">` is allowed
-  // while any real external URL (`https://...`, `http://...`, `//...`) remains strictly blocked.
-  const htmlForSecurityCheck = html.replace(SAFE_XMLNS_DECL_RE, "");
+  // Strip exact W3C SVG/XML namespace URIs and HTML comments for URL scanning
+  // while still blocking any real external URL (`https://...`, `http://...`, protocol-relative `src=//...`).
+  const htmlForSecurityCheck = html
+    .replace(SAFE_XMLNS_DECL_RE, "")
+    .replace(/<!--[\s\S]*?-->/g, "");
 
   for (const rule of FORBIDDEN_HTML_PATTERNS) {
     if (rule.re.test(htmlForSecurityCheck)) {
@@ -277,6 +339,60 @@ export function buildCustomSlotSrcDoc(
       window.parent.postMessage({ type: "aui_slot_patch_state", slotId: SLOT_ID, patch: patch }, "*");
     } catch (e) {}
   };
+  function buildHelpers(liveData) {
+    var ld = liveData && typeof liveData === "object" ? liveData : {};
+    var values = Object.values(ld);
+    return {
+      num: function(v, def) {
+        var n = Number(v);
+        return Number.isFinite(n) ? n : (def || 0);
+      },
+      allMetrics: function() {
+        var out = [];
+        for (var i = 0; i < values.length; i++) {
+          var p = values[i];
+          if (p && Array.isArray(p.metrics)) {
+            for (var j = 0; j < p.metrics.length; j++) out.push(p.metrics[j]);
+          }
+        }
+        return out;
+      },
+      allRings: function() {
+        var out = [];
+        for (var i = 0; i < values.length; i++) {
+          var p = values[i];
+          if (p && Array.isArray(p.rings)) {
+            for (var j = 0; j < p.rings.length; j++) out.push(p.rings[j]);
+          }
+        }
+        return out;
+      },
+      allBullets: function() {
+        var out = [];
+        for (var i = 0; i < values.length; i++) {
+          var p = values[i];
+          if (p && Array.isArray(p.bullets)) {
+            for (var j = 0; j < p.bullets.length; j++) out.push(String(p.bullets[j]));
+          }
+          if (p && typeof p.message === "string" && p.message) out.push(p.message);
+          if (p && typeof p.conclusion === "string" && p.conclusion) out.push(p.conclusion);
+        }
+        return out;
+      },
+      optionsFor: function(stateKey) {
+        for (var i = 0; i < values.length; i++) {
+          var p = values[i];
+          if (!p) continue;
+          if (p.stateKey === stateKey && Array.isArray(p.options)) return p.options;
+          if (p.stateKey === stateKey && Array.isArray(p.tabs)) {
+            return p.tabs.map(function(t) { return { value: t.id, label: t.label }; });
+          }
+          if (p.stateKey === stateKey && Array.isArray(p.quickPresets)) return p.quickPresets;
+        }
+        return [];
+      }
+    };
+  }
   function reportHeight() {
     try {
       var root = document.getElementById("aui-slot-root");
@@ -302,6 +418,7 @@ export function buildCustomSlotSrcDoc(
         window.__AUI_RENDER__({
           state: msg.state || {},
           liveData: msg.liveData || {},
+          helpers: buildHelpers(msg.liveData),
           theme: msg.theme || {},
           device: msg.device || "desktop",
           patchState: window.__AUI_PATCH_STATE__

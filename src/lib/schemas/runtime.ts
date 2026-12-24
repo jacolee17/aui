@@ -152,18 +152,48 @@ export const CUSTOM_SLOT_PLACEMENTS = [
 ] as const;
 
 export const CustomSlotPayloadSchema = z.object({
-  title: z.string().min(1).max(80).describe("定制槽位卡片标题"),
-  subtitle: z.string().max(160).optional().default("").describe("一句话说明该定制交互组件的亮点"),
-  placement: z.enum(CUSTOM_SLOT_PLACEMENTS).catch("hero_top"),
-  heightPx: z.number().int().min(160).max(520).catch(240),
-  boundStateKeys: z.array(z.string()).default([]),
-  designConcept: z.string().max(240).optional().default(""),
-  html: z.string().min(1).max(16000).describe("自包含语义 HTML 片段（不含 html/head/body/script 标签）"),
-  css: z.string().max(10000).optional().default("").describe("局部 CSS 样式"),
-  js: z
+  title: z
     .string()
-    .max(14000)
-    .optional()
+    .trim()
+    .min(1)
+    .transform((s) => s.slice(0, 80))
+    .describe("定制槽位卡片标题"),
+  subtitle: z
+    .unknown()
+    .transform((v) => (typeof v === "string" ? v.trim().slice(0, 200) : ""))
+    .default("")
+    .describe("一句话说明该定制交互组件的亮点"),
+  placement: z.enum(CUSTOM_SLOT_PLACEMENTS).catch("hero_top"),
+  heightPx: z
+    .unknown()
+    .transform((v) => {
+      const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : NaN;
+      return Number.isFinite(n) ? Math.min(540, Math.max(150, Math.round(n))) : 235;
+    })
+    .default(235),
+  boundStateKeys: z
+    .unknown()
+    .transform((v) =>
+      Array.isArray(v)
+        ? v
+            .map((k) => (typeof k === "string" ? k.trim() : ""))
+            .filter(Boolean)
+        : [],
+    )
+    .default([]),
+  designConcept: z
+    .unknown()
+    .transform((v) => (typeof v === "string" ? v.trim().slice(0, 320) : ""))
+    .default(""),
+  html: z.string().min(1).max(20000).describe("自包含语义 HTML 片段（不含 html/head/body/script 标签）"),
+  css: z
+    .unknown()
+    .transform((v) => (typeof v === "string" ? v.slice(0, 14000) : ""))
+    .default("")
+    .describe("局部 CSS 样式"),
+  js: z
+    .unknown()
+    .transform((v) => (typeof v === "string" ? v.slice(0, 18000) : ""))
     .default("")
     .describe("实现 window.__AUI_RENDER__({ state, liveData, patchState }) 的纯前端脚本"),
 });

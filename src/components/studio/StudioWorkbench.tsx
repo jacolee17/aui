@@ -434,7 +434,12 @@ export function StudioWorkbench({
   };
 
   const executePipeline = useCallback(
-    async (targetPrompt: string, startFrom: StageName = "intent") => {
+    async (
+      targetPrompt: string,
+      startFrom: StageName = "intent",
+      fusionRouteOverride?: FusionRoute,
+    ) => {
+      const effectiveFusionRoute = fusionRouteOverride ?? fusionRoute;
       const trimmed = targetPrompt.trim();
       if (!trimmed) {
         setErrorMsg("请先输入你的界面需求描述。");
@@ -595,7 +600,7 @@ export function StudioWorkbench({
           setLiveAssemblyTelemetry(event.telemetry);
           setBlueprint((prev) => ({
             ...prev,
-            fusionRoute,
+            fusionRoute: effectiveFusionRoute,
             dataTrack: event.dataTrack,
             polish: event.polish,
             customSlot: event.customSlot,
@@ -640,7 +645,7 @@ export function StudioWorkbench({
             prompt: trimmed,
             provider: providerMode,
             hardwareScenario,
-            fusionRoute,
+            fusionRoute: effectiveFusionRoute,
             executionMode,
             adaptiveThinking,
             llmPolish,
@@ -1260,11 +1265,21 @@ export function StudioWorkbench({
                 </button>
               </div>
             </div>
-            <span className="text-[11px] text-[var(--ink-muted)]">
-              {fusionRoute === "route_b"
-                ? "三路并发：左轨动态 JS 算力 + 右轨独立定制 HTML/CSS/JS 沙箱槽位（iframe 隔离双向联动）+ 融合优化 Agent"
-                : "稳态默认：左轨动态 JS 算力 + 右轨 25 标准组件零白屏渲染 + 并发融合优化 Polish Agent"}
-            </span>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--ink-muted)]">
+              <span>
+                {fusionRoute === "route_b"
+                  ? "三路并发：左轨动态 JS 算力 + 右轨独立定制 HTML/CSS/JS 沙箱槽位（iframe 隔离双向联动）+ 融合优化 Agent"
+                  : "稳态默认：左轨动态 JS 算力 + 右轨 25 标准组件零白屏渲染 + 并发融合优化 Polish Agent"}
+              </span>
+              {fusionRoute === "route_b" && !blueprint.customSlot ? (
+                <span
+                  id="route-b-rerun-hint"
+                  className="rounded-full border border-[#fde68a] bg-[#fffbeb] px-2 py-0.5 text-[10.5px] font-medium text-[#b45309]"
+                >
+                  已切路线 B · 点「运行」调用 LLM 生成定制槽位
+                </span>
+              ) : null}
+            </div>
           </div>
 
           <div className="flex flex-col gap-3 lg:flex-row lg:items-end">
@@ -1755,6 +1770,11 @@ export function StudioWorkbench({
                     fusionRouteOverride={fusionRoute}
                     selectedWidgetId={selectedWidgetId}
                     onSelectWidget={handleSelectWidget}
+                    onRunRouteB={() => {
+                      setFusionRoute("route_b");
+                      void executePipeline(prompt, "intent", "route_b");
+                    }}
+                    isRunning={isRunning || isMultiHwRunning}
                   />
                 ) : (
                   <WireframeCanvas

@@ -82,7 +82,10 @@ import {
   CUSTOM_SLOT_COMPACT_SCHEMA_HINT,
   buildCustomSlotPrompt,
 } from "@/lib/prompts/custom-slot-prompt";
-import { validateCustomSlotCode } from "@/lib/runtime/custom-slot-guard";
+import {
+  sanitizeLlmCustomSlotPayload,
+  validateCustomSlotCode,
+} from "@/lib/runtime/custom-slot-guard";
 import { resolveMockCustomSlot } from "@/lib/runtime/mock-custom-slots";
 import type {
   ConnectorCredentials,
@@ -690,7 +693,9 @@ export async function runPipelineStream(
       Boolean(req.dataModel),
     );
 
-    const guardedSlotSchema = CustomSlotPayloadSchema.superRefine((val, ctx) => {
+    const guardedSlotSchema = CustomSlotPayloadSchema.transform((val) =>
+      sanitizeLlmCustomSlotPayload(val),
+    ).superRefine((val, ctx) => {
       const check = validateCustomSlotCode(val);
       if (!check.valid) {
         ctx.addIssue({
@@ -699,6 +704,18 @@ export async function runPipelineStream(
           message: `安全守卫/语法校验未通过：${check.error}`,
         });
       }
+      if (!/__AUI_RENDER__\s*=/.test(val.js)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["js"],
+          message: "js 必须定义 window.__AUI_RENDER__ = function(ctx) { ... } 以响应宿主数据与状态更新",
+        });
+      }
+    });
+
+    const basePrompt = buildCustomSlotPrompt(req.prompt, currentIntent, wp, {
+      layoutPlan: lp,
+      liveGroundingSnippet: groundingSnippet,
     });
 
     const started = Date.now();
@@ -706,13 +723,12 @@ export async function runPipelineStream(
       const slotRes = await callArkStructured({
         schemaName: "aui_route_b_custom_slot",
         zodSchema: guardedSlotSchema,
-        prompt: buildCustomSlotPrompt(req.prompt, currentIntent, wp, {
-          layoutPlan: lp,
-          liveGroundingSnippet: groundingSnippet,
-        }),
-        config: { ...slotCfg, temperature: 0.35 },
+        prompt: basePrompt,
+        config: { ...slotCfg, temperature: 0.3 },
         preferJsonObject: true,
         compactSchemaHint: CUSTOM_SLOT_COMPACT_SCHEMA_HINT,
+        maxTokens: 6144,
+        timeoutMs: 55_000,
         baseUrl: serverCfg.baseUrl,
         apiKey: options.apiKey,
         fetchImpl: options.fetchImpl,
@@ -724,18 +740,83 @@ export async function runPipelineStream(
           model: `${slotRes.telemetry.model} (Route B Custom UI ✓)`,
         },
       };
-    } catch (err) {
-      const reason =
-        err instanceof ArkApiError
-          ? err.code
-          : err instanceof Error
-            ? err.message.slice(0, 48)
-            : "SLOT_ERROR";
+    } catch (firstErr) {
+      const firstReason =
+        firstErr instanceof ArkApiError
+          ? `${firstErr.code}: ${firstErr.message}`
+          : firstErr instanceof Error
+            ? firstErr.message
+            : String(firstErr);
+
+      // Do not burn a second call on auth/key errors
+      const isAuthFailure =
+        firstErr instanceof ArkApiError &&
+        (firstErr.code === "MISSING_ARK_API_KEY" ||
+          firstErr.status === 401 ||
+          firstErr.status === 403);
+
+      if (!isAuthFailure) {
+        try {
+          const compactRetryPrompt = {
+            system: basePrompt.system,
+            user: `${basePrompt.user}
+
+---
+【精简重试指令】上一次生成未成功（原因：${firstReason.slice(0, 180)}）。
+请务必输出更紧凑、零语法错误、100% 合法 JSON 的精简高质感版本：
+1. HTML ≤ 30 行（含 1 个清晰 SVG 仪表/环形/标尺 + 右侧主指标 + 2~3 个快捷按钮），严禁 <style>/<script>/外链 URL；
+2. CSS ≤ 40 行，仅用 --aui-* 主题变量；
+3. JS ≤ 45 行，必须定义 window.__AUI_RENDER__ = function(ctx) { ... }，优先用 ctx.helpers.allMetrics() / ctx.helpers.optionsFor(key) 防空值，禁用 ES6 复杂嵌套模板字符串。`,
+          };
+          const retryRes = await callArkStructured({
+            schemaName: "aui_route_b_custom_slot_retry",
+            zodSchema: guardedSlotSchema,
+            prompt: compactRetryPrompt,
+            config: { ...slotCfg, temperature: 0.15 },
+            preferJsonObject: true,
+            compactSchemaHint: CUSTOM_SLOT_COMPACT_SCHEMA_HINT,
+            maxTokens: 4096,
+            timeoutMs: 45_000,
+            baseUrl: serverCfg.baseUrl,
+            apiKey: options.apiKey,
+            fetchImpl: options.fetchImpl,
+          });
+          return {
+            slot: retryRes.data,
+            telemetry: {
+              ...retryRes.telemetry,
+              latencyMs: Math.max(1, Date.now() - started),
+              repairedByRetry: true,
+              model: `${retryRes.telemetry.model} (Route B Custom UI ✓ · 精简重试恢复)`,
+            },
+          };
+        } catch (secondErr) {
+          const secondReason =
+            secondErr instanceof ArkApiError
+              ? `${secondErr.code}: ${secondErr.message}`
+              : secondErr instanceof Error
+                ? secondErr.message
+                : String(secondErr);
+          return {
+            slot: resolveMockCustomSlot(req.prompt, currentIntent, wp),
+            telemetry: {
+              provider: "mock",
+              model: `${slotCfg.model} (Route B fallback: ${secondReason.slice(0, 96)})`,
+              thinkingMode: "disabled",
+              latencyMs: Math.max(1, Date.now() - started),
+              promptTokens: 0,
+              completionTokens: 0,
+              totalTokens: 0,
+            },
+          };
+        }
+      }
+
       return {
         slot: resolveMockCustomSlot(req.prompt, currentIntent, wp),
         telemetry: {
           provider: "mock",
-          model: `${slotCfg.model} (Route B fallback: ${reason})`,
+          model: `${slotCfg.model} (Route B fallback: ${firstReason.slice(0, 96)})`,
           thinkingMode: "disabled",
           latencyMs: Math.max(1, Date.now() - started),
           promptTokens: 0,

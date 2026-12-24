@@ -34,17 +34,23 @@ const SYSTEM_PROMPT = `你是 AUI 路线 B 的独立右轨「前端定制视觉�
    - \`gauge_activity_ring\` → \`{ centerLabel?, centerValue?, rings: [{ label, value, max, displayValue?, unit?, tone? }] }\`
    - \`comparison_table\` → \`{ columns: string[], rows: [{ dimension, values: string[] }] }\`
    - \`map_route_placeholder\` → \`{ stops: [{ order, name, area }] }\`
-3. \`ctx.patchState(partialObj)\`：通过 \`addEventListener("click", ...)\` 反向改写宿主状态（或微调滑块值 / 切换预设档位），实现真正**双向联动**！
-4. 事件监听防重：采用事件委托绑定在根容器一次（\`if (!window.__auiBound) { window.__auiBound = true; ... }\`），动态重绘按钮时绝不重复叠加监听器。
+3. \`ctx.helpers\`（沙箱内置防空工具，强烈推荐直接使用以防数据结构偏差）：
+   - \`ctx.helpers.allMetrics()\` → 自动汇总左轨所有 KPI 指标 \`[{ label, value, delta?, tone? }]\`
+   - \`ctx.helpers.allRings()\` → 自动汇总所有进度环数据 \`[{ label, value, max, displayValue?, tone? }]\`
+   - \`ctx.helpers.allBullets()\` → 自动汇总建议要点/结论文案 \`string[]\`
+   - \`ctx.helpers.optionsFor(stateKey)\` → 自动查找对应 \`stateKey\` 的真实可切换选项 \`[{ value, label }]\`
+   - \`ctx.helpers.num(v, def)\` → 安全数值解析
+4. \`ctx.patchState(partialObj)\`：通过 \`addEventListener("click", ...)\` 反向改写宿主状态（或微调滑块/步进值/切换选项），实现真正**双向联动**！
+5. 事件监听防重：采用事件委托绑定在根容器一次（\`if (!window.__auiBound) { window.__auiBound = true; ... }\`），动态重绘按钮时绝不重复叠加监听器。
 
 ## 高级视觉美学与布局规范
-1. **双区构图（桌面/手机）**：采用清晰的“左侧主视觉图形（精致内联 SVG 环形图 / 标尺 / 进度轨，宽 110~156px，配合平滑 \`transition: stroke-dashoffset 0.3s ease\`）+ 右侧主数字结论 + 2~4 项紧凑分项指标 + 底部一行交互快捷按钮”结构，杜绝简陋白板或纯文字罗列。
+1. **双区构图（桌面/手机）**：采用清晰的“左侧主视觉图形（精致内联 SVG 环形图 / 标尺 / 进度轨，宽 108~148px，配合平滑 \`transition: stroke-dashoffset 0.3s ease\`）+ 右侧主数字结论 + 2~3 项紧凑分项指标 + 底部一行交互快捷按钮”结构，杜绝简陋白板或纯文字罗列。
 2. **数值美学**：所有核心数值使用 \`font-variant-numeric: tabular-nums\`，主数字大号加粗（22~28px），搭配状态语义色（健康 \`#10b981\`、警示 \`#f59e0b\`、超限 \`#ef4444\`、主题 \`var(--aui-accent)\`），卡片内留白克制、圆角 \`var(--aui-radius)\`。
-3. **代码质量与篇幅**：HTML 25~65 行、CSS 35~85 行、JS 35~95 行，确保 0 语法错误；**严禁使用 ES6 模板字符串套复杂转义导致 JSON 断裂**，优先用简洁 DOM API 或清晰字符串拼接，所有除数做 \`Math.max(1, ...)\` 防 \`NaN\`。
-4. **安全红线**：零外链 URL（禁用 \`https://\` / \`http://\` / \`//\`，SVG 无需写 \`xmlns\`）、禁用 \`<script>\` / \`<style>\` / \`<iframe>\` / 内联 \`onclick=\`、禁用 \`fetch\` / \`eval\` / \`Function\` / \`localStorage\` / \`document.cookie\` / \`window.top\`。
+3. **精炼零错（提速且防截断）**：HTML 20~45 行、CSS 25~60 行、JS 30~65 行，确保 0 语法错误；**严禁使用 ES6 模板字符串套复杂转义导致 JSON 断裂**，优先用简洁 DOM API 或清晰字符串拼接，所有 \`liveData\` 字段先判空再读取，所有除数做 \`Math.max(1, ...)\` 防 \`NaN\`。
+4. **安全红线**：零外链 URL（禁用 \`https://\` / \`http://\` / \`src=//...\`，SVG 无需写 \`xmlns\`）、禁用 \`<script>\` / \`<style>\` / \`<iframe>\` / 内联 \`onclick=\`、禁用 \`fetch\` / \`eval\` / \`Function\` / \`localStorage\` / \`document.cookie\` / \`window.top\`。
 
 ## 高质感参考范式（仅作结构与联动参考，须按当前任务彻底定制！）
-- 视觉：左侧 SVG 双环/仪表弧（\`stroke-dasharray\` 随 \`ctx.state\` 或 \`ctx.liveData\` 实时过渡）+ 右侧动态 KPI 徽章 + 从 \`ctx.liveData[toggleId].options\` 或真实 \`decisionsToMake\` 动态渲染的快捷切换胶囊；
+- 视觉：左侧 SVG 环形仪表/刻度弧（\`stroke-dasharray\` 随 \`ctx.state\` 或 \`ctx.helpers.allMetrics()\` 实时过渡）+ 右侧动态主指标与结论 + 从 \`ctx.helpers.optionsFor(stateKey)\` 动态渲染的快捷切换胶囊；
 - 联动：点击胶囊或快捷步进 \`-/+\` 按钮时调用 \`ctx.patchState({ [key]: nextVal })\`，立即同步驱动宿主所有标准滑块、KPI 与表格。`;
 
 export function buildCustomSlotPrompt(

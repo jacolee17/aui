@@ -47,7 +47,6 @@ import type {
   MapStopInput,
   MapWaterFeatureInput,
 } from "@/lib/runtime/map-projection";
-import { resolveMockCustomSlot } from "@/lib/runtime/mock-custom-slots";
 import type { FusionRoute } from "@/lib/schemas/runtime";
 import {
   HARDWARE_SCENARIOS,
@@ -68,6 +67,8 @@ interface LiveUiRendererProps {
   fusionRouteOverride?: FusionRoute;
   selectedWidgetId: string | null;
   onSelectWidget: (widgetId: string) => void;
+  onRunRouteB?: () => void;
+  isRunning?: boolean;
 }
 
 const ACCENT_HEX: Record<string, string> = {
@@ -208,26 +209,15 @@ export function LiveUiRenderer({
   fusionRouteOverride,
   selectedWidgetId,
   onSelectWidget,
+  onRunRouteB,
+  isRunning,
 }: LiveUiRendererProps) {
   const effectiveFusionRoute: FusionRoute =
     fusionRouteOverride ?? blueprint.fusionRoute ?? "route_a";
-  const activeCustomSlot = useMemo(() => {
-    if (effectiveFusionRoute !== "route_b") return null;
-    return (
-      blueprint.customSlot ??
-      resolveMockCustomSlot(
-        blueprint.prompt,
-        blueprint.intent,
-        blueprint.widgetPlan,
-      )
-    );
-  }, [
-    effectiveFusionRoute,
-    blueprint.customSlot,
-    blueprint.prompt,
-    blueprint.intent,
-    blueprint.widgetPlan,
-  ]);
+  const activeCustomSlot =
+    effectiveFusionRoute === "route_b" ? (blueprint.customSlot ?? null) : null;
+  const needsRouteBRun =
+    effectiveFusionRoute === "route_b" && !blueprint.customSlot;
   const initialStateMap = useMemo(
     () => parseStateMap(blueprint.dataTrack.initialState),
     [blueprint.dataTrack.initialState],
@@ -2770,9 +2760,64 @@ export function LiveUiRenderer({
           </div>
         ) : null}
 
+        {needsRouteBRun ? (
+          <div
+            id="route-b-pending-run-card"
+            data-route-b-slot="pending"
+            onClick={(e) => e.stopPropagation()}
+            className={`flex flex-wrap items-center justify-between gap-3 border px-4 py-3 text-[12px] ${
+              isGlassesViewport
+                ? "rounded-2xl border-[#52a9ff]/45 bg-[#14171d] text-[#edf2f7]"
+                : "rounded-xl border-violet-200 bg-violet-50/75 text-violet-950"
+            }`}
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 font-semibold">
+                <Sparkles
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    isGlassesViewport ? "text-[#52a9ff]" : "text-violet-600"
+                  }`}
+                />
+                当前蓝图由「路线 A」生成，尚未运行路线 B 定制视觉槽位
+              </div>
+              <p
+                className={`mt-1 text-[11.5px] leading-relaxed ${
+                  isGlassesViewport ? "text-[#a7b3c2]" : "text-violet-900/85"
+                }`}
+              >
+                点击右侧按钮将三路并发调用 LLM 定制代码 Agent，为「{blueprint.intent.taskTitle}」实时编写专属 HTML/SVG/JS 交互槽位（不再显示空白占位壳）。
+              </p>
+            </div>
+            {onRunRouteB ? (
+              <button
+                id="run-route-b-now-btn"
+                type="button"
+                disabled={isRunning}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRunRouteB();
+                }}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11.5px] font-semibold transition disabled:opacity-50 ${
+                  isGlassesViewport
+                    ? "border border-[#52a9ff]/60 bg-[#52a9ff]/20 text-[#93c5fd] hover:bg-[#52a9ff]/30"
+                    : "bg-violet-600 text-white shadow-xs hover:bg-violet-700"
+                }`}
+              >
+                {isRunning ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                {isRunning ? "路线 B 生成中…" : "立即用路线 B 生成"}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
         {renderCustomSlotBeforeSections && activeCustomSlot ? (
           <CustomSlotSandbox
             slot={activeCustomSlot}
+            telemetry={blueprint.customSlotTelemetry}
             state={state}
             liveData={liveData}
             accent={accent}
@@ -2781,6 +2826,8 @@ export function LiveUiRenderer({
             onPatchState={(patch) =>
               setState((prev) => ({ ...prev, ...patch }))
             }
+            onRetryRouteB={onRunRouteB}
+            isRunning={isRunning}
           />
         ) : null}
 
@@ -2879,6 +2926,7 @@ export function LiveUiRenderer({
               {showCustomSlotHere ? (
                 <CustomSlotSandbox
                   slot={activeCustomSlot}
+                  telemetry={blueprint.customSlotTelemetry}
                   state={state}
                   liveData={liveData}
                   accent={accent}
@@ -2887,6 +2935,8 @@ export function LiveUiRenderer({
                   onPatchState={(patch) =>
                     setState((prev) => ({ ...prev, ...patch }))
                   }
+                  onRetryRouteB={onRunRouteB}
+                  isRunning={isRunning}
                 />
               ) : null}
             </div>
@@ -2896,6 +2946,7 @@ export function LiveUiRenderer({
         {renderCustomSlotAtBottom && activeCustomSlot ? (
           <CustomSlotSandbox
             slot={activeCustomSlot}
+            telemetry={blueprint.customSlotTelemetry}
             state={state}
             liveData={liveData}
             accent={accent}
@@ -2904,6 +2955,8 @@ export function LiveUiRenderer({
             onPatchState={(patch) =>
               setState((prev) => ({ ...prev, ...patch }))
             }
+            onRetryRouteB={onRunRouteB}
+            isRunning={isRunning}
           />
         ) : null}
 

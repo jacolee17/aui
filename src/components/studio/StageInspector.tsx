@@ -23,7 +23,6 @@ import {
 import { WIDGET_CATALOG_MAP } from "@/lib/catalog/components";
 import { HARDWARE_SCENARIOS } from "@/lib/catalog/hardware";
 import { QUADRANT_SHELLS } from "@/lib/catalog/quadrants";
-import { resolveMockCustomSlot } from "@/lib/runtime/mock-custom-slots";
 import type { FusionRoute } from "@/lib/schemas/runtime";
 import type {
   IntegrityReport,
@@ -886,29 +885,64 @@ export function StageInspector({
             {/* Route B Right-Track Custom UI Code Agent Inspector */}
             {(() => {
               const activeRoute = fusionRoute ?? blueprint.fusionRoute ?? "route_a";
-              const effectiveCustomSlot =
-                activeRoute === "route_b"
-                  ? (blueprint.customSlot ??
-                    resolveMockCustomSlot(
-                      blueprint.prompt,
-                      blueprint.intent,
-                      blueprint.widgetPlan,
-                    ))
-                  : null;
-              if (!effectiveCustomSlot) return null;
+              if (activeRoute !== "route_b") return null;
+              const effectiveCustomSlot = blueprint.customSlot ?? null;
+              if (!effectiveCustomSlot) {
+                return (
+                  <div
+                    id="inspector-route-b-pending"
+                    className="rounded-lg border border-amber-200 bg-amber-50/75 p-3 text-[12px] text-amber-950"
+                  >
+                    <div className="flex items-center gap-1.5 font-semibold">
+                      <Sparkles className="h-4 w-4 text-amber-600" />
+                      右轨定制槽位代码 Agent（路线 B · 待运行）
+                    </div>
+                    <p className="mt-1 text-[11.5px] leading-relaxed text-amber-900">
+                      当前蓝图是在「路线 A · 25 标准组件」下生成的，尚未调用路线 B 定制视觉 Agent。请点击顶部「运行」或右侧画布中的「立即用路线 B 生成」触发并发定制代码生成。
+                    </p>
+                  </div>
+                );
+              }
+              const isSlotFallback = Boolean(
+                blueprint.customSlotTelemetry?.model &&
+                  /fallback/i.test(blueprint.customSlotTelemetry.model),
+              );
+              const isSlotLive =
+                blueprint.customSlotTelemetry?.provider === "ark" && !isSlotFallback;
               return (
                 <div
                   id="inspector-route-b-card"
-                  className="rounded-lg border border-violet-200 bg-violet-50/45 p-3"
+                  className={`rounded-lg border p-3 ${
+                    isSlotFallback
+                      ? "border-amber-200 bg-amber-50/55"
+                      : "border-violet-200 bg-violet-50/45"
+                  }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-violet-950">
                       <Sparkles className="h-4 w-4 text-violet-600" />
                       右轨定制槽位代码 Agent（路线 B · 隔离 iframe 沙箱）
                     </span>
-                    <span className="rounded-full border border-violet-300 bg-white px-2 py-0.5 font-mono text-[10px] text-violet-700">
-                      placement: {effectiveCustomSlot.placement}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                          isSlotLive
+                            ? "border-emerald-300 bg-emerald-50 text-emerald-700"
+                            : isSlotFallback
+                              ? "border-amber-300 bg-amber-100 text-amber-800"
+                              : "border-slate-200 bg-white text-slate-600"
+                        }`}
+                      >
+                        {isSlotLive
+                          ? "LLM 实时定制 ✓"
+                          : isSlotFallback
+                            ? "⚠️ 降级兜底"
+                            : "Mock 预设"}
+                      </span>
+                      <span className="rounded-full border border-violet-300 bg-white px-2 py-0.5 font-mono text-[10px] text-violet-700">
+                        placement: {effectiveCustomSlot.placement}
+                      </span>
+                    </div>
                   </div>
                   {blueprint.customSlotTelemetry ? (
                     <div className="mt-2">

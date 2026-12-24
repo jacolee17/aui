@@ -45,6 +45,7 @@ export interface ArkStructuredRequest<T> {
   baseUrl?: string;
   apiKey?: string;
   timeoutMs?: number;
+  maxTokens?: number;
   fetchImpl?: typeof fetch;
 }
 
@@ -72,6 +73,7 @@ interface ArkUsage {
 interface ArkChatResponse {
   choices?: Array<{
     message?: ArkChatMessage;
+    finish_reason?: string | null;
   }>;
   usage?: ArkUsage;
   error?: {
@@ -114,6 +116,7 @@ function buildRequestBody(args: {
   system: string;
   user: string;
   temperature: number;
+  maxTokens?: number;
   thinkingMode: ThinkingMode;
   reasoningEffort?: ReasoningEffort;
   useThinkingParams: boolean;
@@ -150,6 +153,10 @@ function buildRequestBody(args: {
           }
         : { type: "json_object" },
   };
+
+  if (typeof args.maxTokens === "number" && Number.isFinite(args.maxTokens) && args.maxTokens > 0) {
+    body.max_tokens = Math.round(args.maxTokens);
+  }
 
   if (args.useThinkingParams) {
     body.thinking = { type: args.thinkingMode };
@@ -209,6 +216,7 @@ export async function callArkStructured<T>(
   async function sendChat(userContent: string): Promise<{
     rawText: string;
     reasoningContent?: string;
+    finishReason?: string;
   }> {
     let attempts = 0;
     let transportRetries = 0;
@@ -219,6 +227,7 @@ export async function callArkStructured<T>(
         system: request.prompt.system,
         user: userContent,
         temperature,
+        maxTokens: request.maxTokens,
         thinkingMode: request.config.thinkingMode,
         reasoningEffort: request.config.reasoningEffort,
         useThinkingParams,
@@ -324,7 +333,10 @@ export async function callArkStructured<T>(
         }
       }
 
-      const msg = parsed.choices?.[0]?.message;
+      const choice = parsed.choices?.[0];
+      const msg = choice?.message;
+      const finishReason =
+        typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined;
       const content = msg?.content ?? "";
       const reasoningContent =
         typeof msg?.reasoning_content === "string" && msg.reasoning_content.trim()
@@ -339,7 +351,7 @@ export async function callArkStructured<T>(
         );
       }
 
-      return { rawText: content, reasoningContent };
+      return { rawText: content, reasoningContent, finishReason };
     }
 
     throw new ArkApiError("火山方舟兼容重试次数耗尽。", 502, "ARK_RETRY_EXHAUSTED");
@@ -377,11 +389,15 @@ export async function callArkStructured<T>(
 
   if (!validation.ok) {
     repairedByRetry = true;
+    const truncatedHint =
+      firstAttempt.finishReason === "length"
+        ? "\n注意：上一次输出因超过 token 上限被中途截断（finish_reason=length），请务必精简代码长度，避免大段注释与冗余重复元素。"
+        : "";
     const repairUserPrompt = `${request.prompt.user}
 
 ---
 你上一次的 JSON 输出未通过校验：
-${validation.reason}
+${validation.reason}${truncatedHint}
 
 上一次输出内容：
 \`\`\`json

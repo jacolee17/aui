@@ -1,36 +1,50 @@
 "use client";
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Code2, ShieldCheck, Sparkles } from "lucide-react";
+import { AlertTriangle, Code2, RefreshCw, ShieldCheck, Sparkles } from "lucide-react";
 import type { PreviewDeviceMode } from "@/lib/catalog/hardware";
 import {
   buildCustomSlotSrcDoc,
   validateCustomSlotCode,
 } from "@/lib/runtime/custom-slot-guard";
+import type { StageTelemetry } from "@/lib/schemas/pipeline";
 import type { CustomSlotPayload } from "@/lib/schemas/runtime";
 
 interface CustomSlotSandboxProps {
   slot: CustomSlotPayload;
+  telemetry?: StageTelemetry;
   state: Record<string, unknown>;
   liveData: Record<string, Record<string, unknown>>;
   accent: string;
   accentSoft: string;
   device: PreviewDeviceMode;
   onPatchState: (patch: Record<string, unknown>) => void;
+  onRetryRouteB?: () => void;
+  isRunning?: boolean;
 }
 
 export function CustomSlotSandbox({
   slot,
+  telemetry,
   state,
   liveData,
   accent,
   accentSoft,
   device,
   onPatchState,
+  onRetryRouteB,
+  isRunning,
 }: CustomSlotSandboxProps) {
   const slotId = useId();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const isGlasses = device === "glasses";
+
+  const isFallback = Boolean(telemetry?.model && /fallback/i.test(telemetry.model));
+  const isLiveLlm = telemetry?.provider === "ark" && !isFallback;
+  const fallbackReason = isFallback
+    ? telemetry?.model.match(/fallback:\s*(.+?)\)?$/i)?.[1]?.trim() || "生成超时或校验未通过"
+    : null;
+  const sourceKind = isLiveLlm ? "llm" : isFallback ? "fallback" : "mock";
 
   const effectiveAccent = isGlasses ? "#52a9ff" : accent;
   const effectiveAccentSoft = isGlasses ? "rgba(82, 169, 255, 0.22)" : accentSoft;
@@ -218,12 +232,15 @@ export function CustomSlotSandbox({
     <div
       id="route-b-custom-slot-card"
       data-route-b-slot="active"
+      data-route-b-source={sourceKind}
       data-route-b-ready={ready ? "true" : "false"}
       onClick={(e) => e.stopPropagation()}
       className={`overflow-hidden border transition-all ${
         isGlasses
           ? "rounded-2xl border-white/15 bg-[#000000]"
-          : "rounded-xl border-[var(--accent-cobalt-border)] bg-white shadow-xs"
+          : isFallback
+            ? "rounded-xl border-amber-300 bg-white shadow-xs"
+            : "rounded-xl border-[var(--accent-cobalt-border)] bg-white shadow-xs"
       }`}
     >
       {/* Header strip */}
@@ -231,20 +248,30 @@ export function CustomSlotSandbox({
         className={`flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2 ${
           isGlasses
             ? "border-white/15 bg-[#14171d] text-[#edf2f7]"
-            : "border-[var(--border-hairline)] bg-[var(--accent-cobalt-soft)]/55 text-[var(--ink-primary)]"
+            : isFallback
+              ? "border-amber-200 bg-amber-50/70 text-[var(--ink-primary)]"
+              : "border-[var(--border-hairline)] bg-[var(--accent-cobalt-soft)]/55 text-[var(--ink-primary)]"
         }`}
       >
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
             <span
               className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                isGlasses
-                  ? "bg-[#52a9ff]/20 text-[#93c5fd]"
-                  : "bg-[var(--accent-cobalt)] text-white"
+                isFallback
+                  ? isGlasses
+                    ? "bg-amber-400/20 text-amber-300"
+                    : "bg-amber-500 text-white"
+                  : isGlasses
+                    ? "bg-[#52a9ff]/20 text-[#93c5fd]"
+                    : "bg-[var(--accent-cobalt)] text-white"
               }`}
             >
               <Sparkles className="h-2.5 w-2.5" />
-              路线 B · 定制槽位
+              {isLiveLlm
+                ? `路线 B · LLM 定制 ✓${telemetry?.latencyMs ? ` (${(telemetry.latencyMs / 1000).toFixed(1)}s)` : ""}`
+                : isFallback
+                  ? "路线 B · 降级兜底"
+                  : "路线 B · 本地 Mock 槽位"}
             </span>
             <span className="truncate text-[12.5px] font-semibold">
               {slot.title}
@@ -290,6 +317,37 @@ export function CustomSlotSandbox({
           </button>
         </div>
       </div>
+
+      {isFallback ? (
+        <div
+          id="route-b-fallback-banner"
+          className={`flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2 text-[11px] ${
+            isGlasses
+              ? "border-white/10 bg-[#1a1710] text-amber-300"
+              : "border-amber-200 bg-amber-50/90 text-amber-900"
+          }`}
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            本次 LLM 定制代码生成未通过（{fallbackReason}），已自动回退为本地数据驱动仪表
+          </span>
+          {onRetryRouteB ? (
+            <button
+              id="retry-route-b-btn"
+              type="button"
+              disabled={isRunning}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRetryRouteB();
+              }}
+              className="inline-flex items-center gap-1 rounded-md border border-amber-400/70 bg-amber-500/15 px-2.5 py-1 text-[10.5px] font-semibold transition hover:bg-amber-500/25 disabled:opacity-50"
+            >
+              <RefreshCw className="h-3 w-3" />
+              重试路线 B
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* Sandboxed iframe (strictly allow-scripts ONLY; no allow-same-origin) */}
       <div className="p-2.5">
