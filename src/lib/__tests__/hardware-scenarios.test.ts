@@ -1,7 +1,12 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  GLASSES_BG_SCENES,
+  GLASSES_BLEND_MODES,
   HARDWARE_SCENARIO_IDS,
   HARDWARE_SCENARIOS,
+  detectGlassesBgScene,
 } from "@/lib/catalog/hardware";
 import { zodToStrictJsonSchema } from "@/lib/schemas/json-schema";
 import { runPipeline } from "@/lib/pipeline/orchestrator";
@@ -214,5 +219,21 @@ describe("Hardware scenarios — Phase 1 reasoning & constraints", () => {
     expect(
       report.warnings.some((w) => w.code === "QUADRANT_WIDGET_BUDGET"),
     ).toBe(true);
+  });
+
+  it("auto-selects contextual POV photos for Meta Display optical blend HUD and ships all backdrop assets", () => {
+    expect(detectGlassesBgScene("戴着眼镜拍超市货架上的燕麦饮品配料表")).toBe("shelf");
+    expect(detectGlassesBgScene("我要准备烤羊肉，不确定准备多少料")).toBe("grill");
+    expect(detectGlassesBgScene("北京元旦天气")).toBe("street");
+
+    expect(GLASSES_BLEND_MODES).toContain("screen");
+    expect(GLASSES_BLEND_MODES).toContain("plus-lighter");
+
+    for (const id of ["street", "shelf", "grill"] as const) {
+      const url = GLASSES_BG_SCENES[id].imageUrl;
+      expect(url).toBeTruthy();
+      const absPath = path.join(process.cwd(), "public", url!.replace(/^\//, ""));
+      expect(existsSync(absPath), `missing backdrop image: ${absPath}`).toBe(true);
+    }
   });
 });

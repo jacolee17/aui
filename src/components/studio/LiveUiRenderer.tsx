@@ -1,6 +1,6 @@
 "use client";
 
-import { Component, type ReactNode, useEffect, useMemo, useState } from "react";
+import { Component, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -31,6 +31,8 @@ import {
   PanelBottomOpen,
   ScanLine,
   X,
+  Eye,
+  Upload,
 } from "lucide-react";
 import { InteractiveMap2D } from "@/components/studio/InteractiveMap2D";
 import { CustomSlotSandbox } from "@/components/studio/CustomSlotSandbox";
@@ -49,7 +51,14 @@ import type {
 } from "@/lib/runtime/map-projection";
 import type { FusionRoute } from "@/lib/schemas/runtime";
 import {
+  GLASSES_BG_SCENES,
+  GLASSES_BG_SCENE_IDS,
+  GLASSES_BLEND_MODES,
+  GLASSES_BLEND_MODE_LABELS,
   HARDWARE_SCENARIOS,
+  detectGlassesBgScene,
+  type GlassesBgSceneId,
+  type GlassesBlendMode,
   type PreviewDeviceMode,
 } from "@/lib/catalog/hardware";
 import { QUADRANT_SHELLS } from "@/lib/catalog/quadrants";
@@ -235,6 +244,34 @@ export function LiveUiRenderer({
   const [failedImgUrls, setFailedImgUrls] = useState<Record<string, boolean>>({});
   const [resetNotice, setResetNotice] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
+
+  const defaultGlassesScene = useMemo(
+    () => detectGlassesBgScene(blueprint.prompt, blueprint.intent.taskTitle),
+    [blueprint.prompt, blueprint.intent.taskTitle],
+  );
+  const [glassesScene, setGlassesScene] = useState<GlassesBgSceneId | "custom">(
+    defaultGlassesScene,
+  );
+  const [customGlassesBgUrl, setCustomGlassesBgUrl] = useState<string | null>(null);
+  const [glassesBlendMode, setGlassesBlendMode] =
+    useState<GlassesBlendMode>("screen");
+  const [glassesBlurPx, setGlassesBlurPx] = useState<number>(8);
+  const [glassesBrightness, setGlassesBrightness] = useState<number>(52);
+  const customBgInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (customGlassesBgUrl) {
+        URL.revokeObjectURL(customGlassesBgUrl);
+      }
+    };
+  }, [customGlassesBgUrl]);
+
+  const activeGlassesBgUrl =
+    glassesScene === "custom"
+      ? customGlassesBgUrl
+      : GLASSES_BG_SCENES[glassesScene].imageUrl;
+  const hasGlassesPhoto = Boolean(activeGlassesBgUrl);
 
   useEffect(() => {
     if (!activeSheet) return;
@@ -2669,83 +2706,263 @@ export function LiveUiRenderer({
         </div>
       ) : null}
 
+      {/* Meta Ray-Ban Display Optical Waveguide Simulator Controls */}
+      {isGlassesViewport ? (
+        <div
+          id="glasses-optical-controls"
+          className="mx-auto flex w-full max-w-[480px] flex-col gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-3 py-2.5 text-[11px]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink-primary)]">
+              <Eye className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" />
+              光学波导实景模拟
+            </span>
+            <div className="flex flex-wrap items-center gap-1">
+              {GLASSES_BG_SCENE_IDS.map((sceneId) => {
+                const sc = GLASSES_BG_SCENES[sceneId];
+                const active = glassesScene === sceneId;
+                return (
+                  <button
+                    key={sceneId}
+                    id={`glasses-scene-${sceneId}-btn`}
+                    type="button"
+                    onClick={() => setGlassesScene(sceneId)}
+                    title={sc.caption}
+                    className={`rounded-md border px-2 py-0.5 text-[10.5px] font-medium transition ${
+                      active
+                        ? "border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]"
+                        : "border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)] hover:border-[var(--border-strong)]"
+                    }`}
+                  >
+                    {sc.labelZh}
+                  </button>
+                );
+              })}
+              <input
+                ref={customBgInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const nextUrl = URL.createObjectURL(file);
+                  setCustomGlassesBgUrl(nextUrl);
+                  setGlassesScene("custom");
+                  e.target.value = "";
+                }}
+              />
+              <button
+                id="glasses-scene-upload-btn"
+                type="button"
+                onClick={() => customBgInputRef.current?.click()}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-medium transition ${
+                  glassesScene === "custom"
+                    ? "border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]"
+                    : "border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)] hover:border-[var(--border-strong)]"
+                }`}
+              >
+                <Upload className="h-2.5 w-2.5" />
+                自定义图
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-[var(--border-hairline)] pt-2">
+            <label className="inline-flex items-center gap-1.5 text-[10.5px] text-[var(--ink-secondary)]">
+              <span>混合:</span>
+              <select
+                id="glasses-blend-select"
+                value={glassesBlendMode}
+                onChange={(e) =>
+                  setGlassesBlendMode(e.target.value as GlassesBlendMode)
+                }
+                disabled={!hasGlassesPhoto}
+                className="rounded border border-[var(--border-strong)] bg-white px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ink-primary)] disabled:opacity-45"
+              >
+                {GLASSES_BLEND_MODES.map((m) => (
+                  <option key={m} value={m}>
+                    {GLASSES_BLEND_MODE_LABELS[m]}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="inline-flex items-center gap-1.5 text-[10.5px] text-[var(--ink-secondary)]">
+              <span>模糊</span>
+              <input
+                id="glasses-blur-slider"
+                type="range"
+                min={0}
+                max={20}
+                step={1}
+                value={glassesBlurPx}
+                disabled={!hasGlassesPhoto}
+                onChange={(e) => setGlassesBlurPx(Number(e.target.value))}
+                className="h-1.5 w-16 cursor-pointer accent-[var(--accent-cobalt)] disabled:opacity-40"
+              />
+              <span className="w-7 font-mono text-[10px] tabular-nums text-[var(--ink-muted)]">
+                {glassesBlurPx}px
+              </span>
+            </label>
+
+            <label className="inline-flex items-center gap-1.5 text-[10.5px] text-[var(--ink-secondary)]">
+              <span>环境光</span>
+              <input
+                id="glasses-brightness-slider"
+                type="range"
+                min={25}
+                max={85}
+                step={1}
+                value={glassesBrightness}
+                disabled={!hasGlassesPhoto}
+                onChange={(e) => setGlassesBrightness(Number(e.target.value))}
+                className="h-1.5 w-16 cursor-pointer accent-[var(--accent-cobalt)] disabled:opacity-40"
+              />
+              <span className="w-7 font-mono text-[10px] tabular-nums text-[var(--ink-muted)]">
+                {glassesBrightness}%
+              </span>
+            </label>
+          </div>
+        </div>
+      ) : null}
+
       {/* Live UI Artboard */}
       <div
-        id={
+        id={isGlassesViewport ? "glasses-lens-stage" : undefined}
+        style={isGlassesViewport ? { isolation: "isolate" } : undefined}
+        className={
           isGlassesViewport
-            ? "glasses-hud-frame"
-            : device === "mobile"
-              ? "iphone-18-pro-frame"
-              : undefined
+            ? "relative mx-auto w-full max-w-[480px] overflow-hidden rounded-[28px] border border-neutral-800 bg-black shadow-[0_18px_46px_rgba(15,23,42,0.34)]"
+            : "w-full"
         }
-        onKeyDown={
-          isGlassesViewport
-            ? (e) => {
-                if (
-                  e.key !== "ArrowDown" &&
-                  e.key !== "ArrowUp" &&
-                  e.key !== "ArrowRight" &&
-                  e.key !== "ArrowLeft"
-                ) {
-                  return;
-                }
-                const target = e.target as HTMLElement | null;
-                if (
-                  target &&
-                  target.tagName === "INPUT" &&
-                  (e.key === "ArrowLeft" || e.key === "ArrowRight")
-                ) {
-                  return;
-                }
-                const container = e.currentTarget;
-                const focusables = Array.from(
-                  container.querySelectorAll<HTMLElement>(
-                    'button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]',
-                  ),
-                ).filter((el) => el.offsetParent !== null);
-                if (focusables.length === 0) return;
-                e.preventDefault();
-                const currentIdx = target ? focusables.indexOf(target) : -1;
-                const delta =
-                  e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1;
-                const nextIdx =
-                  currentIdx === -1
-                    ? 0
-                    : (currentIdx + delta + focusables.length) %
-                      focusables.length;
-                focusables[nextIdx]?.focus();
-              }
-            : undefined
-        }
-        className={`mx-auto flex w-full flex-col transition-all duration-200 ${
-          isGlassesViewport
-            ? "meta-display-hud max-w-[480px] rounded-[26px] border border-white/20 bg-black p-4 text-[14px]"
-            : device === "mobile"
-              ? "max-w-[396px] rounded-[30px] border-2 border-neutral-800/85 bg-white p-3.5 shadow-[0_12px_28px_rgba(23,23,23,0.12)]"
-              : isInlineCard
-                ? "max-w-[520px] rounded-2xl border border-[var(--border-strong)] bg-white p-4 shadow-sm"
-                : "w-full"
-        } ${
-          isGlassesViewport
-            ? "gap-3"
-            : blueprint.polish.density === "spacious"
-              ? "gap-4"
-              : "gap-3"
-        }`}
       >
-        {isGlassesViewport ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/15 bg-[#14171d] px-3.5 py-2 text-[12px] text-[#edf2f7]">
-            <span className="inline-flex items-center gap-1.5 font-medium">
-              <span className="h-2 w-2 rounded-full bg-[#52a9ff]" />
-              <Camera className="h-3.5 w-3.5 text-[#52a9ff]" />
-              Meta Display · 600×600 加色光学 HUD
-            </span>
-            <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[#a7b3c2]">
-              <Mic className="h-3 w-3 text-[#52a9ff]" />
-              ↑↓←→ 焦点 · Enter 捏合
-            </span>
-          </div>
-        ) : device === "mobile" ? (
+        {isGlassesViewport && hasGlassesPhoto && activeGlassesBgUrl ? (
+          <>
+            <div
+              id="glasses-bg-photo"
+              aria-hidden="true"
+              className="pointer-events-none absolute -inset-6 z-0 select-none overflow-hidden"
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={activeGlassesBgUrl}
+                alt=""
+                className="h-full w-full object-cover transition-[filter] duration-150"
+                style={{
+                  filter: `blur(${glassesBlurPx}px) brightness(${glassesBrightness / 100}) saturate(1.06)`,
+                  transform: "scale(1.06)",
+                }}
+              />
+            </div>
+            <div
+              id="glasses-lens-vignette"
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-[1]"
+              style={{
+                background:
+                  "radial-gradient(ellipse at 50% 42%, rgba(0,0,0,0.04) 0%, rgba(4,10,20,0.28) 72%, rgba(0,0,0,0.58) 100%)",
+                boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.14)",
+              }}
+            />
+          </>
+        ) : null}
+
+        <div
+          id={
+            isGlassesViewport
+              ? "glasses-hud-frame"
+              : device === "mobile"
+                ? "iphone-18-pro-frame"
+                : undefined
+          }
+          data-optical-blend={
+            isGlassesViewport
+              ? hasGlassesPhoto
+                ? glassesBlendMode
+                : "none"
+              : undefined
+          }
+          data-optical-scene={isGlassesViewport ? glassesScene : undefined}
+          style={
+            isGlassesViewport && hasGlassesPhoto
+              ? { mixBlendMode: glassesBlendMode }
+              : undefined
+          }
+          onKeyDown={
+            isGlassesViewport
+              ? (e) => {
+                  if (
+                    e.key !== "ArrowDown" &&
+                    e.key !== "ArrowUp" &&
+                    e.key !== "ArrowRight" &&
+                    e.key !== "ArrowLeft"
+                  ) {
+                    return;
+                  }
+                  const target = e.target as HTMLElement | null;
+                  if (
+                    target &&
+                    target.tagName === "INPUT" &&
+                    (e.key === "ArrowLeft" || e.key === "ArrowRight")
+                  ) {
+                    return;
+                  }
+                  const container = e.currentTarget;
+                  const focusables = Array.from(
+                    container.querySelectorAll<HTMLElement>(
+                      'button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]',
+                    ),
+                  ).filter((el) => el.offsetParent !== null);
+                  if (focusables.length === 0) return;
+                  e.preventDefault();
+                  const currentIdx = target ? focusables.indexOf(target) : -1;
+                  const delta =
+                    e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1;
+                  const nextIdx =
+                    currentIdx === -1
+                      ? 0
+                      : (currentIdx + delta + focusables.length) %
+                        focusables.length;
+                  focusables[nextIdx]?.focus();
+                }
+              : undefined
+          }
+          className={`mx-auto flex w-full flex-col transition-all duration-200 ${
+            isGlassesViewport
+              ? `meta-display-hud relative z-[2] p-4 text-[14px] ${
+                  hasGlassesPhoto ? "bg-transparent" : "bg-black"
+                } ${
+                  hasGlassesPhoto && glassesBlendMode !== "normal"
+                    ? "meta-optical-blend"
+                    : ""
+                }`
+              : device === "mobile"
+                ? "max-w-[396px] rounded-[30px] border-2 border-neutral-800/85 bg-white p-3.5 shadow-[0_12px_28px_rgba(23,23,23,0.12)]"
+                : isInlineCard
+                  ? "max-w-[520px] rounded-2xl border border-[var(--border-strong)] bg-white p-4 shadow-sm"
+                  : "w-full"
+          } ${
+            isGlassesViewport
+              ? "gap-3"
+              : blueprint.polish.density === "spacious"
+                ? "gap-4"
+                : "gap-3"
+          }`}
+        >
+          {isGlassesViewport ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/15 bg-[#14171d] px-3.5 py-2 text-[12px] text-[#edf2f7]">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <span className="h-2 w-2 rounded-full bg-[#52a9ff]" />
+                <Camera className="h-3.5 w-3.5 text-[#52a9ff]" />
+                Meta Display · 600×600 加色光学 HUD
+              </span>
+              <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[#a7b3c2]">
+                <Mic className="h-3 w-3 text-[#52a9ff]" />
+                ↑↓←→ 焦点 · Enter 捏合
+              </span>
+            </div>
+          ) : device === "mobile" ? (
           <div className="mb-0.5 flex items-center justify-between gap-2 px-1 pt-0.5 text-[10px]">
             <span className="font-mono font-semibold text-[var(--ink-secondary)]">
               9:41
@@ -2962,7 +3179,11 @@ export function LiveUiRenderer({
 
         {isGlassesViewport ? (
           <div className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/15 bg-[#14171d] px-3.5 py-2 font-mono text-[11px] text-[#a7b3c2]">
-            <span>黑底=透明 · 深灰容器 · Noto Sans ≥16px · 系统 Back 返回</span>
+            <span>
+              {hasGlassesPhoto
+                ? `光学混合 ${glassesBlendMode} · 模糊 ${glassesBlurPx}px · 黑底=全透明 · Noto Sans`
+                : "纯黑光机直出 · 黑底=透明 · 深灰容器 · Noto Sans ≥16px"}
+            </span>
             <span className="text-[#edf2f7]">
               HUD {blueprint.widgetPlan.widgets.length}/4 · 20° FOV
             </span>
@@ -2976,6 +3197,7 @@ export function LiveUiRenderer({
             <div className="h-1 w-24 rounded-full bg-neutral-900/80" />
           </div>
         ) : null}
+        </div>
       </div>
 
       {activeSheet ? (

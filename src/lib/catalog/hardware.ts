@@ -200,3 +200,72 @@ export function getDefaultHardwareAdaptation(
     quadrantShiftNote: "默认桌面画布，按标准效率×内容二维阈值自由路由四象限",
   };
 }
+
+export const GLASSES_BG_SCENE_IDS = ["street", "shelf", "grill", "none"] as const;
+export type GlassesBgSceneId = (typeof GLASSES_BG_SCENE_IDS)[number];
+
+export interface GlassesBgSceneSpec {
+  id: GlassesBgSceneId;
+  labelZh: string;
+  imageUrl: string | null;
+  caption: string;
+}
+
+export const GLASSES_BG_SCENES: Record<GlassesBgSceneId, GlassesBgSceneSpec> = {
+  street: {
+    id: "street",
+    labelZh: "城市街景",
+    imageUrl: "/glasses-bg/street.jpg",
+    caption: "傍晚冬日步行街实景（适配天气 / 导航 / 探店）",
+  },
+  shelf: {
+    id: "shelf",
+    labelZh: "超市货架",
+    imageUrl: "/glasses-bg/shelf.jpg",
+    caption: "冷柜饮品货架第一视角（适配 RGB 识物 / 配料对比）",
+  },
+  grill: {
+    id: "grill",
+    labelZh: "户外料理",
+    imageUrl: "/glasses-bg/grill.jpg",
+    caption: "暮色炭烤备料台第一视角（适配烹饪 / 烤羊肉 / 饮食）",
+  },
+  none: {
+    id: "none",
+    labelZh: "纯黑光机",
+    imageUrl: null,
+    caption: "纯黑 #000000 原始光机直出（关闭实景底图）",
+  },
+};
+
+export const GLASSES_BLEND_MODES = [
+  "screen",
+  "plus-lighter",
+  "lighten",
+  "normal",
+] as const;
+export type GlassesBlendMode = (typeof GLASSES_BLEND_MODES)[number];
+
+export const GLASSES_BLEND_MODE_LABELS: Record<GlassesBlendMode, string> = {
+  screen: "screen（波导默认）",
+  "plus-lighter": "plus-lighter（强光加色）",
+  lighten: "lighten（取亮）",
+  normal: "normal（对比关闭）",
+};
+
+/**
+ * Picks the most contextually fitting first-person POV real-world photo for Meta Ray-Ban Display HUD preview.
+ */
+export function detectGlassesBgScene(
+  prompt: string,
+  taskTitle = "",
+): Exclude<GlassesBgSceneId, "none"> {
+  const text = `${prompt} ${taskTitle}`;
+  if (/货架|超市|配料|饮品|饮料|商品|燕麦|奶茶|购物|价签|包装|扫码|店里|便利店/.test(text)) {
+    return "shelf";
+  }
+  if (/烤|羊肉|厨房|做饭|菜谱|食材|减脂餐|料理|煎|煮|露营|火锅|烧烤|备料/.test(text)) {
+    return "grill";
+  }
+  return "street";
+}

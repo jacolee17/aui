@@ -140,3 +140,17 @@ body {
   box-shadow: 0 0 0 4px rgba(82, 169, 255, 0.28) !important;
 }
 
+/* Additive optical waveguide bloom when composited over a real-world blurred photo via screen / plus-lighter */
+.meta-display-hud.meta-optical-blend {
+  --border-hairline: rgba(255, 255, 255, 0.2);
+  --border-strong: rgba(255, 255, 255, 0.34);
+  --ink-primary: #f5f9ff;
+  --ink-secondary: #cbd5e1;
+  --ink-muted: #9eb0c7;
+  text-shadow: 0 0 10px rgba(82, 169, 255, 0.18);
+}
+
+.meta-display-hud.meta-optical-blend svg {
+  filter: drop-shadow(0 0 4px rgba(82, 169, 255, 0.22));
+}
+
