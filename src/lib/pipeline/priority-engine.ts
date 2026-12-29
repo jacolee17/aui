@@ -23,6 +23,8 @@ export interface WidgetPriorityMeta {
   isP1ControlDriver?: boolean;
   /** IDs of P1 display widgets directly driven by this control */
   drivesP1WidgetIds?: string[];
+  /** IDs of ALL non-header display widgets directly driven by this control (for HIG proximity & docking) */
+  drivesWidgetIds?: string[];
 }
 
 const SECTION_ROLE_ORDER: Record<
@@ -289,6 +291,169 @@ export function computeP1ControlDriverMap(
 }
 
 /**
+ * Maps every interactive control widget (`segmented_toggle`, `tab_switcher`, `filter_bar`,
+ * `stepper_toggle_group`, `parameter_slider`, `date_time_picker`, `form_group`) to ALL
+ * non-header display widgets whose `readsState` overlaps the control's `writesState`.
+ * Used for Apple HIG Control-to-Target Proximity ordering and Docked Segmented Controls.
+ */
+export function computeControlTargetMap(
+  widgetPlan: WidgetPlanResult,
+  layoutPlan: LayoutPlanResult,
+): Map<string, string[]> {
+  const widgetMap = new Map(widgetPlan.widgets.map((w) => [w.id, w]));
+  const readersByStateKey = new Map<string, string[]>();
+
+  // Preserve visual section/slot reading order when recording driven targets
+  for (const sec of layoutPlan.sections) {
+    for (const slot of sec.slots) {
+      const w = widgetMap.get(slot.widgetId);
+      if (
+        !w ||
+        w.componentType === "header_summary" ||
+        w.interactionRole !== "display"
+      ) {
+        continue;
+      }
+      for (const key of w.readsState) {
+        const list = readersByStateKey.get(key) ?? [];
+        if (!list.includes(w.id)) {
+          list.push(w.id);
+          readersByStateKey.set(key, list);
+        }
+      }
+    }
+  }
+
+  const targetMap = new Map<string, string[]>();
+  for (const w of widgetPlan.widgets) {
+    if (
+      !P1_DRIVER_CONTROL_TYPES.has(w.componentType) ||
+      w.writesState.length === 0
+    ) {
+      continue;
+    }
+    const driven: string[] = [];
+    for (const key of w.writesState) {
+      const readers = readersByStateKey.get(key);
+      if (!readers) continue;
+      for (const readerId of readers) {
+        if (readerId !== w.id && !driven.includes(readerId)) {
+          driven.push(readerId);
+        }
+      }
+    }
+    if (driven.length > 0) {
+      targetMap.set(w.id, driven);
+    }
+  }
+
+  return targetMap;
+}
+
+/**
+ * Apple HIG Proximity Ordering (Segmented Controls / Toggles / Scope Bars):
+ * Within each contiguous same-tier band (preserving strict P1 -> P2 -> P3 monotonicity),
+ * anchors any single-widget control immediately ABOVE the first display widget it drives
+ * in that band, so a toggle/filter never appears below or separated from its target view.
+ */
+function applyControlTargetProximityOrder<T>(
+  items: T[],
+  getWidgetIds: (item: T) => string[],
+  getTier: (item: T) => PriorityTier,
+  widgetMap: Map<string, WidgetSpec>,
+  controlTargetMap: Map<string, string[]>,
+  options?: { preserveP1BandOrder?: boolean },
+): T[] {
+  if (items.length <= 1) return items;
+
+  // Partition into contiguous same-tier bands so P1 -> P2 -> P3 order can never break
+  const bands: Array<{ tier: PriorityTier; entries: T[] }> = [];
+  for (const item of items) {
+    const tier = getTier(item);
+    const last = bands[bands.length - 1];
+    if (last && last.tier === tier) {
+      last.entries.push(item);
+    } else {
+      bands.push({ tier, entries: [item] });
+    }
+  }
+
+  const result: T[] = [];
+  for (const band of bands) {
+    if (
+      band.entries.length <= 1 ||
+      (options?.preserveP1BandOrder && band.tier === "P1")
+    ) {
+      result.push(...band.entries);
+      continue;
+    }
+
+    const widgetIdsInBand = new Set<string>();
+    for (const entry of band.entries) {
+      for (const id of getWidgetIds(entry)) widgetIdsInBand.add(id);
+    }
+
+    // Identify single-widget control items whose driven targets live inside this same band
+    const movableControls: Array<{
+      entry: T;
+      controlId: string;
+      inBandTargetIds: Set<string>;
+    }> = [];
+    const baseEntries: T[] = [];
+
+    for (const entry of band.entries) {
+      const ids = getWidgetIds(entry);
+      if (ids.length === 1) {
+        const w = widgetMap.get(ids[0]);
+        const targets = w ? controlTargetMap.get(w.id) : undefined;
+        if (w && P1_DRIVER_CONTROL_TYPES.has(w.componentType) && targets) {
+          const inBandTargets = targets.filter((tid) => widgetIdsInBand.has(tid));
+          if (inBandTargets.length > 0) {
+            movableControls.push({
+              entry,
+              controlId: w.id,
+              inBandTargetIds: new Set(inBandTargets),
+            });
+            continue;
+          }
+        }
+      }
+      baseEntries.push(entry);
+    }
+
+    if (movableControls.length === 0) {
+      result.push(...band.entries);
+      continue;
+    }
+
+    // Re-insert each movable control immediately BEFORE the first base entry containing any of its targets
+    const placedControls = new Set<string>();
+    const orderedBand: T[] = [];
+    for (const baseEntry of baseEntries) {
+      const baseIds = getWidgetIds(baseEntry);
+      for (const ctrl of movableControls) {
+        if (placedControls.has(ctrl.controlId)) continue;
+        if (baseIds.some((id) => ctrl.inBandTargetIds.has(id))) {
+          orderedBand.push(ctrl.entry);
+          placedControls.add(ctrl.controlId);
+        }
+      }
+      orderedBand.push(baseEntry);
+    }
+    // Append any unplaced control safely (defensive fallback)
+    for (const ctrl of movableControls) {
+      if (!placedControls.has(ctrl.controlId)) {
+        orderedBand.push(ctrl.entry);
+      }
+    }
+
+    result.push(...orderedBand);
+  }
+
+  return result;
+}
+
+/**
  * Single source of truth for P1 / P2 / P3 priority tier classification,
  * shared by BOTH `enforceUniversalPriorityLayout` (sort order) and `computeWidgetPriorityMap` (UI badges)
  * so P3 can NEVER sort ahead of P2, and P2 can NEVER sort ahead of P1.
@@ -432,9 +597,10 @@ export function enforceUniversalPriorityLayout(
   const quadrant = intent.quadrantAssessment.quadrant;
   const widgetMap = new Map(widgetPlan.widgets.map((w) => [w.id, w]));
   const p1DriverMap = computeP1ControlDriverMap(widgetPlan, layoutPlan);
+  const controlTargetMap = computeControlTargetMap(widgetPlan, layoutPlan);
 
   // 1. Optical HUDs: Glance-first strictly tier-monotonic priority-sorted single column
-  //    (header -> P1 verdict/KPI/ring -> promoted P1 control driver -> P2 views -> P3)
+  //    (header -> P1 verdict/KPI/ring -> promoted P1 control driver -> P2 [control-above-target] -> P3)
   if (isOpticalHudHardware(hardware)) {
     const allSlots = layoutPlan.sections.flatMap((s) =>
       s.slots.map((slot) => ({ slot, role: s.role })),
@@ -445,7 +611,7 @@ export function enforceUniversalPriorityLayout(
       seen.add(slot.widgetId);
       return true;
     });
-    const sortedSlots = uniqueSlots
+    const rankedHudSlots = uniqueSlots
       .map(({ slot, role }, idx) => {
         const w = widgetMap.get(slot.widgetId)!;
         const drivenP1 = p1DriverMap.get(w.id);
@@ -458,6 +624,7 @@ export function enforceUniversalPriorityLayout(
         return {
           slot,
           idx,
+          tier,
           tierOrder: TIER_SORT_ORDER[tier],
           score: getContextualWidgetPriorityScore(
             w,
@@ -470,8 +637,22 @@ export function enforceUniversalPriorityLayout(
       .sort(
         (a, b) =>
           a.tierOrder - b.tierOrder || a.score - b.score || a.idx - b.idx,
-      )
-      .map(({ slot }) => ({ ...slot, colSpan: 12 }));
+      );
+
+    // Apply Apple HIG control-to-target proximity inside P2 band while preserving glance-first P1 HUD order
+    const proximityHudSlots = applyControlTargetProximityOrder(
+      rankedHudSlots,
+      (entry) => [entry.slot.widgetId],
+      (entry) => entry.tier,
+      widgetMap,
+      controlTargetMap,
+      { preserveP1BandOrder: true },
+    );
+
+    const sortedSlots = proximityHudSlots.map(({ slot }) => ({
+      ...slot,
+      colSpan: 12,
+    }));
 
     return {
       ...layoutPlan,
@@ -727,8 +908,67 @@ export function enforceUniversalPriorityLayout(
     return ra - rb || a.origIdx - b.origIdx;
   });
 
-  // Within each section, group slots into intact 12-col rows and sort rows vertically by `(bestTierOrder, bestScore)`
-  const sortedSections = nonEmptySections.map(({ sec, remaining }) => {
+  // Apple HIG Proximity across section boundary:
+  // If a `controls` section holds a local P2 single-widget toggle/tab/filter whose driven targets
+  // all live inside `primary_workspace` behind unrelated P2 widgets, move that control into
+  // `primary_workspace` so proximity ordering anchors it immediately above its controlled view.
+  const primarySectionEntry = nonEmptySections.find(
+    (e) => e.sec.role === "primary_workspace",
+  );
+  if (primarySectionEntry) {
+    const primaryIds = new Set(primarySectionEntry.remaining.map((s) => s.widgetId));
+    const firstPrimaryWidgetId = primarySectionEntry.remaining[0]?.widgetId;
+    const localRelocatableTypes = new Set<WidgetType>([
+      "segmented_toggle",
+      "tab_switcher",
+      "filter_bar",
+    ]);
+
+    for (const entry of nonEmptySections) {
+      if (entry.sec.role !== "controls") continue;
+      const norm = isSmartphone
+        ? entry.remaining.map((s) => ({ ...s, colSpan: 12 }))
+        : entry.remaining;
+      const kept: LayoutSlot[] = [];
+      for (const row of groupSlotsIntoRows(norm)) {
+        if (row.length === 1) {
+          const slot = row[0];
+          const w = widgetMap.get(slot.widgetId);
+          const targets = w ? controlTargetMap.get(w.id) : undefined;
+          const isP1 = w
+            ? classifyWidgetPriorityTier(
+                w,
+                "controls",
+                slot.emphasis,
+                p1DriverMap.get(w.id),
+              ).tier === "P1"
+            : false;
+          if (
+            w &&
+            !isP1 &&
+            localRelocatableTypes.has(w.componentType) &&
+            targets &&
+            targets.length > 0 &&
+            targets.every((tid) => primaryIds.has(tid)) &&
+            !targets.includes(firstPrimaryWidgetId ?? "")
+          ) {
+            primarySectionEntry.remaining.push({ ...slot, colSpan: 12 });
+            continue;
+          }
+        }
+        kept.push(...row);
+      }
+      entry.remaining = kept;
+    }
+  }
+
+  const finalSectionsInput = nonEmptySections.filter(
+    (e) => e.remaining.length > 0,
+  );
+
+  // Within each section, group slots into intact 12-col rows, sort vertically by `(bestTierOrder, bestScore)`,
+  // and apply Apple HIG control-to-target proximity inside each same-tier band.
+  const sortedSections = finalSectionsInput.map(({ sec, remaining }) => {
     const normalizedSlots = isSmartphone
       ? remaining.map((slot) => ({ ...slot, colSpan: 12 }))
       : remaining;
@@ -764,10 +1004,23 @@ export function enforceUniversalPriorityLayout(
         a.rowIdx - b.rowIdx,
     );
 
+    const proximityRows = applyControlTargetProximityOrder(
+      rankedRows,
+      (entry) => entry.row.map((s) => s.widgetId),
+      (entry) =>
+        entry.bestTierOrder === 0
+          ? "P1"
+          : entry.bestTierOrder === 1
+            ? "P2"
+            : "P3",
+      widgetMap,
+      controlTargetMap,
+    );
+
     return {
       ...sec,
       layoutType: isSmartphone ? ("stack" as const) : sec.layoutType,
-      slots: rankedRows.flatMap((r) => r.row),
+      slots: proximityRows.flatMap((r) => r.row),
     };
   });
 
@@ -790,6 +1043,7 @@ export function computeWidgetPriorityMap(
   const quadrant = intent.quadrantAssessment.quadrant;
   const widgetMap = new Map(widgetPlan.widgets.map((w) => [w.id, w]));
   const p1DriverMap = computeP1ControlDriverMap(widgetPlan, layoutPlan);
+  const controlTargetMap = computeControlTargetMap(widgetPlan, layoutPlan);
   const result: Record<string, WidgetPriorityMeta> = {};
 
   let rank = 1;
@@ -798,6 +1052,7 @@ export function computeWidgetPriorityMap(
       const w = widgetMap.get(slot.widgetId);
       if (!w || result[w.id]) continue;
       const drivenP1Ids = p1DriverMap.get(w.id);
+      const drivenAllIds = controlTargetMap.get(w.id);
       const { tier, reason, isP1ControlDriver } = classifyWidgetPriorityTier(
         w,
         sec.role,
@@ -822,6 +1077,8 @@ export function computeWidgetPriorityMap(
           isP1ControlDriver && drivenP1Ids && drivenP1Ids.length > 0
             ? drivenP1Ids
             : undefined,
+        drivesWidgetIds:
+          drivenAllIds && drivenAllIds.length > 0 ? drivenAllIds : undefined,
       };
       rank += 1;
     }

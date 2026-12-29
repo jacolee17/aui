@@ -304,4 +304,50 @@ body {
   box-shadow: 0 0 0 1.5px rgba(56, 189, 248, 0.55), 0 0 14px rgba(56, 189, 248, 0.18);
 }
 
+/* Apple HIG Live Reactivity Pulse — crisp visual confirmation when a control updates a downstream widget */
+@keyframes higLivePulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(29, 78, 216, 0.32);
+  }
+  45% {
+    box-shadow: 0 0 0 4px rgba(29, 78, 216, 0.16);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(29, 78, 216, 0);
+  }
+}
+
+@keyframes higLivePulseDark {
+  0% {
+    box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.42);
+  }
+  50% {
+    box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.24);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(56, 189, 248, 0);
+  }
+}
+
+.hig-live-pulse {
+  animation: higLivePulse 700ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.meta-display-hud .hig-live-pulse,
+.android-xr-glimmer-hud .hig-live-pulse,
+.pico-os6-spatial-window .hig-live-pulse {
+  animation: higLivePulseDark 700ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Preserve crisp contrast for Apple HIG switch thumbs on dark optical HUDs without full-card white bleed */
+.meta-display-hud .hig-switch-thumb,
+.android-xr-glimmer-hud .hig-switch-thumb {
+  background-color: #edf2f7 !important;
+}
+
+.pico-os6-spatial-window .hig-switch-thumb {
+  background-color: #ffffff !important;
+}
+
+
 

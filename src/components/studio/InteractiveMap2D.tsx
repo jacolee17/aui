@@ -35,12 +35,16 @@ import type {
 } from "@/lib/connectors/types";
 import type { PreviewDeviceMode } from "@/lib/catalog/hardware";
 
+import { matchesFocusedEntity } from "@/lib/runtime/reactive-bridge";
+
 interface InteractiveMap2DProps {
   centerLabel?: string;
   stops: MapStopInput[];
   waterFeatures?: MapWaterFeatureInput[];
   accent?: string;
   device?: PreviewDeviceMode;
+  focusedStopName?: string | null;
+  focusedStopSeq?: number;
   onSelectStop?: (stop: { name: string; area?: string; order: number }) => void;
 }
 
@@ -96,6 +100,8 @@ export function InteractiveMap2D({
   waterFeatures,
   accent = "#1d4ed8",
   device = "desktop",
+  focusedStopName,
+  focusedStopSeq = 0,
   onSelectStop,
 }: InteractiveMap2DProps) {
   const svgUid = useId().replace(/:/g, "");
@@ -220,7 +226,8 @@ export function InteractiveMap2D({
   const [selection, setSelection] = useState<{
     routeKey: string;
     index: number;
-  }>({ routeKey, index: 0 });
+    seq: number;
+  }>({ routeKey, index: 0, seq: 0 });
   const [viewport, setViewport] = useState<{
     routeKey: string;
     zoom: number;
@@ -228,12 +235,21 @@ export function InteractiveMap2D({
     panY: number;
   }>({ routeKey, zoom: 1, panX: 0, panY: 0 });
 
+  const externalMatchedIndex = useMemo(() => {
+    if (!focusedStopName) return -1;
+    return projection.stops.findIndex((s) =>
+      matchesFocusedEntity(focusedStopName, [s.name, s.area]),
+    );
+  }, [focusedStopName, projection.stops]);
+
   const activeIndex =
-    selection.routeKey === routeKey &&
-    selection.index >= 0 &&
-    selection.index < projection.stops.length
-      ? selection.index
-      : 0;
+    externalMatchedIndex >= 0 && focusedStopSeq > selection.seq
+      ? externalMatchedIndex
+      : selection.routeKey === routeKey &&
+          selection.index >= 0 &&
+          selection.index < projection.stops.length
+        ? selection.index
+        : 0;
   const zoom = viewport.routeKey === routeKey ? viewport.zoom : 1;
   const panX = viewport.routeKey === routeKey ? viewport.panX : 0;
   const panY = viewport.routeKey === routeKey ? viewport.panY : 0;
@@ -386,7 +402,7 @@ export function InteractiveMap2D({
       ...nextExtras.map((s, i) => ({ ...s, order: safeStops.length + i + 1 })),
     ];
     const nextKey = computeStopListKey(nextEffective);
-    setSelection({ routeKey: nextKey, index: nextEffective.length - 1 });
+    setSelection({ routeKey: nextKey, index: nextEffective.length - 1, seq: focusedStopSeq });
   };
 
   const updateZoom = (delta: number) => {
@@ -411,7 +427,7 @@ export function InteractiveMap2D({
   };
 
   const focusStop = (index: number) => {
-    setSelection({ routeKey, index });
+    setSelection({ routeKey, index, seq: focusedStopSeq });
     const target = projection.stops[index];
     if (!target) return;
     onSelectStop?.({

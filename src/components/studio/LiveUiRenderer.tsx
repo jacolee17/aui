@@ -43,6 +43,9 @@ import {
   EyeOff,
   Upload,
   ZoomIn,
+  ArrowUpDown,
+  Filter,
+  Link2,
 } from "lucide-react";
 import { InteractiveMap2D } from "@/components/studio/InteractiveMap2D";
 import { CustomSlotSandbox } from "@/components/studio/CustomSlotSandbox";
@@ -63,6 +66,11 @@ import type {
   MapStopInput,
   MapWaterFeatureInput,
 } from "@/lib/runtime/map-projection";
+import {
+  matchesFocusedEntity,
+  resolveReactiveWidgetData,
+  type ReactiveWidgetMeta,
+} from "@/lib/runtime/reactive-bridge";
 import type { FusionRoute } from "@/lib/schemas/runtime";
 import {
   GLASSES_BG_SCENES,
@@ -156,164 +164,6 @@ function isSafeImageUrl(val: unknown): val is string {
     /^https:\/\//i.test(trimmed) ||
     /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)
   );
-}
-
-const NON_FILTER_VALUES = new Set(["", "all", "全部", "default", "any", "*"]);
-const FILTER_META_KEYS = [
-  "category",
-  "tab",
-  "day",
-  "track",
-  "group",
-  "stage",
-  "mode",
-  "tag",
-] as const;
-
-function itemMatchesFilterToken(
-  item: Record<string, unknown>,
-  tokenLower: string,
-): { hasMeta: boolean; matched: boolean } {
-  let hasMeta = false;
-  for (const key of FILTER_META_KEYS) {
-    const v = item[key];
-    if (typeof v === "string" && v.trim()) {
-      hasMeta = true;
-      const vl = v.trim().toLowerCase();
-      if (vl === tokenLower || vl.includes(tokenLower) || tokenLower.includes(vl)) {
-        return { hasMeta: true, matched: true };
-      }
-    }
-  }
-  if (Array.isArray(item.tags) && item.tags.length > 0) {
-    const tagStrings = item.tags
-      .map((t) => String(t ?? "").trim().toLowerCase())
-      .filter(Boolean);
-    if (tagStrings.length > 0) {
-      hasMeta = true;
-      if (
-        tagStrings.some(
-          (ts) => ts === tokenLower || ts.includes(tokenLower) || tokenLower.includes(ts),
-        )
-      ) {
-        return { hasMeta: true, matched: true };
-      }
-    }
-  }
-  return { hasMeta, matched: false };
-}
-
-function filterArrayByActiveTokens(
-  arr: Array<Record<string, unknown>>,
-  tokens: string[],
-): Array<Record<string, unknown>> {
-  if (arr.length <= 1 || tokens.length === 0) return arr;
-  let current = arr;
-  for (const token of tokens) {
-    const tokenLower = token.toLowerCase();
-    let anyHasMeta = false;
-    const matched: Array<Record<string, unknown>> = [];
-    for (const item of current) {
-      const res = itemMatchesFilterToken(item, tokenLower);
-      if (res.hasMeta) anyHasMeta = true;
-      if (res.matched) matched.push(item);
-    }
-    if (anyHasMeta && matched.length > 0) {
-      current = matched;
-    }
-  }
-  return current;
-}
-
-/**
- * Resolves declarative cross-widget reactivity on display widgets:
- * 1. `views` / `byState` slice switching driven by `stateKey` or `widget.readsState[0]`.
- * 2. Automatic category/tab/tag filtering for list-like widgets reacting to active tabs/filters.
- */
-function resolveReactiveWidgetData(
-  widget: WidgetSpec,
-  rawData: Record<string, unknown>,
-  state: Record<string, unknown>,
-  allWidgets: WidgetSpec[],
-): Record<string, unknown> {
-  let resolved: Record<string, unknown> = rawData;
-
-  const viewsMap =
-    rawData.views && typeof rawData.views === "object" && !Array.isArray(rawData.views)
-      ? (rawData.views as Record<string, unknown>)
-      : rawData.byState &&
-          typeof rawData.byState === "object" &&
-          !Array.isArray(rawData.byState)
-        ? (rawData.byState as Record<string, unknown>)
-        : null;
-
-  if (viewsMap) {
-    const stateKey =
-      (typeof rawData.stateKey === "string" && rawData.stateKey.trim()) ||
-      widget.readsState[0] ||
-      "activeTab";
-    const activeVal = String(state[stateKey] ?? "");
-    const slice =
-      (activeVal && viewsMap[activeVal]) || Object.values(viewsMap)[0];
-    if (slice && typeof slice === "object" && !Array.isArray(slice)) {
-      resolved = {
-        ...rawData,
-        ...(slice as Record<string, unknown>),
-      };
-    }
-  }
-
-  // Collect active non-empty string filter/tab tokens from relevant state keys
-  const relevantKeys = new Set<string>(widget.readsState);
-  if (
-    widget.componentType === "media_gallery" ||
-    widget.componentType === "item_card_grid" ||
-    widget.componentType === "calendar_agenda"
-  ) {
-    for (const w of allWidgets) {
-      if (
-        w.componentType === "tab_switcher" ||
-        w.componentType === "filter_bar" ||
-        w.componentType === "segmented_toggle"
-      ) {
-        for (const wk of w.writesState) {
-          relevantKeys.add(wk);
-        }
-      }
-    }
-  }
-
-  const activeTokens: string[] = [];
-  for (const key of relevantKeys) {
-    const val = state[key];
-    if (typeof val === "string") {
-      const trimmed = val.trim();
-      if (trimmed && !NON_FILTER_VALUES.has(trimmed.toLowerCase())) {
-        activeTokens.push(trimmed);
-      }
-    }
-  }
-
-  if (activeTokens.length === 0) return resolved;
-
-  const listFieldByType: Partial<Record<WidgetSpec["componentType"], string>> = {
-    item_card_grid: "items",
-    media_gallery: "items",
-    disclosure_sheet: "groups",
-    key_value_details: "pairs",
-    comparison_table: "rows",
-    calendar_agenda: "events",
-  };
-  const field = listFieldByType[widget.componentType];
-  if (field && Array.isArray(resolved[field])) {
-    const orig = asRecordArray(resolved[field]);
-    const filtered = filterArrayByActiveTokens(orig, activeTokens);
-    if (filtered !== orig) {
-      return { ...resolved, [field]: filtered };
-    }
-  }
-
-  return resolved;
 }
 
 interface DisclosureGroupData {
@@ -465,8 +315,27 @@ export function LiveUiRenderer({
     sourceUrl?: string;
   } | null>(null);
   const [activeMapStop, setActiveMapStop] = useState<string | null>(null);
+  const [focusedEntity, setFocusedEntity] = useState<{
+    name: string;
+    sourceWidgetId: string;
+    seq: number;
+  } | null>(null);
+  const [hoveredControlId, setHoveredControlId] = useState<string | null>(null);
+  const [livePulse, setLivePulse] = useState<{
+    stateKey: string;
+    seq: number;
+  } | null>(null);
+  const pulseSeqRef = useRef(0);
+  const focusSeqRef = useRef(0);
+  const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [resetNotice, setResetNotice] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
+    };
+  }, []);
 
   const defaultGlassesScene = useMemo(
     () => detectGlassesBgScene(blueprint.prompt, blueprint.intent.taskTitle),
@@ -898,10 +767,82 @@ export function LiveUiRenderer({
     blueprint.intent.quadrantAssessment.quadrant === "Q4_CARD";
   const isEditorial = blueprint.polish.surfaceTone === "editorial";
 
-  const widgetMap = new Map(blueprint.widgetPlan.widgets.map((w) => [w.id, w]));
+  const widgetMap = useMemo(
+    () => new Map(blueprint.widgetPlan.widgets.map((w) => [w.id, w])),
+    [blueprint.widgetPlan.widgets],
+  );
+
+  const triggerPulseForKey = (key: string) => {
+    pulseSeqRef.current += 1;
+    setLivePulse({ stateKey: key, seq: pulseSeqRef.current });
+    if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
+    pulseTimerRef.current = setTimeout(() => {
+      setLivePulse(null);
+    }, 760);
+  };
 
   const updateState = (key: string, value: unknown) => {
     setState((prev) => ({ ...prev, [key]: value }));
+    triggerPulseForKey(key);
+  };
+
+  const clearFilterKeys = (keys: string[]) => {
+    if (keys.length === 0) return;
+    setState((prev) => {
+      const next = { ...prev };
+      for (const k of keys) {
+        const initVal = initialStateMap[k];
+        next[k] =
+          typeof initVal === "string" &&
+          /^(all|全部|不限|默认|default|)$/i.test(initVal.trim())
+            ? initVal
+            : "all";
+      }
+      return next;
+    });
+    triggerPulseForKey(keys[0]);
+  };
+
+  const selectionStateKeys = useMemo(() => {
+    const keys: string[] = [];
+    for (const s of blueprint.widgetPlan.stateModel) {
+      if (
+        /(selected|active|focused|current)(shop|store|item|place|spot|restaurant|target|entity)/i.test(
+          s.key,
+        )
+      ) {
+        keys.push(s.key);
+      }
+    }
+    return keys;
+  }, [blueprint.widgetPlan.stateModel]);
+
+  const toggleFocusedEntity = (rawName: string, sourceWidgetId: string) => {
+    const clean = rawName.trim();
+    if (!clean) return;
+    const isSame =
+      focusedEntity !== null &&
+      matchesFocusedEntity(focusedEntity.name, [clean]);
+    if (isSame) {
+      setFocusedEntity(null);
+      setActiveMapStop(null);
+      return;
+    }
+    focusSeqRef.current += 1;
+    setFocusedEntity({
+      name: clean,
+      sourceWidgetId,
+      seq: focusSeqRef.current,
+    });
+    setActiveMapStop(clean);
+    if (selectionStateKeys.length > 0) {
+      setState((prev) => {
+        const next = { ...prev };
+        for (const k of selectionStateKeys) next[k] = clean;
+        return next;
+      });
+      triggerPulseForKey(selectionStateKeys[0]);
+    }
   };
 
   const resetAll = () => {
@@ -912,6 +853,9 @@ export function LiveUiRenderer({
     setGalleryLiveImages({});
     setLightboxMedia(null);
     setActiveMapStop(null);
+    setFocusedEntity(null);
+    setHoveredControlId(null);
+    setLivePulse(null);
     setLiveWeather({
       fetchedCity: null,
       data: null,
@@ -935,9 +879,64 @@ export function LiveUiRenderer({
     }
   };
 
-  const renderWidget = (widget: WidgetSpec) => {
+  const renderReactiveMetaStrip = (meta: ReactiveWidgetMeta | null) => {
+    if (
+      !meta ||
+      (!meta.activeSortLabel &&
+        meta.activeFilterTokens.length === 0 &&
+        !meta.emptyByFilter)
+    ) {
+      return null;
+    }
+    return (
+      <div
+        data-reactive-status="true"
+        onClick={(e) => e.stopPropagation()}
+        className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[10.5px]"
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          {meta.activeSortLabel ? (
+            <span
+              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium"
+              style={{ backgroundColor: accentSoft, color: accent }}
+            >
+              <ArrowUpDown className="h-2.5 w-2.5" />
+              {meta.activeSortLabel}
+            </span>
+          ) : null}
+          {meta.activeFilterTokens.length > 0 ? (
+            <span
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium ${
+                isDarkSurface
+                  ? "border-white/20 bg-white/8 text-[var(--ink-secondary)]"
+                  : "border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-[var(--ink-secondary)]"
+              }`}
+            >
+              <Filter className="h-2.5 w-2.5" style={{ color: accent }} />
+              {meta.activeFilterTokens.join(" · ")}（{meta.visibleCount}/{meta.totalCount}）
+            </span>
+          ) : null}
+        </div>
+        {meta.filterStateKeys.length > 0 ? (
+          <button
+            type="button"
+            onClick={() => clearFilterKeys(meta.filterStateKeys)}
+            className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+          >
+            <RotateCcw className="h-2.5 w-2.5" />
+            显示全部
+          </button>
+        ) : null}
+      </div>
+    );
+  };
+
+  const renderWidget = (
+    widget: WidgetSpec,
+    options?: { compactDocked?: boolean; slotColSpan?: number },
+  ) => {
     const rawData = liveData[widget.id] ?? {};
-    const data = resolveReactiveWidgetData(
+    const { data, meta: reactiveMeta } = resolveReactiveWidgetData(
       widget,
       rawData,
       state,
@@ -1144,28 +1143,103 @@ export function LiveUiRenderer({
           label: String(t.label ?? t.title ?? `标签 ${idx + 1}`),
         }));
         const activeVal = String(state[stateKey] ?? tabs[0]?.id ?? "");
+        const activeIdx = Math.max(
+          0,
+          tabs.findIndex((t) => t.id === activeVal),
+        );
+        const isCompact = Boolean(options?.compactDocked);
+        const useEqualGrid = tabs.length >= 2 && tabs.length <= 4 && !isCompact;
         return (
-          <div className="flex flex-wrap gap-1.5 rounded-lg bg-[var(--surface-muted)] p-1">
+          <div
+            role="tablist"
+            aria-label={widget.title}
+            data-hig-segmented="tab_switcher"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (tabs.length < 2) return;
+              if (e.key === "ArrowRight" || e.key === "ArrowLeft" || e.key === "Home" || e.key === "End") {
+                e.preventDefault();
+                e.stopPropagation();
+                const nextIdx =
+                  e.key === "Home"
+                    ? 0
+                    : e.key === "End"
+                      ? tabs.length - 1
+                      : (activeIdx + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+                const nextTab = tabs[nextIdx];
+                if (nextTab) updateState(stateKey, nextTab.id);
+              }
+            }}
+            className={`${
+              useEqualGrid ? "grid w-full" : "inline-flex flex-wrap"
+            } items-center rounded-[10px] p-[3px] ${
+              isDarkSurface
+                ? "border border-white/15 bg-white/[0.07]"
+                : "bg-black/[0.055]"
+            }`}
+            style={
+              useEqualGrid
+                ? { gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))` }
+                : undefined
+            }
+          >
             {tabs.map((tab, idx) => {
               const active = activeVal === tab.id;
+              const showRightDivider =
+                !active &&
+                idx < tabs.length - 1 &&
+                tabs[idx + 1]?.id !== activeVal;
               return (
-                <button
+                <div
                   key={`${tab.id}-${idx}`}
-                  id={`live-tab-${tab.id}`}
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    updateState(stateKey, tab.id);
-                  }}
-                  className={`rounded-md px-3 py-1.5 text-[12px] font-medium transition ${
-                    active
-                      ? "bg-white text-[var(--ink-primary)] shadow-xs"
-                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                  }`}
-                  style={active ? { color: accent } : undefined}
+                  className="relative flex min-w-0 flex-1 items-center"
                 >
-                  {tab.label}
-                </button>
+                  <button
+                    id={`live-tab-${tab.id}`}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    tabIndex={active ? 0 : -1}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      updateState(stateKey, tab.id);
+                    }}
+                    className={`w-full truncate rounded-[7.5px] font-medium transition-all duration-150 ${
+                      isCompact
+                        ? "px-2.5 py-1 text-[11px]"
+                        : device === "mobile"
+                          ? "min-h-[36px] px-2.5 py-1.5 text-[12px]"
+                          : "min-h-[32px] px-3 py-1 text-[12px]"
+                    } ${
+                      active
+                        ? isDarkSurface
+                          ? "border font-semibold"
+                          : "bg-white font-semibold shadow-[0_1px_3px_rgba(0,0,0,0.12),0_0.5px_1px_rgba(0,0,0,0.06)]"
+                        : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                    }`}
+                    style={
+                      active
+                        ? isDarkSurface
+                          ? {
+                              backgroundColor: accentSoft,
+                              borderColor: accent,
+                              color: accent,
+                            }
+                          : { color: accent }
+                        : undefined
+                    }
+                  >
+                    {tab.label}
+                  </button>
+                  {showRightDivider ? (
+                    <span
+                      aria-hidden="true"
+                      className={`pointer-events-none h-3.5 w-px shrink-0 ${
+                        isDarkSurface ? "bg-white/15" : "bg-black/12"
+                      }`}
+                    />
+                  ) : null}
+                </div>
               );
             })}
           </div>
@@ -1174,38 +1248,110 @@ export function LiveUiRenderer({
 
       case "segmented_toggle": {
         const stateKey = typeof data.stateKey === "string" && data.stateKey ? data.stateKey : "strategy";
-        const options = asRecordArray(data.options).map((o, idx) => ({
+        const optionsList = asRecordArray(data.options).map((o, idx) => ({
           value: String(o.value ?? o.id ?? `opt_${idx}`),
           label: String(o.label ?? o.value ?? `选项 ${idx + 1}`),
         }));
-        const activeVal = String(state[stateKey] ?? options[0]?.value ?? "");
+        const activeVal = String(state[stateKey] ?? optionsList[0]?.value ?? "");
+        const activeIdx = Math.max(
+          0,
+          optionsList.findIndex((o) => o.value === activeVal),
+        );
+        const isCompact = Boolean(options?.compactDocked);
+        const useEqualGrid = optionsList.length >= 2 && optionsList.length <= 4;
         return (
           <div
-            className="grid gap-1 rounded-lg bg-[var(--surface-muted)] p-1"
-            style={{
-              gridTemplateColumns: `repeat(${Math.max(1, options.length)}, minmax(0, 1fr))`,
+            role="radiogroup"
+            aria-label={widget.title}
+            data-hig-segmented="segmented_toggle"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (optionsList.length < 2) return;
+              if (e.key === "ArrowRight" || e.key === "ArrowLeft" || e.key === "Home" || e.key === "End") {
+                e.preventDefault();
+                e.stopPropagation();
+                const nextIdx =
+                  e.key === "Home"
+                    ? 0
+                    : e.key === "End"
+                      ? optionsList.length - 1
+                      : (activeIdx + (e.key === "ArrowRight" ? 1 : -1) + optionsList.length) % optionsList.length;
+                const nextOpt = optionsList[nextIdx];
+                if (nextOpt) updateState(stateKey, nextOpt.value);
+              }
             }}
+            className={`${
+              useEqualGrid ? (isCompact ? "inline-grid" : "grid w-full") : "flex flex-wrap"
+            } items-center rounded-[10px] p-[3px] ${
+              isDarkSurface
+                ? "border border-white/15 bg-white/[0.07]"
+                : "bg-black/[0.055]"
+            }`}
+            style={
+              useEqualGrid
+                ? {
+                    gridTemplateColumns: `repeat(${optionsList.length}, minmax(0, 1fr))`,
+                  }
+                : undefined
+            }
           >
-            {options.map((opt, idx) => {
+            {optionsList.map((opt, idx) => {
               const active = activeVal === opt.value;
+              const showRightDivider =
+                !active &&
+                idx < optionsList.length - 1 &&
+                optionsList[idx + 1]?.value !== activeVal;
               return (
-                <button
+                <div
                   key={`${opt.value}-${idx}`}
-                  id={`live-toggle-${stateKey}-${opt.value}`}
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    updateState(stateKey, opt.value);
-                  }}
-                  className={`whitespace-nowrap rounded-md px-1.5 py-1.5 text-[11px] font-medium transition ${
-                    active
-                      ? "bg-white shadow-xs"
-                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                  }`}
-                  style={active ? { color: accent } : undefined}
+                  className="relative flex min-w-0 items-center"
                 >
-                  {opt.label}
-                </button>
+                  <button
+                    id={`live-toggle-${stateKey}-${opt.value}`}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    tabIndex={active ? 0 : -1}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      updateState(stateKey, opt.value);
+                    }}
+                    className={`w-full truncate whitespace-nowrap rounded-[7.5px] font-medium transition-all duration-150 ${
+                      isCompact
+                        ? "px-2.5 py-1 text-[11px]"
+                        : device === "mobile"
+                          ? "min-h-[38px] px-2 py-1.5 text-[11.5px]"
+                          : "min-h-[32px] px-2.5 py-1 text-[11.5px]"
+                    } ${
+                      active
+                        ? isDarkSurface
+                          ? "border font-semibold"
+                          : "bg-white font-semibold shadow-[0_1px_3px_rgba(0,0,0,0.12),0_0.5px_1px_rgba(0,0,0,0.06)]"
+                        : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                    }`}
+                    style={
+                      active
+                        ? isDarkSurface
+                          ? {
+                              backgroundColor: accentSoft,
+                              borderColor: accent,
+                              color: accent,
+                            }
+                          : { color: accent }
+                        : undefined
+                    }
+                  >
+                    {opt.label}
+                  </button>
+                  {showRightDivider ? (
+                    <span
+                      aria-hidden="true"
+                      className={`pointer-events-none h-3.5 w-px shrink-0 ${
+                        isDarkSurface ? "bg-white/15" : "bg-black/12"
+                      }`}
+                    />
+                  ) : null}
+                </div>
               );
             })}
           </div>
@@ -1221,30 +1367,115 @@ export function LiveUiRenderer({
             label: String(o.label ?? o.value ?? `选项 ${oIdx + 1}`),
           })),
         }));
+        const dirtyFacetKeys = facets
+          .filter((f) => {
+            const cur = String(state[f.key] ?? f.options[0]?.value ?? "all");
+            const first = f.options[0]?.value ?? "all";
+            return cur !== first && !/^(all|全部|不限|默认)$/i.test(cur);
+          })
+          .map((f) => f.key);
         return (
           <div
-            className="flex flex-wrap items-center gap-3"
+            data-hig-scope-bar="true"
+            className="flex flex-wrap items-center justify-between gap-2.5"
             onClick={(e) => e.stopPropagation()}
           >
-            {facets.map((f, idx) => (
-              <div key={`${f.key}-${idx}`} className="flex items-center gap-1.5">
-                <span className="text-[11.5px] text-[var(--ink-muted)]">
-                  {f.label}:
-                </span>
-                <select
-                  value={String(state[f.key] ?? f.options[0]?.value ?? "all")}
-                  onClick={(e) => e.stopPropagation()}
-                  onChange={(e) => updateState(f.key, e.target.value)}
-                  className="rounded-md border border-[var(--border-strong)] bg-white px-2 py-1 text-[12px] text-[var(--ink-primary)]"
-                >
-                  {f.options.map((opt, oIdx) => (
-                    <option key={`${opt.value}-${oIdx}`} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ))}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+              {facets.map((f, idx) => {
+                const currentVal = String(state[f.key] ?? f.options[0]?.value ?? "all");
+                const useScopePills =
+                  f.options.length > 0 &&
+                  f.options.length <= 4 &&
+                  f.options.every((o) => o.label.length <= 10);
+                return (
+                  <div
+                    key={`${f.key}-${idx}`}
+                    className="flex flex-wrap items-center gap-1.5"
+                  >
+                    <span className="text-[11px] font-medium text-[var(--ink-muted)]">
+                      {f.label}
+                    </span>
+                    {useScopePills ? (
+                      <div
+                        role="radiogroup"
+                        aria-label={f.label}
+                        className="flex flex-wrap items-center gap-1"
+                      >
+                        {f.options.map((opt, oIdx) => {
+                          const active = currentVal === opt.value;
+                          return (
+                            <button
+                              key={`${opt.value}-${oIdx}`}
+                              id={`live-filter-${f.key}-${opt.value}`}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                updateState(f.key, opt.value);
+                              }}
+                              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                                device === "mobile" ? "min-h-[32px]" : ""
+                              } ${
+                                active
+                                  ? "font-semibold"
+                                  : isDarkSurface
+                                    ? "border-white/15 bg-white/[0.04] text-[var(--ink-secondary)] hover:border-white/30"
+                                    : "border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+                              }`}
+                              style={
+                                active
+                                  ? {
+                                      backgroundColor: accentSoft,
+                                      borderColor: accent,
+                                      color: accent,
+                                    }
+                                  : undefined
+                              }
+                            >
+                              {active ? <Check className="h-2.5 w-2.5 shrink-0" /> : null}
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <select
+                        id={`live-filter-select-${f.key}`}
+                        aria-label={f.label}
+                        value={currentVal}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => updateState(f.key, e.target.value)}
+                        className={`rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition focus:outline-none ${
+                          isDarkSurface
+                            ? "border-white/20 bg-[var(--surface-muted)] text-[var(--ink-primary)]"
+                            : "border-[var(--border-strong)] bg-white text-[var(--ink-primary)] shadow-2xs"
+                        }`}
+                      >
+                        {f.options.map((opt, oIdx) => (
+                          <option key={`${opt.value}-${oIdx}`} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            {dirtyFacetKeys.length > 0 ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  clearFilterKeys(dirtyFacetKeys);
+                }}
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] px-2.5 py-1 text-[10.5px] font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+              >
+                <RotateCcw className="h-2.5 w-2.5" />
+                重置筛选
+              </button>
+            ) : null}
           </div>
         );
       }
@@ -1454,54 +1685,131 @@ export function LiveUiRenderer({
 
       case "comparison_table": {
         const columns = asArray<unknown>(data.columns).map((c) => String(c ?? ""));
-        const rows = asRecordArray(data.rows).map((row, idx) => ({
-          dimension: String(row.dimension ?? row.label ?? `项 ${idx + 1}`),
-          values: asArray<unknown>(row.values).map((v) => String(v ?? "")),
-        }));
+        const rows = asRecordArray(data.rows).map((row, idx) => {
+          const dimension = String(row.dimension ?? row.label ?? `项 ${idx + 1}`);
+          const rawVals = asArray<unknown>(row.values).map((v) => String(v ?? ""));
+          const values =
+            columns.length > 1 &&
+            rawVals.length === columns.length &&
+            rawVals[0]?.trim() === dimension.trim()
+              ? rawVals.slice(1)
+              : rawVals;
+          return { dimension, values };
+        });
         const highlightCol = typeof data.highlightCol === "number" ? data.highlightCol : -1;
         return (
-          <div className="overflow-x-auto rounded-lg border border-[var(--border-hairline)]">
-            <table className="w-full border-collapse text-left text-[11.5px]">
-              <thead>
-                <tr className="bg-[var(--surface-muted)]">
-                  {columns.map((col, idx) => (
-                    <th
-                      key={`${col}-${idx}`}
-                      className="whitespace-nowrap border-b border-[var(--border-hairline)] px-2 py-1.5 font-semibold text-[var(--ink-primary)]"
-                      style={
-                        idx === highlightCol
-                          ? { backgroundColor: accentSoft, color: accent }
-                          : undefined
-                      }
-                    >
-                      {col}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-hairline)]">
-                {rows.map((row, rIdx) => (
-                  <tr key={`${row.dimension}-${rIdx}`} className="bg-white">
-                    <td className="whitespace-nowrap px-2 py-1.5 font-medium text-[var(--ink-secondary)]">
-                      {row.dimension}
-                    </td>
-                    {row.values.map((val, vIdx) => (
-                      <td
-                        key={`${rIdx}-${vIdx}`}
-                        className="px-2 py-1.5 text-[var(--ink-primary)]"
-                        style={
-                          vIdx + 1 === highlightCol
-                            ? { backgroundColor: `${accentSoft}80`, fontWeight: 500 }
-                            : undefined
-                        }
-                      >
-                        {val}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="flex flex-col">
+            {renderReactiveMetaStrip(reactiveMeta)}
+            {rows.length === 0 && reactiveMeta?.emptyByFilter ? (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--surface-canvas)] px-3 py-4 text-[12px] text-[var(--ink-secondary)]"
+              >
+                <span>当前筛选条件下暂无匹配项</span>
+                <button
+                  type="button"
+                  onClick={() => clearFilterKeys(reactiveMeta.filterStateKeys)}
+                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-white"
+                  style={{ backgroundColor: accent }}
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  清除筛选 · 显示全部
+                </button>
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-lg border border-[var(--border-hairline)]">
+                <table className="w-full border-collapse text-left text-[11.5px]">
+                  <thead>
+                    <tr className="bg-[var(--surface-muted)]">
+                      {columns.map((col, idx) => (
+                        <th
+                          key={`${col}-${idx}`}
+                          className="whitespace-nowrap border-b border-[var(--border-hairline)] px-2.5 py-1.5 font-semibold text-[var(--ink-primary)]"
+                          style={
+                            idx === highlightCol
+                              ? { backgroundColor: accentSoft, color: accent }
+                              : undefined
+                          }
+                        >
+                          {col}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-hairline)]">
+                    {rows.map((row, rIdx) => {
+                      const isRowFocused = matchesFocusedEntity(
+                        focusedEntity?.name,
+                        [row.dimension, ...row.values],
+                      );
+                      return (
+                        <tr
+                          key={`${row.dimension}-${rIdx}`}
+                          id={`live-table-row-${widget.id}-${rIdx}`}
+                          role="button"
+                          tabIndex={0}
+                          aria-pressed={isRowFocused}
+                          data-focused-entity={isRowFocused ? "true" : undefined}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleFocusedEntity(row.dimension, widget.id);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              toggleFocusedEntity(row.dimension, widget.id);
+                            }
+                          }}
+                          className={`cursor-pointer transition-colors ${
+                            isRowFocused
+                              ? ""
+                              : isDarkSurface
+                                ? "bg-transparent hover:bg-white/[0.04]"
+                                : "bg-white hover:bg-[var(--surface-canvas)]"
+                          }`}
+                          style={
+                            isRowFocused
+                              ? {
+                                  backgroundColor: isDarkSurface
+                                    ? accentSoft
+                                    : `${accentSoft}b3`,
+                                  boxShadow: `inset 3px 0 0 0 ${accent}`,
+                                }
+                              : undefined
+                          }
+                        >
+                          <td className="min-w-[112px] max-w-[172px] px-2.5 py-2 leading-snug font-medium text-[var(--ink-primary)]">
+                            <span className="inline-flex items-start gap-1.5">
+                              {isRowFocused ? (
+                                <span
+                                  className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
+                                  style={{ backgroundColor: accent }}
+                                />
+                              ) : null}
+                              <span>{row.dimension}</span>
+                            </span>
+                          </td>
+                          {row.values.map((val, vIdx) => (
+                            <td
+                              key={`${rIdx}-${vIdx}`}
+                              className="min-w-[64px] px-2.5 py-2 leading-snug text-[var(--ink-primary)]"
+                              style={
+                                !isRowFocused && vIdx + 1 === highlightCol
+                                  ? { backgroundColor: `${accentSoft}80`, fontWeight: 500 }
+                                  : undefined
+                              }
+                            >
+                              {val}
+                            </td>
+                          ))}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         );
       }
@@ -1594,8 +1902,10 @@ export function LiveUiRenderer({
             waterFeatures={waterFeatures}
             accent={accent}
             device={device}
+            focusedStopName={focusedEntity?.name ?? null}
+            focusedStopSeq={focusedEntity?.seq ?? 0}
             onSelectStop={(stop) => {
-              setActiveMapStop(stop.name);
+              toggleFocusedEntity(stop.name, widget.id);
               if (mapWriteKey) {
                 updateState(mapWriteKey, stop.name);
               }
@@ -1695,6 +2005,7 @@ export function LiveUiRenderer({
                         ),
                       };
                     });
+                    triggerPulseForKey(stateKey);
                   }}
                   className="flex items-center gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-left text-[12px] transition hover:border-[var(--border-strong)]"
                 >
@@ -1729,44 +2040,116 @@ export function LiveUiRenderer({
             .filter(Boolean),
         }));
         return (
-          <div className={`grid gap-2.5 ${device === "mobile" || isOpticalHud ? "grid-cols-1" : "grid-cols-2"}`}>
-            {items.map((it, idx) => (
+          <div className="flex flex-col">
+            {renderReactiveMetaStrip(reactiveMeta)}
+            {items.length === 0 && reactiveMeta?.emptyByFilter ? (
               <div
-                key={`${it.title}-${idx}`}
-                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] p-3"
+                onClick={(e) => e.stopPropagation()}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--surface-canvas)] px-3 py-4 text-[12px] text-[var(--ink-secondary)]"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-[13px] font-semibold text-[var(--ink-primary)]">
-                      {it.title}
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                      {it.subtitle}
-                    </div>
-                  </div>
-                  {it.badge ? (
-                    <span
-                      className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                      style={{ backgroundColor: accentSoft, color: accent }}
-                    >
-                      {it.badge}
-                    </span>
-                  ) : null}
-                </div>
-                {it.tags.length > 0 ? (
-                  <div className="mt-2 flex flex-wrap gap-1">
-                    {it.tags.map((t, tIdx) => (
-                      <span
-                        key={`${t}-${tIdx}`}
-                        className="rounded bg-white px-1.5 py-0.5 text-[10px] text-[var(--ink-secondary)]"
-                      >
-                        {t}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
+                <span>当前筛选条件下暂无匹配卡片</span>
+                <button
+                  type="button"
+                  onClick={() => clearFilterKeys(reactiveMeta.filterStateKeys)}
+                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-white"
+                  style={{ backgroundColor: accent }}
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  清除筛选 · 显示全部
+                </button>
               </div>
-            ))}
+            ) : (
+              <div className={`grid gap-2.5 ${device === "mobile" || isOpticalHud ? "grid-cols-1" : "grid-cols-2"}`}>
+                {items.map((it, idx) => {
+                  const isCardFocused = matchesFocusedEntity(
+                    focusedEntity?.name,
+                    [it.title, it.subtitle],
+                  );
+                  return (
+                    <div
+                      key={`${it.title}-${idx}`}
+                      id={`live-card-${widget.id}-${idx}`}
+                      role="button"
+                      tabIndex={0}
+                      aria-pressed={isCardFocused}
+                      data-focused-entity={isCardFocused ? "true" : undefined}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleFocusedEntity(it.title, widget.id);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          toggleFocusedEntity(it.title, widget.id);
+                        }
+                      }}
+                      className="cursor-pointer rounded-xl border bg-[var(--surface-canvas)] p-3 text-left transition-all hover:border-[var(--border-strong)]"
+                      style={{
+                        borderColor: isCardFocused
+                          ? accent
+                          : "var(--border-hairline)",
+                        boxShadow: isCardFocused
+                          ? `0 0 0 1.5px ${accent}`
+                          : undefined,
+                        backgroundColor: isCardFocused
+                          ? isDarkSurface
+                            ? accentSoft
+                            : `${accentSoft}66`
+                          : undefined,
+                      }}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--ink-primary)]">
+                            {isCardFocused ? (
+                              <span
+                                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                style={{ backgroundColor: accent }}
+                              />
+                            ) : null}
+                            <span className="truncate">{it.title}</span>
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                            {it.subtitle}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {isCardFocused ? (
+                            <span
+                              className="rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold"
+                              style={{ backgroundColor: accentSoft, color: accent }}
+                            >
+                              已聚焦
+                            </span>
+                          ) : null}
+                          {it.badge ? (
+                            <span
+                              className="rounded-md px-1.5 py-0.5 text-[10px] font-medium"
+                              style={{ backgroundColor: accentSoft, color: accent }}
+                            >
+                              {it.badge}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                      {it.tags.length > 0 ? (
+                        <div className="mt-2 flex flex-wrap gap-1">
+                          {it.tags.map((t, tIdx) => (
+                            <span
+                              key={`${t}-${tIdx}`}
+                              className="rounded-md bg-white px-1.5 py-0.5 text-[10px] text-[var(--ink-secondary)]"
+                            >
+                              {t}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         );
       }
@@ -2121,8 +2504,21 @@ export function LiveUiRenderer({
           desc: t.desc ? String(t.desc) : undefined,
         }));
 
+        const switchActiveBg = isDarkSurface ? accent : "#34C759";
+        const switchInactiveBg = isDarkSurface
+          ? "rgba(255, 255, 255, 0.16)"
+          : "rgba(120, 120, 128, 0.24)";
+        const isTouchSwitch = device === "mobile";
+
         return (
-          <div className="flex flex-col gap-2.5">
+          <div
+            data-hig-grouped-list="stepper_toggle_group"
+            className={`divide-y overflow-hidden rounded-xl border ${
+              isDarkSurface
+                ? "divide-white/10 border-white/12 bg-white/[0.03]"
+                : "divide-[var(--border-hairline)] border-[var(--border-hairline)] bg-[var(--surface-canvas)]"
+            }`}
+          >
             {steppers.map((s, idx) => {
               const current = asFiniteNum(state[s.key], s.min);
               const atMin = current <= s.min;
@@ -2135,57 +2531,77 @@ export function LiveUiRenderer({
               return (
                 <div
                   key={`${s.key}-${idx}`}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-3 py-2"
+                  className={`flex flex-wrap items-center justify-between gap-2 px-3.5 ${
+                    isTouchSwitch ? "min-h-[48px] py-2" : "min-h-[42px] py-2"
+                  }`}
                 >
-                  <div className="flex flex-col">
-                    <span className="text-[12.5px] font-medium text-[var(--ink-primary)]">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12.5px] font-medium text-[var(--ink-primary)]">
                       {s.label}
-                    </span>
+                    </div>
                     {!isOpticalHud ? (
-                      <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+                      <div className="font-mono text-[10px] text-[var(--ink-muted)]">
                         范围 {s.min}–{s.max}
                         {s.unit ? ` ${s.unit}` : ""}
-                      </span>
+                      </div>
                     ) : null}
                   </div>
                   <div
-                    className="inline-flex items-center overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--surface-card)]"
+                    className="inline-flex items-center gap-2"
                     onClick={(e) => e.stopPropagation()}
                   >
-                    <button
-                      id={`live-stepper-${s.key}-dec`}
-                      type="button"
-                      aria-label={`减少 ${s.label}`}
-                      disabled={atMin}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        stepValue(-s.step);
-                      }}
-                      className="flex h-8 w-8 items-center justify-center text-[var(--ink-primary)] transition hover:bg-[var(--surface-muted)] disabled:cursor-not-allowed disabled:opacity-35"
-                    >
-                      <Minus className="h-3.5 w-3.5" />
-                    </button>
                     <span
                       id={`live-stepper-${s.key}-val`}
-                      className="min-w-[56px] border-x border-[var(--border-hairline)] px-2.5 text-center font-mono text-[12.5px] font-semibold tabular-nums"
+                      className="min-w-[44px] text-right font-mono text-[12.5px] font-semibold tabular-nums"
                       style={{ color: accent }}
                     >
                       {current}
                       {s.unit ? ` ${s.unit}` : ""}
                     </span>
-                    <button
-                      id={`live-stepper-${s.key}-inc`}
-                      type="button"
-                      aria-label={`增加 ${s.label}`}
-                      disabled={atMax}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        stepValue(s.step);
-                      }}
-                      className="flex h-8 w-8 items-center justify-center text-[var(--ink-primary)] transition hover:bg-[var(--surface-muted)] disabled:cursor-not-allowed disabled:opacity-35"
+                    <div
+                      className={`inline-flex items-center overflow-hidden rounded-[9px] border ${
+                        isDarkSurface
+                          ? "border-white/18 bg-white/[0.08]"
+                          : "border-black/10 bg-black/[0.05]"
+                      }`}
                     >
-                      <Plus className="h-3.5 w-3.5" />
-                    </button>
+                      <button
+                        id={`live-stepper-${s.key}-dec`}
+                        type="button"
+                        aria-label={`减少 ${s.label}`}
+                        disabled={atMin}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          stepValue(-s.step);
+                        }}
+                        className={`flex items-center justify-center text-[var(--ink-primary)] transition hover:bg-black/[0.06] disabled:cursor-not-allowed disabled:opacity-30 ${
+                          isTouchSwitch ? "h-8 w-9" : "h-7 w-8"
+                        }`}
+                      >
+                        <Minus className="h-3.5 w-3.5" />
+                      </button>
+                      <span
+                        aria-hidden="true"
+                        className={`h-4 w-px ${
+                          isDarkSurface ? "bg-white/18" : "bg-black/12"
+                        }`}
+                      />
+                      <button
+                        id={`live-stepper-${s.key}-inc`}
+                        type="button"
+                        aria-label={`增加 ${s.label}`}
+                        disabled={atMax}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          stepValue(s.step);
+                        }}
+                        className={`flex items-center justify-center text-[var(--ink-primary)] transition hover:bg-black/[0.06] disabled:cursor-not-allowed disabled:opacity-30 ${
+                          isTouchSwitch ? "h-8 w-9" : "h-7 w-8"
+                        }`}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -2197,17 +2613,28 @@ export function LiveUiRenderer({
                 typeof raw === "boolean"
                   ? raw
                   : raw === "true" || raw === 1 || raw === "1";
+              const handleToggle = (e: React.MouseEvent) => {
+                e.stopPropagation();
+                updateState(t.key, !checked);
+              };
               return (
                 <div
                   key={`${t.key}-${idx}`}
-                  className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-3 py-2"
+                  onClick={handleToggle}
+                  className={`flex cursor-pointer items-center justify-between gap-3 px-3.5 transition-colors ${
+                    isTouchSwitch ? "min-h-[48px] py-2.5" : "min-h-[44px] py-2"
+                  } ${
+                    isDarkSurface
+                      ? "hover:bg-white/[0.04]"
+                      : "hover:bg-black/[0.02]"
+                  }`}
                 >
                   <div className="min-w-0 flex-1">
                     <div className="text-[12.5px] font-medium text-[var(--ink-primary)]">
                       {t.label}
                     </div>
                     {t.desc ? (
-                      <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                      <div className="mt-0.5 text-[11px] leading-snug text-[var(--ink-muted)]">
                         {t.desc}
                       </div>
                     ) : null}
@@ -2218,23 +2645,38 @@ export function LiveUiRenderer({
                     role="switch"
                     aria-checked={checked}
                     aria-label={t.label}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      updateState(t.key, !checked);
-                    }}
-                    className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors"
+                    data-hig-switch="true"
+                    onClick={handleToggle}
+                    className={`relative inline-flex shrink-0 items-center rounded-full p-[2px] transition-colors duration-200 ${
+                      isTouchSwitch ? "h-[30px] w-[50px]" : "h-[26px] w-[44px]"
+                    }`}
                     style={{
-                      backgroundColor: checked ? accent : "var(--surface-subtle)",
-                      borderColor: checked ? accent : "var(--border-strong)",
+                      backgroundColor: checked ? switchActiveBg : switchInactiveBg,
                     }}
                   >
+                    {/* Apple HIG Accessibility: non-color-only ON/OFF track glyphs */}
                     <span
-                      className={`inline-block h-4 w-4 rounded-full transition-transform ${
-                        checked ? "translate-x-[22px]" : "translate-x-[3px]"
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute left-[7px] h-2 w-[1.5px] rounded-full transition-opacity ${
+                        checked ? "bg-white/90 opacity-100" : "opacity-0"
                       }`}
-                      style={{
-                        backgroundColor: isDarkSurface ? "#edf2f7" : "#ffffff",
-                      }}
+                    />
+                    <span
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute right-[6.5px] h-2 w-2 rounded-full border-[1.5px] transition-opacity ${
+                        checked
+                          ? "opacity-0"
+                          : isDarkSurface
+                            ? "border-white/45 opacity-100"
+                            : "border-black/28 opacity-100"
+                      }`}
+                    />
+                    <span
+                      className={`hig-switch-thumb inline-block rounded-full bg-white shadow-[0_2px_4px_rgba(0,0,0,0.22),0_0.5px_1px_rgba(0,0,0,0.12)] transition-transform duration-200 ease-[cubic-bezier(0.34,1.3,0.64,1)] ${
+                        isTouchSwitch
+                          ? `h-[26px] w-[26px] ${checked ? "translate-x-[20px]" : "translate-x-0"}`
+                          : `h-[22px] w-[22px] ${checked ? "translate-x-[18px]" : "translate-x-0"}`
+                      }`}
                     />
                   </button>
                 </div>
@@ -2631,6 +3073,15 @@ export function LiveUiRenderer({
         const searchInputVal =
           gallerySearchInputs[widget.id] ?? defaultSearchQuery;
 
+        const focusedEntityIdx = focusedEntity
+          ? items.findIndex((it) =>
+              matchesFocusedEntity(focusedEntity.name, [
+                it.title,
+                it.subtitle,
+                it.value,
+              ]),
+            )
+          : -1;
         const stateSelectedIdx =
           galleryStateKey && state[galleryStateKey] !== undefined
             ? items.findIndex(
@@ -2640,18 +3091,23 @@ export function LiveUiRenderer({
               )
             : -1;
         const selectedIdx =
-          stateSelectedIdx >= 0
-            ? stateSelectedIdx
-            : Math.min(
-                Math.max(0, selectedMediaMap[widget.id] ?? 0),
-                Math.max(0, items.length - 1),
-              );
+          focusedEntityIdx >= 0
+            ? focusedEntityIdx
+            : stateSelectedIdx >= 0
+              ? stateSelectedIdx
+              : Math.min(
+                  Math.max(0, selectedMediaMap[widget.id] ?? 0),
+                  Math.max(0, items.length - 1),
+                );
+        const span = options?.slotColSpan ?? 12;
         const gridCols =
-          device === "mobile" || isOpticalHud
+          device === "mobile" || isOpticalHud || span <= 5
             ? "grid-cols-1"
-            : items.length >= 3
-              ? "grid-cols-3"
-              : "grid-cols-2";
+            : span <= 7
+              ? "grid-cols-2"
+              : items.length >= 3
+                ? "grid-cols-3"
+                : "grid-cols-2";
 
         const selectMediaItem = (idx: number) => {
           setSelectedMediaMap((prev) => ({
@@ -2659,13 +3115,17 @@ export function LiveUiRenderer({
             [widget.id]: idx,
           }));
           const chosen = items[idx];
-          if (galleryStateKey && chosen) {
-            updateState(galleryStateKey, chosen.value ?? chosen.id ?? chosen.title);
+          if (chosen) {
+            toggleFocusedEntity(chosen.title, widget.id);
+            if (galleryStateKey) {
+              updateState(galleryStateKey, chosen.value ?? chosen.id ?? chosen.title);
+            }
           }
         };
 
         return (
           <div className="flex flex-col gap-2.5">
+            {renderReactiveMetaStrip(reactiveMeta)}
             <div
               className="flex flex-wrap items-center justify-between gap-2"
               onClick={(e) => e.stopPropagation()}
@@ -3150,12 +3610,122 @@ export function LiveUiRenderer({
   const isSingleColumn =
     device === "mobile" || isOpticalHud || isInlineCard;
 
-  const { visibleSections: sections, hiddenP3Count } =
+  const { visibleSections: rawVisibleSections, hiddenP3Count } =
     filterVisiblePrioritySections(
       blueprint.layoutPlan.sections,
       priorityMap,
       isSingleColumn,
     );
+
+  // Apple HIG Proximity & Docked Attachment:
+  // Any non-P1-global `segmented_toggle` or `tab_switcher` that occupies its own full-width row
+  // and controls EXACTLY ONE visible display widget is docked directly into that target card's
+  // top header/control bar instead of floating as a disconnected card.
+  const { sections, dockedControlsByTarget } = useMemo(() => {
+    const visibleIdSet = new Set<string>();
+    const multiColSlotIds = new Set<string>();
+
+    for (const sec of rawVisibleSections) {
+      for (const s of sec.slots) visibleIdSet.add(s.widgetId);
+      if (!isSingleColumn) {
+        let row: typeof sec.slots = [];
+        let used = 0;
+        const flush = () => {
+          if (row.length > 1) {
+            for (const s of row) multiColSlotIds.add(s.widgetId);
+          }
+          row = [];
+          used = 0;
+        };
+        for (const s of sec.slots) {
+          const span = Math.min(12, Math.max(1, s.colSpan));
+          if (row.length > 0 && used + span > 12) flush();
+          row.push(s);
+          used += span;
+          if (used >= 12) flush();
+        }
+        flush();
+      }
+    }
+
+    const dockedMap = new Map<string, WidgetSpec[]>();
+    const dockedIds = new Set<string>();
+
+    for (const sec of rawVisibleSections) {
+      for (const s of sec.slots) {
+        const w = widgetMap.get(s.widgetId);
+        if (!w) continue;
+        if (
+          w.componentType !== "segmented_toggle" &&
+          w.componentType !== "tab_switcher"
+        ) {
+          continue;
+        }
+        if (multiColSlotIds.has(w.id)) continue;
+        const prioMeta = priorityMap[w.id];
+        if (prioMeta?.isP1ControlDriver) continue;
+        const visibleTargets = (prioMeta?.drivesWidgetIds ?? []).filter((tid) =>
+          visibleIdSet.has(tid),
+        );
+        if (visibleTargets.length !== 1) continue;
+        const targetId = visibleTargets[0];
+        const targetWidget = widgetMap.get(targetId);
+        if (
+          !targetWidget ||
+          targetWidget.interactionRole !== "display" ||
+          targetWidget.componentType === "header_summary" ||
+          targetWidget.componentType === "alert_callout" ||
+          targetWidget.componentType === "action_bar"
+        ) {
+          continue;
+        }
+        const list = dockedMap.get(targetId) ?? [];
+        list.push(w);
+        dockedMap.set(targetId, list);
+        dockedIds.add(w.id);
+      }
+    }
+
+    if (dockedIds.size === 0) {
+      return { sections: rawVisibleSections, dockedControlsByTarget: dockedMap };
+    }
+
+    const filteredSections = rawVisibleSections
+      .map((sec) => ({
+        ...sec,
+        slots: sec.slots.filter((s) => !dockedIds.has(s.widgetId)),
+      }))
+      .filter((sec) => sec.slots.length > 0);
+
+    return {
+      sections: filteredSections.length > 0 ? filteredSections : rawVisibleSections,
+      dockedControlsByTarget: dockedMap,
+    };
+  }, [rawVisibleSections, isSingleColumn, priorityMap, widgetMap]);
+
+  const hoveredTargetIds = useMemo(() => {
+    if (!hoveredControlId) return new Set<string>();
+    return new Set(priorityMap[hoveredControlId]?.drivesWidgetIds ?? []);
+  }, [hoveredControlId, priorityMap]);
+
+  const controlWriteKeySet = useMemo(() => {
+    const keys = new Set<string>();
+    for (const w of blueprint.widgetPlan.widgets) {
+      if (
+        w.componentType === "segmented_toggle" ||
+        w.componentType === "tab_switcher" ||
+        w.componentType === "filter_bar"
+      ) {
+        for (const k of w.writesState) keys.add(k);
+      }
+    }
+    return keys;
+  }, [blueprint.widgetPlan.widgets]);
+
+  const patchedWidgetIdSet = useMemo(
+    () => new Set(computeOutcome.patchedWidgets),
+    [computeOutcome.patchedWidgets],
+  );
   const hasLeadingHeader = sections[0]?.role === "header";
   const primarySectionIdx = sections.findIndex(
     (s) => s.role === "primary_workspace",
@@ -4219,6 +4789,45 @@ export function LiveUiRenderer({
           />
         ) : null}
 
+        {focusedEntity ? (
+          <div
+            id="live-focused-entity-banner"
+            onClick={(e) => e.stopPropagation()}
+            className={`flex flex-wrap items-center justify-between gap-2 border px-3 py-1.5 text-[11.5px] transition-all ${
+              isOpticalHud || isSpatialMr ? "rounded-2xl" : "rounded-xl"
+            }`}
+            style={{
+              backgroundColor: isDarkSurface ? accentSoft : `${accentSoft}cc`,
+              borderColor: isDarkSurface ? `${accent}88` : `${accent}55`,
+              color: isDarkSurface ? "var(--ink-primary)" : accent,
+            }}
+          >
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Link2 className="h-3.5 w-3.5 shrink-0" style={{ color: accent }} />
+              <span className="truncate font-medium">
+                已联动聚焦「{focusedEntity.name}」
+              </span>
+              {!isOpticalHud ? (
+                <span className="hidden text-[10.5px] opacity-80 sm:inline">
+                  · 表格 / 卡片 / 图集 / 地图同步高亮
+                </span>
+              ) : null}
+            </div>
+            <button
+              id="live-clear-focus-entity-btn"
+              type="button"
+              onClick={() => {
+                setFocusedEntity(null);
+                setActiveMapStop(null);
+              }}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-current/25 px-2 py-0.5 text-[10.5px] font-medium transition hover:bg-black/5"
+            >
+              <X className="h-3 w-3" />
+              取消聚焦
+            </button>
+          </div>
+        ) : null}
+
         {sections.map((section, sectionIdx) => {
           const showCustomSlotHere =
             activeCustomSlot && customSlotAfterSectionIdx === sectionIdx;
@@ -4244,6 +4853,51 @@ export function LiveUiRenderer({
                   const isAlert = widget.componentType === "alert_callout";
                   const prio = priorityMap[widget.id];
                   const factSt = webFactStatusById.get(widget.id);
+                  const isStandaloneControlStrip =
+                    widget.componentType === "segmented_toggle" ||
+                    widget.componentType === "tab_switcher" ||
+                    widget.componentType === "filter_bar";
+                  const drivenTargetIds = prio?.drivesWidgetIds ?? [];
+                  const drivenTargetNames = drivenTargetIds
+                    .map((id) => widgetMap.get(id)?.title)
+                    .filter((t): t is string => Boolean(t))
+                    .slice(0, 3);
+                  const isHoveredTarget = hoveredTargetIds.has(widget.id);
+                  const isPulsing = Boolean(
+                    livePulse &&
+                      widget.interactionRole === "display" &&
+                      (widget.readsState.includes(livePulse.stateKey) ||
+                        patchedWidgetIdSet.has(widget.id) ||
+                        (controlWriteKeySet.has(livePulse.stateKey) &&
+                          (widget.componentType === "comparison_table" ||
+                            widget.componentType === "item_card_grid" ||
+                            widget.componentType === "media_gallery" ||
+                            widget.componentType === "calendar_agenda"))),
+                  );
+                  const dockedControls = dockedControlsByTarget.get(widget.id) ?? [];
+                  const singleDockedCtrl =
+                    dockedControls.length === 1 ? dockedControls[0] : null;
+                  const singleDockedOptionCount = singleDockedCtrl
+                    ? (() => {
+                        const d = liveData[singleDockedCtrl.id] ?? {};
+                        return singleDockedCtrl.componentType === "tab_switcher"
+                          ? asRecordArray(d.tabs).length
+                          : asRecordArray(d.options).length;
+                      })()
+                    : 0;
+                  const canInlineDockInHeader = Boolean(
+                    singleDockedCtrl &&
+                      !isSingleColumn &&
+                      slot.colSpan >= 8 &&
+                      singleDockedOptionCount > 0 &&
+                      singleDockedOptionCount <= 3,
+                  );
+
+                  const cardPaddingClass = isStandaloneControlStrip
+                    ? "px-3 py-2.5"
+                    : blueprint.polish.density === "spacious"
+                      ? "p-4"
+                      : "p-3.5";
 
                   return (
                     <div
@@ -4254,32 +4908,57 @@ export function LiveUiRenderer({
                       data-p1-control-driver={
                         prio?.isP1ControlDriver ? "true" : undefined
                       }
+                      data-hig-control-bar={
+                        isStandaloneControlStrip ? "true" : undefined
+                      }
+                      data-hig-linked-highlight={
+                        isHoveredTarget ? "true" : undefined
+                      }
+                      onMouseEnter={
+                        drivenTargetIds.length > 0
+                          ? () => setHoveredControlId(widget.id)
+                          : undefined
+                      }
+                      onMouseLeave={
+                        drivenTargetIds.length > 0
+                          ? () =>
+                              setHoveredControlId((prev) =>
+                                prev === widget.id ? null : prev,
+                              )
+                          : undefined
+                      }
                       onClick={() => onSelectWidget(slot.widgetId)}
-                      style={
-                        !isSingleColumn
+                      style={{
+                        ...(!isSingleColumn
                           ? {
                               gridColumn: `span ${Math.min(12, Math.max(1, slot.colSpan))} / span ${Math.min(12, Math.max(1, slot.colSpan))}`,
                               gridRow: `span ${Math.min(4, Math.max(1, slot.rowSpan))} / span ${Math.min(4, Math.max(1, slot.rowSpan))}`,
                             }
-                          : undefined
-                      }
+                          : {}),
+                        ...(isHoveredTarget && !isAlert
+                          ? {
+                              borderColor: accent,
+                              boxShadow: `0 0 0 1.5px ${accent}`,
+                            }
+                          : {}),
+                      }}
                       className={`cursor-pointer transition-all ${
                         isOpticalHud || isSpatialMr ? "rounded-2xl" : "rounded-xl"
-                      } ${
+                      } ${isPulsing ? "hig-live-pulse" : ""} ${
                         isAlert
                           ? ""
                           : `border ${
                               isAndroidXrHud
-                                ? "border-emerald-300/22 bg-[#121716] p-3.5"
+                                ? `border-emerald-300/22 bg-[#121716] ${cardPaddingClass}`
                                 : isMetaHud
-                                  ? "border-white/15 bg-[#14171d] p-3.5"
+                                  ? `border-white/15 bg-[#14171d] ${cardPaddingClass}`
                                   : isSpatialMr
-                                    ? "border-sky-100/18 bg-[#141d2e]/74 p-3.5 backdrop-blur-md"
-                                    : `bg-white ${
-                                        blueprint.polish.density === "spacious"
-                                          ? "p-4"
-                                          : "p-3.5"
-                                      }`
+                                    ? `border-sky-100/18 bg-[#141d2e]/74 backdrop-blur-md ${cardPaddingClass}`
+                                    : `${
+                                        isStandaloneControlStrip
+                                          ? "bg-[var(--surface-canvas)]/95"
+                                          : "bg-white"
+                                      } ${cardPaddingClass}`
                             }`
                       } ${
                         isSelected && !isAlert
@@ -4297,9 +4976,13 @@ export function LiveUiRenderer({
                     >
                       {!isAlert &&
                       widget.componentType !== "header_summary" &&
-                      widget.componentType !== "tab_switcher" &&
-                      widget.componentType !== "action_bar" ? (
-                        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                      widget.componentType !== "action_bar" &&
+                      !(widget.componentType === "tab_switcher" && drivenTargetNames.length === 0) ? (
+                        <div
+                          className={`${
+                            isStandaloneControlStrip ? "mb-2" : "mb-2.5"
+                          } flex flex-wrap items-center justify-between gap-2`}
+                        >
                           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                             {prio ? (
                               <span
@@ -4326,6 +5009,39 @@ export function LiveUiRenderer({
                             >
                               {widget.title}
                             </span>
+                            {(isStandaloneControlStrip ||
+                              (!isOpticalHud &&
+                                (widget.componentType === "stepper_toggle_group" ||
+                                  widget.componentType === "parameter_slider"))) &&
+                            drivenTargetNames.length > 0 ? (
+                              <span
+                                title={`联动控制：${drivenTargetNames.join("、")}`}
+                                className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.2 text-[9.5px] font-medium ${
+                                  isDarkSurface
+                                    ? "bg-white/10 text-white/75"
+                                    : "bg-black/[0.045] text-[var(--ink-muted)]"
+                                }`}
+                              >
+                                <Link2 className="h-2.5 w-2.5" style={{ color: accent }} />
+                                联动：{drivenTargetNames.join(" · ")}
+                                {drivenTargetIds.length > drivenTargetNames.length
+                                  ? ` +${drivenTargetIds.length - drivenTargetNames.length}`
+                                  : ""}
+                              </span>
+                            ) : null}
+                            {isPulsing ? (
+                              <span
+                                data-live-pulse-badge="true"
+                                className="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.2 text-[9.5px] font-semibold"
+                                style={{ backgroundColor: accentSoft, color: accent }}
+                              >
+                                <span
+                                  className="h-1.5 w-1.5 rounded-full"
+                                  style={{ backgroundColor: accent }}
+                                />
+                                已联动
+                              </span>
+                            ) : null}
                             {factSt ? (
                               <span
                                 data-web-fact-status={factSt.status}
@@ -4352,7 +5068,28 @@ export function LiveUiRenderer({
                               </span>
                             ) : null}
                           </div>
-                          {!isOpticalHud ? (
+
+                          {canInlineDockInHeader && singleDockedCtrl ? (
+                            <div
+                              id={`live-slot-${singleDockedCtrl.id}`}
+                              data-hig-docked="inline"
+                              data-docked-to={widget.id}
+                              data-priority-tier={priorityMap[singleDockedCtrl.id]?.tier}
+                              data-priority-rank={priorityMap[singleDockedCtrl.id]?.rank}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectWidget(singleDockedCtrl.id);
+                              }}
+                              className="shrink-0"
+                            >
+                              <WidgetErrorBoundary
+                                key={singleDockedCtrl.id}
+                                widgetTitle={singleDockedCtrl.title}
+                              >
+                                {renderWidget(singleDockedCtrl, { compactDocked: true })}
+                              </WidgetErrorBoundary>
+                            </div>
+                          ) : !isOpticalHud ? (
                             <span className="font-mono text-[9.5px] text-[var(--ink-muted)]">
                               {widget.componentType}
                             </span>
@@ -4376,11 +5113,38 @@ export function LiveUiRenderer({
                         </div>
                       ) : null}
 
+                      {!canInlineDockInHeader && dockedControls.length > 0 ? (
+                        <div className="mb-2.5 flex flex-col gap-1.5 border-b border-[var(--border-hairline)] pb-2.5">
+                          {dockedControls.map((ctrl) => (
+                            <div
+                              key={ctrl.id}
+                              id={`live-slot-${ctrl.id}`}
+                              data-hig-docked="attached"
+                              data-docked-to={widget.id}
+                              data-priority-tier={priorityMap[ctrl.id]?.tier}
+                              data-priority-rank={priorityMap[ctrl.id]?.rank}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectWidget(ctrl.id);
+                              }}
+                              className="flex flex-col gap-1"
+                            >
+                              <WidgetErrorBoundary
+                                key={ctrl.id}
+                                widgetTitle={ctrl.title}
+                              >
+                                {renderWidget(ctrl)}
+                              </WidgetErrorBoundary>
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
+
                       <WidgetErrorBoundary
                         key={widget.id}
                         widgetTitle={widget.title}
                       >
-                        {renderWidget(widget)}
+                        {renderWidget(widget, { slotColSpan: slot.colSpan })}
                       </WidgetErrorBoundary>
                     </div>
                   );
