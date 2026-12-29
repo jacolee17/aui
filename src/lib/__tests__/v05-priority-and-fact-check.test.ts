@@ -20,7 +20,12 @@ import {
   pruneP3WidgetsBeforeDownstream,
   sortWidgetPayloadByPriority,
 } from "@/lib/pipeline/priority-engine";
-import { buildTurboPlanPrompt } from "@/lib/prompts/turbo-plan-prompt";
+import {
+  buildTurboPlanPrompt,
+  sanitizeShortTextList,
+} from "@/lib/prompts/turbo-plan-prompt";
+import { extractKnownCities } from "@/lib/connectors/grounding";
+import { fetchLiveWeather } from "@/lib/connectors/live-apis";
 import {
   buildDataTrackPrompt,
   widgetPlanNeedsDynamicCompute,
@@ -1280,5 +1285,144 @@ describe("v0.5 — 5-Platform Deterministic Priority Engine & Right-Track Web Fa
       .flatMap((s) => s.slots)
       .map((s) => localMap[s.widgetId].tier);
     expect(tierOrder).toEqual(["P1", "P1", "P1", "P2", "P2"]);
+  });
+
+  it("strips stray numbers, leading numbering prefixes, and echoed placeholders from nextActions", () => {
+    expect(
+      sanitizeShortTextList(
+        [1, "1", "结合硬件的下一步1", "下一步2", "1. 对比昆明与厦门天气", "• 切换出行天数", "2、切换出行天数"],
+        ["默认动作"],
+      ),
+    ).toEqual(["对比昆明与厦门天气", "切换出行天数"]);
+
+    expect(sanitizeShortTextList(["1", "2.", "下一步1"], ["查看核心结论"])).toEqual([
+      "查看核心结论",
+    ]);
+  });
+
+  it("extracts multiple cities in prompt order and fetches BOTH Kunming & Xiamen weather in Step 0", async () => {
+    expect(extractKnownCities("元旦去昆明还是厦门旅游？看下昆明和厦门的天气")).toEqual([
+      "昆明",
+      "厦门",
+    ]);
+
+    const queriedCoords: string[] = [];
+    const dualWeatherFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("api.open-meteo.com/v1/forecast")) {
+        queriedCoords.push(url);
+        const isKunming = url.includes("latitude=25.039");
+        return new Response(
+          JSON.stringify({
+            current: {
+              time: "2026-12-29T20:00",
+              temperature_2m: isKunming ? 16.0 : 15.0,
+              apparent_temperature: isKunming ? 14.5 : 13.9,
+              relative_humidity_2m: isKunming ? 50 : 83,
+              wind_speed_10m: isKunming ? 8.0 : 12.0,
+              weather_code: isKunming ? 1 : 61,
+            },
+            daily: {
+              time: ["2026-12-29", "2026-12-30", "2026-12-31"],
+              weather_code: isKunming ? [0, 1, 2] : [61, 45, 2],
+              temperature_2m_max: isKunming ? [21, 22, 22] : [17, 20, 21],
+              temperature_2m_min: isKunming ? [7, 9, 10] : [12, 12, 13],
+              precipitation_probability_max: isKunming ? [0, 5, 10] : [86, 0, 0],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("image.baidu.com")) {
+        throw new Error("skip images in unit test");
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  coreVerdict: "昆明晴暖无雨(7~21°C)，厦门今日有雨(12~17°C)",
+                  canonicalFacts: [
+                    { key: "km_temp", label: "昆明气温", value: "16°C" },
+                    { key: "xm_temp", label: "厦门气温", value: "15°C" },
+                  ],
+                }),
+              },
+            },
+          ],
+          usage: { prompt_tokens: 20, completion_tokens: 20, total_tokens: 40 },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const anchor = await buildSharedFactAnchor({
+      prompt: "元旦去昆明还是厦门旅游？看下两地天气对比",
+      provider: "ark",
+      baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
+      apiKey: "test-key",
+      fetchImpl: dualWeatherFetch,
+    });
+
+    expect(queriedCoords.length).toBe(2);
+    const weatherTraces = anchor.liveDataSources.filter((t) => t.kind === "weather" && t.ok);
+    expect(weatherTraces.map((t) => t.query).sort()).toEqual(["厦门", "昆明"]);
+    expect(anchor.liveGroundingSnippet).toContain("城市=昆明");
+    expect(anchor.liveGroundingSnippet).toContain("城市=厦门");
+    expect(anchor.canonicalFacts.some((f) => f.label === "昆明实测气温")).toBe(true);
+    expect(anchor.canonicalFacts.some((f) => f.label === "厦门实测气温")).toBe(true);
+  });
+
+  it("falls back to Volcano Ark Beijing web_search inside fetchLiveWeather when Open-Meteo fails on China networks", async () => {
+    const chinaBlockedToolFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("open-meteo.com")) {
+        throw new Error("ETIMEDOUT open-meteo blocked");
+      }
+      if (url.includes("/responses")) {
+        return new Response(
+          JSON.stringify({
+            output: [
+              { type: "web_search_call", status: "completed" },
+              {
+                type: "message",
+                content: [
+                  {
+                    type: "output_text",
+                    text: JSON.stringify({
+                      tempC: 16.9,
+                      feelsLikeC: 15.5,
+                      humidityPct: 52,
+                      windKmh: 9,
+                      precipProbPct: 0,
+                      condition: "晴",
+                      daily: [
+                        { date: "2026-12-29", minC: 7, maxC: 20, condition: "晴", precipProbPct: 0 },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error(`unexpected url ${url}`);
+    };
+
+    const w = await fetchLiveWeather({
+      city: "昆明",
+      arkApiKey: "test-key",
+      allowArkFallback: true,
+      fetchImpl: chinaBlockedToolFetch,
+    });
+    expect(w.provider).toBe("ark_web_search");
+    expect(w.resolvedName).toBe("昆明");
+    expect(w.tempC).toBe(16.9);
+    expect(w.condition).toBe("晴");
+    expect(w.rainWarning).toBe(false);
+    expect(w.daily[0]?.maxC).toBe(20);
   });
 });

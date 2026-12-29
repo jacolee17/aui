@@ -15,86 +15,13 @@ import type {
   WebImageResult,
 } from "./types";
 
-const KNOWN_CITIES = [
-  "台北",
-  "臺北",
-  "大理",
-  "东京",
-  "北京",
-  "上海",
-  "深圳",
-  "广州",
-  "杭州",
-  "成都",
-  "重庆",
-  "西安",
-  "香港",
-  "澳门",
-  "京都",
-  "大阪",
-  "首尔",
-  "新加坡",
-  "丽江",
-  "三亚",
-  "厦门",
-  "福州",
-  "青岛",
-  "苏州",
-  "南京",
-  "武汉",
-  "长沙",
-  "天津",
-  "昆明",
-  "桂林",
-  "海口",
-  "珠海",
-  "宁波",
-  "无锡",
-  "济南",
-  "郑州",
-  "沈阳",
-  "大连",
-  "哈尔滨",
-  "合肥",
-  "南昌",
-  "Taipei",
-  "Tokyo",
-  "Dali",
-  "Shanghai",
-  "Beijing",
-  "Xiamen",
-  "Hangzhou",
-  "Chengdu",
-  "Shenzhen",
-  "Guangzhou",
-];
+import {
+  detectTargetCities,
+  detectTargetCity,
+  extractKnownCities,
+} from "./city-detect";
 
-export function detectTargetCity(
-  userPrompt: string,
-  intent: IntentResult,
-): string | null {
-  const combined = [
-    userPrompt,
-    intent.taskTitle,
-    intent.userGoal,
-    ...intent.entities.map((e) => `${e.label} ${e.value}`),
-  ].join(" ");
-
-  for (const city of KNOWN_CITIES) {
-    if (combined.toLowerCase().includes(city.toLowerCase())) {
-      return city === "臺北" ? "台北" : city;
-    }
-  }
-
-  // Fallback: check destination/city/location entity
-  const locEntity = intent.entities.find((e) =>
-    /city|location|destination|城市|地点|目的地|区域/i.test(`${e.key} ${e.label}`),
-  );
-  if (locEntity && locEntity.value.trim().length >= 2 && locEntity.value.trim().length <= 12) {
-    return locEntity.value.trim();
-  }
-  return null;
-}
+export { detectTargetCities, detectTargetCity, extractKnownCities };
 
 export function detectGroundingNeeds(
   userPrompt: string,
@@ -102,6 +29,7 @@ export function detectGroundingNeeds(
   widgetPlan: WidgetPlanResult,
 ): {
   city: string | null;
+  cities: string[];
   needsWeather: boolean;
   needsPlaces: boolean;
   placesKeyword: string | null;
@@ -118,7 +46,8 @@ export function detectGroundingNeeds(
     ...intent.fiveQuestions.acquisitionPlan.map((a) => `${a.infoName} ${a.detail}`),
   ].join(" ");
 
-  const city = detectTargetCity(userPrompt, intent);
+  const cities = detectTargetCities(userPrompt, intent, 3);
+  const city = cities[0] ?? null;
   const hasMapWidget = widgetPlan.widgets.some(
     (w) => w.componentType === "map_route_placeholder",
   );
@@ -127,8 +56,10 @@ export function detectGroundingNeeds(
   );
 
   const needsWeather =
-    Boolean(city) &&
-    (/天气|气温|下雨|带伞|穿衣|降雨|预报|出差|游玩|攻略|周末|weather|forecast|rain/i.test(combined) ||
+    cities.length > 0 &&
+    (/天气|气温|下雨|带伞|穿衣|降雨|预报|出差|游玩|攻略|周末|旅游|旅行|行程|出行|气候|暖和|冷|热|避寒|避暑|过冬|度假|还是|对比|weather|forecast|rain/i.test(
+      combined,
+    ) ||
       (hasMapWidget && /旅行|行程|团建|旅游|出行|自由行/i.test(combined)));
 
   const placeKeywordMatch = combined.match(
@@ -162,12 +93,15 @@ export function detectGroundingNeeds(
     /实拍|图片|图集|照片|画廊|打卡|景点|美食|烤羊肉|咖啡馆|穿搭|风景/i.test(combined);
   const imageQuery = needsImages
     ? extractImageSearchQuery(
-        city ? `${city} ${placesKeyword ?? intent.taskTitle}` : `${userPrompt} ${intent.taskTitle}`,
+        cities.length > 0
+          ? `${cities.slice(0, 2).join(" ")} ${placesKeyword ?? intent.taskTitle}`
+          : `${userPrompt} ${intent.taskTitle}`,
       )
     : null;
 
   return {
     city,
+    cities,
     needsWeather,
     needsPlaces,
     placesKeyword,
@@ -186,7 +120,7 @@ export interface LiveGroundingResult {
 }
 
 /**
- * Fetches real-time external API context (weather, real POIs, live FX, web search images) in parallel
+ * Fetches real-time external API context (multi-city weather, real POIs, live FX, web search images) in parallel
  * before Left-Track Data generation, bounded by a tight timeout so it never stalls the pipeline.
  */
 export async function gatherLiveGrounding(
@@ -195,13 +129,20 @@ export async function gatherLiveGrounding(
   widgetPlan: WidgetPlanResult,
   options?: {
     credentials?: ConnectorCredentials;
+    arkApiKey?: string;
+    arkBaseUrl?: string;
+    onlyCities?: string[];
     fetchImpl?: typeof fetch;
     timeoutMs?: number;
   },
 ): Promise<LiveGroundingResult> {
   const needs = detectGroundingNeeds(userPrompt, intent, widgetPlan);
+  const weatherCities =
+    options?.onlyCities && options.onlyCities.length > 0
+      ? options.onlyCities.slice(0, 3)
+      : needs.cities.slice(0, 3);
   if (
-    !needs.needsWeather &&
+    (!needs.needsWeather || weatherCities.length === 0) &&
     !needs.needsPlaces &&
     !needs.needsFx &&
     !needs.needsImages
@@ -221,46 +162,52 @@ export async function gatherLiveGrounding(
     traces.push(trace);
   };
 
-  if (needs.needsWeather && needs.city) {
-    const city = needs.city;
-    tasks.push(
-      (async () => {
-        const started = Date.now();
-        try {
-          const w = await fetchLiveWeather({
-            city,
-            credentials: options?.credentials,
-            fetchImpl: options?.fetchImpl,
-          });
-          const latencyMs = Date.now() - started;
-          const forecastStr = w.daily
-            .map((d) => `${d.date}: ${d.condition} ${d.minC}~${d.maxC}°C(降水${d.precipProbPct}%)`)
-            .join(" | ");
-          pushResult(
-            `- 【实时气象 · ${w.providerLabel}】城市=${w.resolvedName}（观测 ${w.observedAt}）：当前 ${w.tempC}°C（体感 ${w.feelsLikeC}°C）、${w.condition}、湿度 ${w.humidityPct}%、风速 ${w.windKmh}km/h、今日降水概率 ${w.precipProbPct}%。带伞建议：${w.umbrellaAdvice} 穿衣建议：${w.clothingAdvice} 未来3日：${forecastStr}`,
-            {
+  if (needs.needsWeather && weatherCities.length > 0) {
+    for (const targetCity of weatherCities) {
+      tasks.push(
+        (async () => {
+          const started = Date.now();
+          try {
+            const w = await fetchLiveWeather({
+              city: targetCity,
+              credentials: options?.credentials,
+              arkApiKey: options?.arkApiKey,
+              arkBaseUrl: options?.arkBaseUrl,
+              fetchImpl: options?.fetchImpl,
+            });
+            const latencyMs = Date.now() - started;
+            const forecastStr = w.daily
+              .map(
+                (d) =>
+                  `${d.date}: ${d.condition} ${d.minC}~${d.maxC}°C(降水${d.precipProbPct}%)`,
+              )
+              .join(" | ");
+            pushResult(
+              `- 【实时气象 · ${w.providerLabel}】城市=${w.resolvedName}（观测 ${w.observedAt}）：当前 ${w.tempC}°C（体感 ${w.feelsLikeC}°C）、${w.condition}、湿度 ${w.humidityPct}%、风速 ${w.windKmh}km/h、今日降水概率 ${w.precipProbPct}%。带伞建议：${w.umbrellaAdvice} 穿衣建议：${w.clothingAdvice} 未来3日：${forecastStr}`,
+              {
+                kind: "weather",
+                provider: w.provider,
+                providerLabel: w.providerLabel,
+                query: targetCity,
+                latencyMs,
+                summary: `${w.resolvedName} ${w.tempC}°C ${w.condition}（降水 ${w.precipProbPct}%）`,
+                ok: true,
+              },
+            );
+          } catch (err) {
+            pushResult(null, {
               kind: "weather",
-              provider: w.provider,
-              providerLabel: w.providerLabel,
-              query: city,
-              latencyMs,
-              summary: `${w.resolvedName} ${w.tempC}°C ${w.condition}（降水 ${w.precipProbPct}%）`,
-              ok: true,
-            },
-          );
-        } catch (err) {
-          pushResult(null, {
-            kind: "weather",
-            provider: "open_meteo",
-            providerLabel: "实时气象 API",
-            query: city,
-            latencyMs: Date.now() - started,
-            summary: err instanceof Error ? err.message : "查询超时",
-            ok: false,
-          });
-        }
-      })(),
-    );
+              provider: "open_meteo",
+              providerLabel: "实时气象 API",
+              query: targetCity,
+              latencyMs: Date.now() - started,
+              summary: err instanceof Error ? err.message : "查询超时",
+              ok: false,
+            });
+          }
+        })(),
+      );
+    }
   }
 
   if (needs.needsPlaces && needs.city && needs.placesKeyword) {

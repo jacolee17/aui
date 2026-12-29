@@ -16,6 +16,7 @@ import type {
 } from "./types";
 
 import { TtlDedupeCache } from "./ttl-cache";
+import { callArkResponsesWebSearch } from "@/lib/llm/ark-client";
 
 const USER_AGENT = "AUI-Studio/0.3 (+https://github.com/jacolee17/aui)";
 const weatherCache = new TtlDedupeCache<LiveWeatherResponse>(5 * 60 * 1000, 128);
@@ -46,14 +47,18 @@ const CITY_GEO_ALIASES: Record<string, CityPreset> = {
   杭州: { name: "杭州", lat: 30.274, lng: 120.155, amapCity: "330100" },
   成都: { name: "成都", lat: 30.573, lng: 104.067, amapCity: "510100" },
   重庆: { name: "重庆", lat: 29.563, lng: 106.552, amapCity: "500000" },
+  chongqing: { name: "重庆", lat: 29.563, lng: 106.552, amapCity: "500000" },
   西安: { name: "西安", lat: 34.342, lng: 108.94, amapCity: "610100" },
+  xian: { name: "西安", lat: 34.342, lng: 108.94, amapCity: "610100" },
   香港: { name: "香港", lat: 22.319, lng: 114.169 },
   京都: { name: "京都", lat: 35.012, lng: 135.768 },
   大阪: { name: "大阪", lat: 34.694, lng: 135.502 },
   首尔: { name: "首尔", lat: 37.566, lng: 126.978 },
   新加坡: { name: "新加坡", lat: 1.352, lng: 103.82 },
   丽江: { name: "丽江", lat: 26.872, lng: 100.233, amapCity: "530700" },
+  lijiang: { name: "丽江", lat: 26.872, lng: 100.233, amapCity: "530700" },
   三亚: { name: "三亚", lat: 18.253, lng: 109.512, amapCity: "460200" },
+  sanya: { name: "三亚", lat: 18.253, lng: 109.512, amapCity: "460200" },
   厦门: { name: "厦门", lat: 24.479, lng: 118.089, amapCity: "350200" },
   xiamen: { name: "厦门", lat: 24.479, lng: 118.089, amapCity: "350200" },
   福州: { name: "福州", lat: 26.074, lng: 119.296, amapCity: "350100" },
@@ -64,6 +69,9 @@ const CITY_GEO_ALIASES: Record<string, CityPreset> = {
   长沙: { name: "长沙", lat: 28.228, lng: 112.939, amapCity: "430100" },
   天津: { name: "天津", lat: 39.084, lng: 117.201, amapCity: "120000" },
   昆明: { name: "昆明", lat: 25.039, lng: 102.718, amapCity: "530100" },
+  kunming: { name: "昆明", lat: 25.039, lng: 102.718, amapCity: "530100" },
+  拉萨: { name: "拉萨", lat: 29.652, lng: 91.172, amapCity: "540100" },
+  lhasa: { name: "拉萨", lat: 29.652, lng: 91.172, amapCity: "540100" },
   桂林: { name: "桂林", lat: 25.274, lng: 110.299, amapCity: "450300" },
   海口: { name: "海口", lat: 20.044, lng: 110.199, amapCity: "460100" },
   珠海: { name: "珠海", lat: 22.271, lng: 113.577, amapCity: "440400" },
@@ -263,9 +271,165 @@ async function resolveCityGeo(
   };
 }
 
+function translateWttrDescToZh(desc: string): { label: string; isRainy: boolean } {
+  const lower = desc.toLowerCase();
+  if (/thunder|storm/.test(lower)) return { label: "雷阵雨", isRainy: true };
+  if (/heavy rain|torrential/.test(lower)) return { label: "大雨", isRainy: true };
+  if (/rain|drizzle|shower/.test(lower)) return { label: "小雨/阵雨", isRainy: true };
+  if (/snow|sleet|blizzard/.test(lower)) return { label: "降雪", isRainy: true };
+  if (/fog|mist|haze/.test(lower)) return { label: "有雾", isRainy: false };
+  if (/overcast/.test(lower)) return { label: "阴天", isRainy: false };
+  if (/partly cloudy|cloudy/.test(lower)) return { label: "多云", isRainy: false };
+  if (/sunny|clear/.test(lower)) return { label: "晴朗", isRainy: false };
+  return { label: desc.trim() || "多云", isRainy: false };
+}
+
+function parseArkWeatherResponse(args: {
+  text: string;
+  cityText: string;
+  resolvedName: string;
+  lat: number;
+  lng: number;
+}): LiveWeatherResponse | null {
+  const raw = args.text.trim();
+  if (!raw) return null;
+
+  // Attempt strict JSON parse first
+  const jsonStart = raw.indexOf("{");
+  const jsonEnd = raw.lastIndexOf("}");
+  if (jsonStart !== -1 && jsonEnd > jsonStart) {
+    try {
+      const obj = JSON.parse(raw.slice(jsonStart, jsonEnd + 1)) as Record<string, unknown>;
+      const tempC = parseFiniteNumber(obj.tempC, Number.NaN);
+      if (Number.isFinite(tempC)) {
+        const feelsLikeC = parseFiniteNumber(obj.feelsLikeC, tempC);
+        const humidityPct = Math.max(0, Math.min(100, Math.round(parseFiniteNumber(obj.humidityPct, 60))));
+        const windKmh = Math.max(0, parseFiniteNumber(obj.windKmh, 10));
+        const condition =
+          typeof obj.condition === "string" && obj.condition.trim()
+            ? obj.condition.trim()
+            : "多云";
+        const isRainyCond = /雨|雪|雷/.test(condition);
+        const precipProbPct = Math.max(
+          0,
+          Math.min(
+            100,
+            Math.round(parseFiniteNumber(obj.precipProbPct, isRainyCond ? 70 : 15)),
+          ),
+        );
+        const rawDaily = Array.isArray(obj.daily)
+          ? (obj.daily as Array<Record<string, unknown>>)
+          : [];
+        const daily: LiveWeatherDay[] = rawDaily
+          .slice(0, 3)
+          .map((d, idx) => {
+            const dCond =
+              typeof d.condition === "string" && d.condition.trim()
+                ? d.condition.trim()
+                : condition;
+            const dRain = /雨|雪|雷/.test(dCond);
+            const fallbackDate = new Date(Date.now() + idx * 86_400_000)
+              .toISOString()
+              .slice(0, 10);
+            return {
+              date: typeof d.date === "string" && d.date.trim() ? d.date.trim() : fallbackDate,
+              minC: Math.round(parseFiniteNumber(d.minC, tempC - 4)),
+              maxC: Math.round(parseFiniteNumber(d.maxC, tempC + 4)),
+              condition: dCond,
+              precipProbPct: Math.max(
+                0,
+                Math.min(100, Math.round(parseFiniteNumber(d.precipProbPct, dRain ? 70 : 15))),
+              ),
+            };
+          });
+        const todayPrecip = daily[0]?.precipProbPct ?? precipProbPct;
+        const rainWarning = isRainyCond || todayPrecip >= 40;
+        return {
+          city: args.cityText,
+          resolvedName: args.resolvedName,
+          lat: args.lat,
+          lng: args.lng,
+          provider: "ark_web_search",
+          providerLabel: "火山方舟联网气象（中央气象台）",
+          tempC: Number(tempC.toFixed(1)),
+          feelsLikeC: Number(feelsLikeC.toFixed(1)),
+          humidityPct,
+          windKmh: Number(windKmh.toFixed(1)),
+          precipProbPct: todayPrecip,
+          condition,
+          rainWarning,
+          umbrellaAdvice: rainWarning
+            ? `实时预报「${condition}」（降水概率约 ${todayPrecip}%），外出建议带折叠伞或防风防雨外层。`
+            : `实时预报「${condition}」（降水概率约 ${todayPrecip}%），一般无需带伞。`,
+          clothingAdvice: buildClothingAdvice(feelsLikeC, windKmh, rainWarning),
+          daily,
+          observedAt: new Date().toISOString().slice(0, 16),
+        };
+      }
+    } catch {
+      // fall through to prose numeric extraction
+    }
+  }
+
+  // Fallback prose numeric extraction (e.g. "7~20°C", "当前 16.9℃", "小雨")
+  const rangeMatch = raw.match(/(-?\d{1,2}(?:\.\d)?)\s*[~～\-—至]\s*(-?\d{1,2}(?:\.\d)?)\s*[°℃]/);
+  const singleTempMatch = raw.match(/(?:当前|实况|气温)[^\d-]{0,6}(-?\d{1,2}(?:\.\d)?)\s*[°℃]/);
+  const minC = rangeMatch ? Number(rangeMatch[1]) : Number.NaN;
+  const maxC = rangeMatch ? Number(rangeMatch[2]) : Number.NaN;
+  const tempC = singleTempMatch
+    ? Number(singleTempMatch[1])
+    : Number.isFinite(minC) && Number.isFinite(maxC)
+      ? Number(((minC + maxC) / 2).toFixed(1))
+      : Number.NaN;
+  if (!Number.isFinite(tempC)) return null;
+
+  const condMatch = raw.match(/(雷阵雨|暴雨|大雨|中雨|小雨转多云|小雨|阵雨|毛毛雨|雨夹雪|降雪|多云转晴|晴转多云|局部多云|多云|阴天|阴|有雾|雾|晴朗|晴)/);
+  const condition = condMatch?.[1] ?? "多云";
+  const rainMatch = raw.match(/降水概率[^\d]{0,6}(\d{1,3})\s*%/);
+  const isRainy = /雨|雪|雷/.test(condition);
+  const precipProbPct = rainMatch
+    ? Math.max(0, Math.min(100, Number(rainMatch[1])))
+    : isRainy
+      ? 70
+      : 10;
+  const rainWarning = isRainy || precipProbPct >= 40;
+  const todayStr = new Date().toISOString().slice(0, 10);
+
+  return {
+    city: args.cityText,
+    resolvedName: args.resolvedName,
+    lat: args.lat,
+    lng: args.lng,
+    provider: "ark_web_search",
+    providerLabel: "火山方舟联网气象（中央气象台）",
+    tempC,
+    feelsLikeC: tempC,
+    humidityPct: 60,
+    windKmh: 10,
+    precipProbPct,
+    condition,
+    rainWarning,
+    umbrellaAdvice: rainWarning
+      ? `联网实况「${condition}」（降水约 ${precipProbPct}%），建议随身携带晴雨伞。`
+      : `联网实况「${condition}」，降水风险低，一般无需带伞。`,
+    clothingAdvice: buildClothingAdvice(tempC, 10, rainWarning),
+    daily: [
+      {
+        date: todayStr,
+        minC: Number.isFinite(minC) ? Math.round(minC) : Math.round(tempC - 4),
+        maxC: Number.isFinite(maxC) ? Math.round(maxC) : Math.round(tempC + 4),
+        condition,
+        precipProbPct,
+      },
+    ],
+    observedAt: new Date().toISOString().slice(0, 16),
+  };
+}
+
 /**
  * Fetches live real-time weather & 3-day forecast.
- * Priority: AMap Weather (if amapKey set and mainland city) -> Open-Meteo (zero-key global).
+ * Priority: AMap Weather (if amapKey set and mainland city) -> Open-Meteo (zero-key global)
+ * -> wttr.in (zero-key backup) -> Volcano Ark Beijing web_search (China-guaranteed fallback when allowArkFallback is true).
  */
 export async function fetchLiveWeather(
   params: {
@@ -273,6 +437,9 @@ export async function fetchLiveWeather(
     lat?: number;
     lng?: number;
     credentials?: ConnectorCredentials;
+    arkApiKey?: string;
+    arkBaseUrl?: string;
+    allowArkFallback?: boolean;
     fetchImpl?: typeof fetch;
   },
 ): Promise<LiveWeatherResponse> {
@@ -292,6 +459,9 @@ async function fetchLiveWeatherUncached(
     lat?: number;
     lng?: number;
     credentials?: ConnectorCredentials;
+    arkApiKey?: string;
+    arkBaseUrl?: string;
+    allowArkFallback?: boolean;
     fetchImpl?: typeof fetch;
   },
   creds: ConnectorCredentials,
@@ -333,7 +503,7 @@ async function fetchLiveWeatherUncached(
             windpower: string;
             reporttime: string;
           }>;
-        }>(amapLiveUrl, {}, 4500, fetchImpl),
+        }>(amapLiveUrl, {}, 4000, fetchImpl),
         fetchJsonWithTimeout<{
           status: string;
           forecasts?: Array<{
@@ -344,7 +514,7 @@ async function fetchLiveWeatherUncached(
               nighttemp: string;
             }>;
           }>;
-        }>(amapForecastUrl, {}, 4500, fetchImpl),
+        }>(amapForecastUrl, {}, 4000, fetchImpl),
       ]);
 
       const live = liveData.status === "1" ? liveData.lives?.[0] : undefined;
@@ -388,65 +558,181 @@ async function fetchLiveWeatherUncached(
     }
   }
 
-  // Zero-Key Global Standard: Open-Meteo
+  // Tier 2: Zero-Key Global Standard (Open-Meteo)
   const meteoUrl =
     `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}` +
     `&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code` +
     `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max` +
     `&forecast_days=3&timezone=auto`;
 
-  const meteo = await fetchJsonWithTimeout<{
-    current: {
-      time: string;
-      temperature_2m: number;
-      apparent_temperature: number;
-      relative_humidity_2m: number;
-      wind_speed_10m: number;
-      weather_code: number;
+  let lastError: unknown;
+  try {
+    const meteo = await fetchJsonWithTimeout<{
+      current: {
+        time: string;
+        temperature_2m: number;
+        apparent_temperature: number;
+        relative_humidity_2m: number;
+        wind_speed_10m: number;
+        weather_code: number;
+      };
+      daily: {
+        time: string[];
+        weather_code: number[];
+        temperature_2m_max: number[];
+        temperature_2m_min: number[];
+        precipitation_probability_max: number[];
+      };
+    }>(meteoUrl, {}, 3800, fetchImpl);
+
+    const cur = meteo.current;
+    const wmo = wmoCodeToZh(cur.weather_code);
+    const daily: LiveWeatherDay[] = (meteo.daily?.time ?? []).slice(0, 3).map((d, i) => ({
+      date: d,
+      minC: Math.round(meteo.daily.temperature_2m_min[i] ?? cur.temperature_2m - 3),
+      maxC: Math.round(meteo.daily.temperature_2m_max[i] ?? cur.temperature_2m + 3),
+      condition: wmoCodeToZh(meteo.daily.weather_code[i] ?? cur.weather_code).label,
+      precipProbPct: Math.round(meteo.daily.precipitation_probability_max[i] ?? 0),
+    }));
+
+    const todayPrecip = daily[0]?.precipProbPct ?? (wmo.isRainy ? 70 : 10);
+    const rainWarning = wmo.isRainy || todayPrecip >= 40;
+
+    return {
+      city: cityText,
+      resolvedName,
+      lat,
+      lng,
+      provider: "open_meteo",
+      providerLabel: "Open-Meteo 实时气象 API",
+      tempC: Number(cur.temperature_2m.toFixed(1)),
+      feelsLikeC: Number(cur.apparent_temperature.toFixed(1)),
+      humidityPct: Math.round(cur.relative_humidity_2m),
+      windKmh: Number(cur.wind_speed_10m.toFixed(1)),
+      precipProbPct: todayPrecip,
+      condition: wmo.label,
+      rainWarning,
+      umbrellaAdvice: rainWarning
+        ? `今日降水概率约 ${todayPrecip}%（${wmo.label}），强烈建议携带折伞或防风防水外层。`
+        : `当前「${wmo.label}」，降水概率仅 ${todayPrecip}%，一般无需带伞。`,
+      clothingAdvice: buildClothingAdvice(cur.apparent_temperature, cur.wind_speed_10m, rainWarning),
+      daily,
+      observedAt: cur.time || new Date().toISOString(),
     };
-    daily: {
-      time: string[];
-      weather_code: number[];
-      temperature_2m_max: number[];
-      temperature_2m_min: number[];
-      precipitation_probability_max: number[];
-    };
-  }>(meteoUrl, {}, 6000, fetchImpl);
+  } catch (err) {
+    lastError = err;
+  }
 
-  const cur = meteo.current;
-  const wmo = wmoCodeToZh(cur.weather_code);
-  const daily: LiveWeatherDay[] = (meteo.daily?.time ?? []).slice(0, 3).map((d, i) => ({
-    date: d,
-    minC: Math.round(meteo.daily.temperature_2m_min[i] ?? cur.temperature_2m - 3),
-    maxC: Math.round(meteo.daily.temperature_2m_max[i] ?? cur.temperature_2m + 3),
-    condition: wmoCodeToZh(meteo.daily.weather_code[i] ?? cur.weather_code).label,
-    precipProbPct: Math.round(meteo.daily.precipitation_probability_max[i] ?? 0),
-  }));
+  // Tier 2.5: Zero-key wttr.in fallback when Open-Meteo is unreachable/timed out
+  if (!params.fetchImpl) {
+    try {
+      const wttrUrl = `https://wttr.in/${lat.toFixed(3)},${lng.toFixed(3)}?format=j1`;
+      const wttr = await fetchJsonWithTimeout<{
+        current_condition?: Array<{
+          temp_C?: string;
+          FeelsLikeC?: string;
+          humidity?: string;
+          windspeedKmph?: string;
+          localObsDateTime?: string;
+          weatherDesc?: Array<{ value?: string }>;
+        }>;
+        weather?: Array<{
+          date?: string;
+          mintempC?: string;
+          maxtempC?: string;
+          hourly?: Array<{
+            chanceofrain?: string;
+            weatherDesc?: Array<{ value?: string }>;
+          }>;
+        }>;
+      }>(wttrUrl, {}, 3200, fetchImpl);
 
-  const todayPrecip = daily[0]?.precipProbPct ?? (wmo.isRainy ? 70 : 10);
-  const rainWarning = wmo.isRainy || todayPrecip >= 40;
+      const cur = wttr.current_condition?.[0];
+      if (cur) {
+        const tempC = parseFiniteNumber(cur.temp_C, Number.NaN);
+        if (Number.isFinite(tempC)) {
+          const feelsLikeC = parseFiniteNumber(cur.FeelsLikeC, tempC);
+          const humidityPct = Math.round(parseFiniteNumber(cur.humidity, 60));
+          const windKmh = parseFiniteNumber(cur.windspeedKmph, 10);
+          const descZh = translateWttrDescToZh(cur.weatherDesc?.[0]?.value ?? "");
+          const daily: LiveWeatherDay[] = (wttr.weather ?? []).slice(0, 3).map((d) => {
+            const hourly = d.hourly ?? [];
+            const maxRain = hourly.reduce(
+              (mx, h) => Math.max(mx, parseFiniteNumber(h.chanceofrain, 0)),
+              0,
+            );
+            const middayDesc = translateWttrDescToZh(
+              hourly[Math.floor(hourly.length / 2)]?.weatherDesc?.[0]?.value ?? "",
+            );
+            return {
+              date: d.date || new Date().toISOString().slice(0, 10),
+              minC: Math.round(parseFiniteNumber(d.mintempC, tempC - 4)),
+              maxC: Math.round(parseFiniteNumber(d.maxtempC, tempC + 4)),
+              condition: middayDesc.label,
+              precipProbPct: Math.round(maxRain),
+            };
+          });
+          const todayPrecip = daily[0]?.precipProbPct ?? (descZh.isRainy ? 70 : 10);
+          const rainWarning = descZh.isRainy || todayPrecip >= 40;
+          return {
+            city: cityText,
+            resolvedName,
+            lat,
+            lng,
+            provider: "wttr",
+            providerLabel: "wttr.in 实时气象备源",
+            tempC: Number(tempC.toFixed(1)),
+            feelsLikeC: Number(feelsLikeC.toFixed(1)),
+            humidityPct,
+            windKmh: Number(windKmh.toFixed(1)),
+            precipProbPct: todayPrecip,
+            condition: descZh.label,
+            rainWarning,
+            umbrellaAdvice: rainWarning
+              ? `今日降水概率约 ${todayPrecip}%（${descZh.label}），建议携带折伞。`
+              : `当前「${descZh.label}」，降水概率仅 ${todayPrecip}%，一般无需带伞。`,
+            clothingAdvice: buildClothingAdvice(feelsLikeC, windKmh, rainWarning),
+            daily,
+            observedAt: cur.localObsDateTime || new Date().toISOString().slice(0, 16),
+          };
+        }
+      }
+    } catch (err) {
+      lastError = err;
+    }
+  }
 
-  return {
-    city: cityText,
-    resolvedName,
-    lat,
-    lng,
-    provider: "open_meteo",
-    providerLabel: "Open-Meteo 实时气象 API",
-    tempC: Number(cur.temperature_2m.toFixed(1)),
-    feelsLikeC: Number(cur.apparent_temperature.toFixed(1)),
-    humidityPct: Math.round(cur.relative_humidity_2m),
-    windKmh: Number(cur.wind_speed_10m.toFixed(1)),
-    precipProbPct: todayPrecip,
-    condition: wmo.label,
-    rainWarning,
-    umbrellaAdvice: rainWarning
-      ? `今日降水概率约 ${todayPrecip}%（${wmo.label}），强烈建议携带折伞或防风防水外层。`
-      : `当前「${wmo.label}」，降水概率仅 ${todayPrecip}%，一般无需带伞。`,
-    clothingAdvice: buildClothingAdvice(cur.apparent_temperature, cur.wind_speed_10m, rainWarning),
-    daily,
-    observedAt: cur.time || new Date().toISOString(),
-  };
+  // Tier 3: Mainland-China-guaranteed fallback via Volcano Ark Beijing native web_search
+  const effectiveArkKey = params.arkApiKey?.trim() || process.env.ARK_API_KEY?.trim();
+  if (params.allowArkFallback && effectiveArkKey) {
+    try {
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const ws = await callArkResponsesWebSearch({
+        input: `今天是 ${todayIso}。请联网查询「${resolvedName}」当前实时气温和未来3天天气预报，并仅返回一个合法 JSON（不要 Markdown 包裹）：{"tempC":数字,"feelsLikeC":数字,"humidityPct":数字,"windKmh":数字,"precipProbPct":数字,"condition":"简体中文天气","daily":[{"date":"YYYY-MM-DD","minC":数字,"maxC":数字,"condition":"简体中文天气","precipProbPct":数字}]}`,
+        systemInstructions:
+          "你是气象数据提取接口。必须先用 web_search 查询中央气象台或中国天气网最新预报，只返回紧凑合法的 JSON 对象。",
+        apiKey: effectiveArkKey,
+        baseUrl: params.arkBaseUrl,
+        maxOutputTokens: 320,
+        timeoutMs: 8500,
+        fetchImpl: params.fetchImpl,
+      });
+      const parsed = parseArkWeatherResponse({
+        text: ws.text,
+        cityText,
+        resolvedName,
+        lat,
+        lng,
+      });
+      if (parsed) return parsed;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error(`实时天气查询失败（${resolvedName}）`);
 }
 
 /**

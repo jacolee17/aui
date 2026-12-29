@@ -85,6 +85,8 @@ async function handleToolAction(
         lat: parseOptionalNumber(params.lat),
         lng: parseOptionalNumber(params.lng),
         credentials,
+        arkApiKey,
+        allowArkFallback: true,
       });
       return NextResponse.json(
         { ok: true, action, latencyMs: Date.now() - startedAt, data },

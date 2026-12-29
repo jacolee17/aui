@@ -1,6 +1,6 @@
 export type PlacesProviderId = "dianping_proxy" | "amap" | "osm";
 export type RouteProviderId = "amap" | "osrm";
-export type WeatherProviderId = "amap" | "open_meteo";
+export type WeatherProviderId = "amap" | "open_meteo" | "wttr" | "ark_web_search";
 export type RouteTravelMode = "driving" | "walking" | "cycling";
 
 export interface ConnectorCredentials {

@@ -9,6 +9,7 @@ import type {
 
 export const AMAP_KEY_STORAGE = "aui_studio_amap_key";
 export const DIANPING_PROXY_STORAGE = "aui_studio_dianping_proxy_url";
+const ARK_KEY_STORAGE = "aui_studio_ark_api_key";
 
 export function readBrowserConnectorHeaders(): Record<string, string> {
   const headers: Record<string, string> = {};
@@ -20,6 +21,8 @@ export function readBrowserConnectorHeaders(): Record<string, string> {
       .getItem(DIANPING_PROXY_STORAGE)
       ?.trim();
     if (dianpingUrl) headers["x-dianping-proxy-url"] = dianpingUrl;
+    const arkKey = window.localStorage.getItem(ARK_KEY_STORAGE)?.trim();
+    if (arkKey) headers["x-ark-api-key"] = arkKey;
   } catch {
     // localStorage unavailable
   }

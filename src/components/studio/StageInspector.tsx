@@ -514,9 +514,21 @@ export function StageInspector({
                       <div className="rounded-lg border border-[var(--border-hairline)] p-2.5 text-[12px]">
                         <div className="font-mono text-[10px] text-[var(--ink-muted)]">Q2 · 下一步要干嘛</div>
                         <ul className="mt-1 space-y-0.5 text-[var(--ink-secondary)]">
-                          {blueprint.intent.fiveQuestions.nextActions.map((act, i) => (
-                            <li key={i}>• {act}</li>
-                          ))}
+                          {blueprint.intent.fiveQuestions.nextActions
+                            .map((act) =>
+                              act
+                                .trim()
+                                .replace(/^\s*(?:[•·\-–—*]|\d+\s*[.、)）:：])\s*/, "")
+                                .trim(),
+                            )
+                            .filter(
+                              (act) =>
+                                act.length >= 2 &&
+                                !/^[\d\s.,、:：;；\-–—•·*_/\\()（）【】[\]]+$/.test(act),
+                            )
+                            .map((act, i) => (
+                              <li key={i}>• {act}</li>
+                            ))}
                         </ul>
                       </div>
 

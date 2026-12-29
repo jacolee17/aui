@@ -9,6 +9,7 @@ import {
   fetchLivePlaces,
   fetchLiveWeather,
 } from "@/lib/connectors/live-apis";
+import { extractKnownCities } from "@/lib/connectors/grounding";
 import {
   extractImageSearchQuery,
   searchWebImages,
@@ -37,73 +38,8 @@ export {
   type SharedFactAnchor,
 } from "@/lib/pipeline/fact-audit";
 
-const KNOWN_CITIES = [
-  "台北",
-  "臺北",
-  "大理",
-  "东京",
-  "北京",
-  "上海",
-  "深圳",
-  "广州",
-  "杭州",
-  "成都",
-  "重庆",
-  "西安",
-  "香港",
-  "澳门",
-  "京都",
-  "大阪",
-  "首尔",
-  "新加坡",
-  "丽江",
-  "三亚",
-  "厦门",
-  "福州",
-  "青岛",
-  "苏州",
-  "南京",
-  "武汉",
-  "长沙",
-  "天津",
-  "昆明",
-  "桂林",
-  "海口",
-  "珠海",
-  "宁波",
-  "无锡",
-  "济南",
-  "郑州",
-  "沈阳",
-  "大连",
-  "哈尔滨",
-  "合肥",
-  "南昌",
-  "拉萨",
-  "Taipei",
-  "Tokyo",
-  "Dali",
-  "Shanghai",
-  "Beijing",
-  "Xiamen",
-  "Hangzhou",
-  "Chengdu",
-  "Shenzhen",
-  "Guangzhou",
-];
-
-function detectCityFromPrompt(prompt: string): string | null {
-  const lower = prompt.toLowerCase();
-  for (const c of KNOWN_CITIES) {
-    if (lower.includes(c.toLowerCase())) {
-      return c === "臺北" ? "台北" : c;
-    }
-  }
-  return null;
-}
-
 export function promptWantsWebImages(prompt: string): boolean {
-  return /景点|打卡|旅游|旅行|行程|实拍|图片|图集|照片|画廊|咖啡|餐厅|美食|烤羊肉|菜谱|食材|穿搭|装修|酒店|民宿|风景|洱海|鼓浪屿|东京|京都|台北|大理|厦门|北京|上海|博物馆|商品|手机|耳机|汽车|露营|拍照|摄影/i.test(
+  return /景点|打卡|旅游|旅行|行程|实拍|图片|图集|照片|画廊|咖啡|餐厅|美食|烤羊肉|菜谱|食材|穿搭|装修|酒店|民宿|风景|洱海|鼓浪屿|东京|京都|台北|大理|厦门|昆明|北京|上海|博物馆|商品|手机|耳机|汽车|露营|拍照|摄影/i.test(
     prompt,
   );
 }
@@ -120,13 +56,13 @@ const AnchorLlmSchema = z.object({
       }),
     )
     .min(2)
-    .max(8),
+    .max(10),
 });
 
 /**
  * Generates a single authoritative fact baseline ONCE per prompt before fanning out
- * across multiple hardware platforms, guaranteeing identical dates, live API readings,
- * core numbers, and verified web images across Desktop / Meta / Android XR / PICO / Mobile.
+ * across multiple hardware platforms, guaranteeing identical dates, live API readings
+ * (including multi-city comparisons like 昆明 vs 厦门), core numbers, and verified web images.
  */
 export async function buildSharedFactAnchor(params: {
   prompt: string;
@@ -140,11 +76,12 @@ export async function buildSharedFactAnchor(params: {
   const startedAt = Date.now();
   const today = formatTodayDateInfo();
   const prompt = params.prompt.trim();
-  const city = detectCityFromPrompt(prompt);
+  const targetCities = extractKnownCities(prompt, 3);
+  const city = targetCities[0] ?? null;
 
   const needsWeather =
-    Boolean(city) &&
-    /天气|气温|下雨|带伞|穿衣|降雨|预报|旅行|行程|旅游|出行|出差|游玩|攻略|周末|安排|打卡|weather|forecast/i.test(
+    targetCities.length > 0 &&
+    /天气|气温|下雨|带伞|穿衣|降雨|预报|旅行|行程|旅游|出行|出差|游玩|攻略|周末|安排|打卡|气候|暖和|冷|热|避寒|避暑|过冬|度假|还是|对比|weather|forecast/i.test(
       prompt,
     );
   const placeMatch = prompt.match(
@@ -188,71 +125,77 @@ export async function buildSharedFactAnchor(params: {
   ];
   let webImages: WebImageResult[] = [];
   let imageTrace: LiveDataSourceTrace | null = null;
-  let weatherFetched = false;
+  const fetchedWeatherCities = new Set<string>();
   let imageLanePromise: Promise<void> | null = null;
 
   if (params.provider === "ark" || !params.fetchImpl) {
     const factApiTasks: Array<Promise<void>> = [];
 
-    if (needsWeather && city) {
-      factApiTasks.push(
-        (async () => {
-          const s = Date.now();
-          try {
-            const w = await fetchLiveWeather({
-              city,
-              credentials: params.credentials,
-              fetchImpl: params.fetchImpl,
-            });
-            weatherFetched = true;
-            const forecastStr = w.daily
-              .map(
-                (d) =>
-                  `${d.date}: ${d.condition} ${d.minC}~${d.maxC}°C(降水${d.precipProbPct}%)`,
-              )
-              .join(" | ");
-            sections.push(
-              `- 【实时气象 · ${w.providerLabel}】城市=${w.resolvedName}（观测 ${w.observedAt}）：当前 ${w.tempC}°C（体感 ${w.feelsLikeC}°C）、${w.condition}、湿度 ${w.humidityPct}%、风速 ${w.windKmh}km/h、今日降水概率 ${w.precipProbPct}%。带伞建议：${w.umbrellaAdvice} 穿衣建议：${w.clothingAdvice} 未来3日：${forecastStr}`,
-            );
-            apiFacts.push(
-              {
-                key: "live_weather_temp",
-                label: `${w.resolvedName}实测气温`,
-                value: `${w.tempC}°C（体感 ${w.feelsLikeC}°C）`,
-                unit: "°C",
-                source: "live_api",
-              },
-              {
-                key: "live_weather_condition",
-                label: `${w.resolvedName}实况与降水`,
-                value: `${w.condition}，降水概率 ${w.precipProbPct}%`,
-                source: "live_api",
-              },
-              {
-                key: "live_umbrella_advice",
-                label: "带伞判定",
-                value: w.rainWarning ? "建议带伞" : "无需带伞",
-                source: "live_api",
-              },
-            );
-            traces.push({
-              kind: "weather",
-              provider: w.provider,
-              providerLabel: w.providerLabel,
-              query: city,
-              latencyMs: Date.now() - s,
-              summary: `${w.resolvedName} ${w.tempC}°C ${w.condition}（降水 ${w.precipProbPct}%）`,
-              ok: true,
-            });
-          } catch (err) {
-            console.warn(
-              `[AUI][fact-anchor] direct weather API failed for "${city}" (${Date.now() - s}ms): ${
-                err instanceof Error ? err.message : String(err)
-              }`,
-            );
-          }
-        })(),
-      );
+    if (needsWeather && targetCities.length > 0) {
+      targetCities.forEach((targetCity, cityIdx) => {
+        const suffix = cityIdx === 0 ? "" : `_${cityIdx}`;
+        factApiTasks.push(
+          (async () => {
+            const s = Date.now();
+            try {
+              const w = await fetchLiveWeather({
+                city: targetCity,
+                credentials: params.credentials,
+                fetchImpl: params.fetchImpl,
+              });
+              fetchedWeatherCities.add(targetCity);
+              const forecastStr = w.daily
+                .map(
+                  (d) =>
+                    `${d.date}: ${d.condition} ${d.minC}~${d.maxC}°C(降水${d.precipProbPct}%)`,
+                )
+                .join(" | ");
+              sections.push(
+                `- 【实时气象 · ${w.providerLabel}】城市=${w.resolvedName}（观测 ${w.observedAt}）：当前 ${w.tempC}°C（体感 ${w.feelsLikeC}°C）、${w.condition}、湿度 ${w.humidityPct}%、风速 ${w.windKmh}km/h、今日降水概率 ${w.precipProbPct}%。带伞建议：${w.umbrellaAdvice} 穿衣建议：${w.clothingAdvice} 未来3日：${forecastStr}`,
+              );
+              apiFacts.push(
+                {
+                  key: `live_weather_temp${suffix}`,
+                  label: `${w.resolvedName}实测气温`,
+                  value: `${w.tempC}°C（体感 ${w.feelsLikeC}°C）`,
+                  unit: "°C",
+                  source: "live_api",
+                },
+                {
+                  key: `live_weather_condition${suffix}`,
+                  label: `${w.resolvedName}实况与降水`,
+                  value: `${w.condition}，降水概率 ${w.precipProbPct}%`,
+                  source: "live_api",
+                },
+                {
+                  key: `live_umbrella_advice${suffix}`,
+                  label:
+                    targetCities.length > 1
+                      ? `${w.resolvedName}带伞判定`
+                      : "带伞判定",
+                  value: w.rainWarning ? "建议带伞" : "无需带伞",
+                  source: "live_api",
+                },
+              );
+              traces.push({
+                kind: "weather",
+                provider: w.provider,
+                providerLabel: w.providerLabel,
+                query: targetCity,
+                latencyMs: Date.now() - s,
+                summary: `${w.resolvedName} ${w.tempC}°C ${w.condition}（降水 ${w.precipProbPct}%）`,
+                ok: true,
+              });
+            } catch (err) {
+              console.warn(
+                `[AUI][fact-anchor] direct weather API failed for "${targetCity}" (${Date.now() - s}ms): ${
+                  err instanceof Error ? err.message : String(err)
+                }`,
+              );
+            }
+          })(),
+        );
+      });
     }
 
     if (needsPlaces && city) {
@@ -387,44 +330,49 @@ export async function buildSharedFactAnchor(params: {
       }
     }
 
-    // Mainland-China-reachable weather fallback: if direct Open-Meteo/AMap timed out or was blocked,
-    // use Volcano Ark's Beijing native web_search so city weather data is NEVER missing!
+    // Mainland-China-reachable weather fallback: if direct Open-Meteo/AMap timed out or was blocked
+    // for ANY detected city, use Volcano Ark's Beijing native web_search so no city's weather is ever missing!
+    const missingWeatherCities = needsWeather
+      ? targetCities.filter((c) => !fetchedWeatherCities.has(c))
+      : [];
     if (
-      needsWeather &&
-      city &&
-      !weatherFetched &&
+      missingWeatherCities.length > 0 &&
       params.provider === "ark" &&
       (params.apiKey || process.env.ARK_API_KEY)
     ) {
       const wsStart = Date.now();
+      const cityLabel = missingWeatherCities.join("、");
       try {
         const ws = await callArkResponsesWebSearch({
-          input: `今天是 ${today.displayZh}。请联网查询「${city}」今日和未来3天的真实天气预报（当前气温、最高/最低气温、天气现象、降水概率、是否需要带伞与穿衣建议），用 140 字以内简洁条列给出具体数字。`,
+          input: `今天是 ${today.displayZh}。请联网分别查询「${cityLabel}」今日和未来3天的真实天气预报（每座城市分别给出当前气温、最高/最低气温、天气现象、降水概率、是否需要带伞与穿衣建议），每城 100 字以内简洁条列给出具体数字。`,
           systemInstructions:
-            "你是精准的气象事实查询助手。请务必先联网检索最新天气预报，只输出明确气温区间、天气现象、降水概率与穿衣带伞建议。",
+            "你是精准的气象事实查询助手。请务必先联网检索中央气象台或中国天气网最新天气预报，为每座目标城市分别输出明确气温区间、天气现象、降水概率与穿衣带伞建议。",
           apiKey: params.apiKey,
           baseUrl: params.baseUrl,
-          maxOutputTokens: 280,
-          timeoutMs: 7500,
+          maxOutputTokens: Math.min(520, 260 * missingWeatherCities.length),
+          timeoutMs: 8500,
           fetchImpl: params.fetchImpl,
         });
         if (ws.text.trim()) {
-          weatherFetched = true;
-          const compact = ws.text.replace(/\s+/g, " ").trim().slice(0, 260);
+          for (const mc of missingWeatherCities) fetchedWeatherCities.add(mc);
+          const compact = ws.text
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, Math.min(520, 260 * missingWeatherCities.length));
           sections.push(
-            `- 【实时气象 · 火山方舟联网气象兜底】城市=${city}（检索基准 ${today.displayZh}）：${compact}`,
+            `- 【实时气象 · 火山方舟联网气象兜底】城市=${cityLabel}（检索基准 ${today.displayZh}）：${compact}`,
           );
           apiFacts.push({
             key: "live_weather_web",
-            label: `${city}实时天气预报`,
-            value: compact.slice(0, 96),
+            label: `${cityLabel}实时天气预报`,
+            value: compact.slice(0, 140),
             source: "live_api",
           });
           traces.push({
             kind: "weather",
             provider: "ark_web_search",
             providerLabel: "火山方舟联网气象兜底",
-            query: city,
+            query: cityLabel,
             latencyMs: Date.now() - wsStart,
             summary: compact.slice(0, 64),
             ok: true,
@@ -432,7 +380,7 @@ export async function buildSharedFactAnchor(params: {
         }
       } catch (err) {
         console.warn(
-          `[AUI][fact-anchor] Ark web_search weather fallback failed for "${city}": ${
+          `[AUI][fact-anchor] Ark web_search weather fallback failed for "${cityLabel}": ${
             err instanceof Error ? err.message : String(err)
           }`,
         );
@@ -463,8 +411,8 @@ export async function buildSharedFactAnchor(params: {
   ]
 }`,
         prompt: {
-          system: `你是 AUI 跨硬件「权威事实锚点校验器」。极速锁定本任务的统一事实基线（日期、核心结论、3~6 条易产生分歧的关键数值/地点/口径），确保 5 个硬件端数值与事实 100% 一致。
-- 若提供实时 API 实测值，必须原样沿用，严禁冲突；
+          system: `你是 AUI 跨硬件「权威事实锚点校验器」。极速锁定本任务的统一事实基线（日期、核心结论、3~8 条易产生分歧的关键数值/地点/口径），确保 5 个硬件端数值与事实 100% 一致。
+- 若提供实时 API 实测值（包括多城市对比），必须全部原样沿用，严禁遗漏或冲突；
 - 当前真实日期为 **${today.displayZh}**，严禁输出 2024/2025 过时年份。`,
           user: `当前日期：${today.displayZh}\n用户需求：${prompt}${liveGroundingSnippet}\n请直接输出紧凑合法的 JSON 权威事实基线。`,
         },
@@ -473,7 +421,7 @@ export async function buildSharedFactAnchor(params: {
           thinkingMode: "disabled",
           temperature: 0.1,
         },
-        maxTokens: 450,
+        maxTokens: 560,
         timeoutMs: 10_000,
         baseUrl: params.baseUrl,
         apiKey: params.apiKey,

@@ -52,7 +52,7 @@ import {
   fetchClientImagesBatch,
   fetchClientWeather,
 } from "@/lib/connectors/client-tools";
-import { detectTargetCity } from "@/lib/connectors/grounding";
+import { detectTargetCities } from "@/lib/connectors/city-detect";
 import { buildItemImageQuery } from "@/lib/connectors/image-search";
 import type {
   LiveFxResponse,
@@ -534,10 +534,11 @@ export function LiveUiRenderer({
     ],
   );
 
-  const detectedCity = useMemo(
-    () => detectTargetCity(blueprint.prompt, blueprint.intent),
+  const detectedCities = useMemo(
+    () => detectTargetCities(blueprint.prompt, blueprint.intent, 3),
     [blueprint.prompt, blueprint.intent],
   );
+  const detectedCity = detectedCities[0] ?? null;
 
   const [autoHydratedImages, setAutoHydratedImages] = useState<
     Record<string, { imageUrl: string; sourceLabel: string; sourceUrl?: string }>
@@ -3522,7 +3523,14 @@ export function LiveUiRenderer({
               <CloudSun className="h-3.5 w-3.5 text-sky-600" />
               真实气象 API 互动
             </span>
-            {(["台北", "大理", "东京", "上海", "北京"] as const).map((c) => (
+            {[
+              ...detectedCities,
+              ...(["台北", "大理", "东京", "上海", "北京"] as const).filter(
+                (c) => !detectedCities.includes(c),
+              ),
+            ]
+              .slice(0, 6)
+              .map((c) => (
               <button
                 key={c}
                 type="button"
@@ -3586,7 +3594,7 @@ export function LiveUiRenderer({
             </div>
           ) : null}
         </div>
-      ) : detectedCity || fxCurrency ? (
+      ) : detectedCities.length > 0 || fxCurrency ? (
         <div
           id="live-destination-api-bar"
           className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-3 py-1.5 text-[11px]"
@@ -3596,22 +3604,34 @@ export function LiveUiRenderer({
               <Radio className="h-3 w-3 text-emerald-600" />
               真实 API 快捷联动：
             </span>
-            {detectedCity ? (
+            {detectedCities.map((cityItem) => (
               <button
+                key={cityItem}
                 type="button"
                 data-live-api="fetch-city-weather"
+                data-city={cityItem}
                 disabled={liveWeather.loading}
-                onClick={() => handleFetchLiveWeather(detectedCity)}
-                className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-white px-2.5 py-0.5 text-[10.5px] font-medium text-sky-800 transition hover:border-sky-400 hover:bg-sky-50"
+                onClick={() => handleFetchLiveWeather(cityItem)}
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition ${
+                  liveWeather.fetchedCity === cityItem && liveWeather.data
+                    ? "border-sky-600 bg-sky-600 text-white"
+                    : "border-sky-200 bg-white text-sky-800 hover:border-sky-400 hover:bg-sky-50"
+                }`}
               >
-                {liveWeather.loading ? (
+                {liveWeather.loading && weatherCityInput === cityItem ? (
                   <Loader2 className="h-3 w-3 animate-spin" />
                 ) : (
-                  <CloudSun className="h-3 w-3 text-sky-600" />
+                  <CloudSun
+                    className={`h-3 w-3 ${
+                      liveWeather.fetchedCity === cityItem && liveWeather.data
+                        ? "text-white"
+                        : "text-sky-600"
+                    }`}
+                  />
                 )}
-                查{detectedCity}实况天气
+                查{cityItem}实况天气
               </button>
-            ) : null}
+            ))}
             {fxCurrency ? (
               <button
                 type="button"

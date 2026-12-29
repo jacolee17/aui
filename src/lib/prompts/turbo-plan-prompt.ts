@@ -53,6 +53,40 @@ export const TurboPlanResultSchema = z.object({
 
 export type TurboPlanResult = z.infer<typeof TurboPlanResultSchema>;
 
+const PLACEHOLDER_LIST_ITEM_RE =
+  /^(?:结合硬件的)?(?:下一步|关键信息|本硬件核心交互模态|交互模态|模态|步骤|行动|选项|项目)\s*\d+$/;
+const PURE_DIGIT_OR_PUNCT_RE = /^[\d\s.,、:：;；\-–—•·*_/\\()（）【】[\]]+$/;
+
+/**
+ * Cleans short LLM text arrays (`nextActions`, `requiredInfo`, `hw.inputs`):
+ * strips leading list ordinals ("1. " / "1、" / "• "), drops stray numbers ("1")
+ * or echoed prompt placeholders ("下一步1"), and deduplicates while preserving order.
+ */
+export function sanitizeShortTextList(
+  raw: unknown,
+  fallback: string[] = [],
+): string[] {
+  const arr = Array.isArray(raw) ? raw : raw !== undefined && raw !== null ? [raw] : [];
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const item of arr) {
+    if (typeof item === "number" || typeof item === "boolean") continue;
+    const rawStr = typeof item === "string" ? item : String(item ?? "");
+    const stripped = rawStr
+      .trim()
+      .replace(/^\s*(?:[•·\-–—*]|\d+\s*[.、)）:：])\s*/, "")
+      .trim();
+    if (!stripped) continue;
+    if (PURE_DIGIT_OR_PUNCT_RE.test(stripped)) continue;
+    if (PLACEHOLDER_LIST_ITEM_RE.test(stripped)) continue;
+    if (stripped.length < 2) continue;
+    if (seen.has(stripped)) continue;
+    seen.add(stripped);
+    cleaned.push(stripped);
+  }
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
 /**
  * Ultra-compact wire schema for 2-hop turbo execution (~520 output tokens vs ~2,300 tokens).
  * Deterministic hydration expands this losslessly into canonical IntentResult + WidgetPlanResult + LayoutPlanResult.
@@ -65,9 +99,8 @@ export const TurboWireSchema = z.object({
     taskTitle: z.string().min(1),
     coreProblem: z.coerce.string().min(1),
     nextActions: z
-      .array(z.coerce.string().transform((s) => s.trim()))
-      .transform((arr) => arr.filter(Boolean))
-      .pipe(z.array(z.string().min(1)).min(1)),
+      .union([z.array(z.unknown()), z.string()])
+      .transform((v) => sanitizeShortTextList(v, ["查看核心结论与关键指标"])),
     decisions: z
       .array(
         z.object({
@@ -80,9 +113,8 @@ export const TurboWireSchema = z.object({
       )
       .default([]),
     requiredInfo: z
-      .array(z.coerce.string().transform((s) => s.trim()))
-      .transform((arr) => arr.filter(Boolean))
-      .pipe(z.array(z.string().min(1)).min(1)),
+      .union([z.array(z.unknown()), z.string()])
+      .transform((v) => sanitizeShortTextList(v, ["核心结论与实测数据"])),
     acq: z
       .array(
         z.object({
@@ -96,17 +128,13 @@ export const TurboWireSchema = z.object({
     hw: z
       .object({
         inputs: z
-          .union([z.array(z.coerce.string()), z.coerce.string()])
+          .union([z.array(z.unknown()), z.string()])
           .default([])
-          .transform((v) =>
-            (Array.isArray(v) ? v : [v]).map((s) => s.trim()).filter(Boolean),
-          ),
+          .transform((v) => sanitizeShortTextList(v)),
         sensors: z
-          .union([z.array(z.coerce.string()), z.coerce.string()])
+          .union([z.array(z.unknown()), z.string()])
           .default([])
-          .transform((v) =>
-            (Array.isArray(v) ? v : [v]).map((s) => s.trim()).filter(Boolean),
-          ),
+          .transform((v) => sanitizeShortTextList(v)),
         constraint: z.coerce.string().default(""),
         shift: z.coerce.string().default(""),
       })
@@ -181,11 +209,11 @@ export const TURBO_WIRE_COMPACT_SCHEMA_HINT = `{
     "taskDomain": "4字内领域",
     "taskTitle": "10字内界面标题",
     "coreProblem": "18字内核心问题",
-    "nextActions": ["结合硬件的下一步1", "下一步2"],
+    "nextActions": ["结合本硬件的下一步动作(勿写纯数字或序号)", "另一条下一步动作"],
     "decisions": [{"k":"snake_key","q":"决策问题","range":"可选范围"}],
-    "requiredInfo": ["关键信息1", "关键信息2"],
+    "requiredInfo": ["关键决策信息", "支撑数据"],
     "acq": [{"n":"信息项","ch":"user_input|camera_vision|device_sensor|llm_knowledge|tool_or_api|compute","rt":"none|edge_vlm|browser_js|python_sandbox|external_api","d":"14字内获取方式"}],
-    "hw": {"inputs":["本硬件核心交互模态1","模态2"],"sensors":["传感器自动采集免手填项(桌面可空[])"],"constraint":"20字内显示约束","shift":"24字内硬件对打分/象限的影响"},
+    "hw": {"inputs":["本硬件核心交互模态","辅助输入模态"],"sensors":["传感器自动采集免手填项(桌面可空[])"],"constraint":"20字内显示约束","shift":"24字内硬件对打分/象限的影响"},
     "runtime": "browser_js|python_sandbox|static_json",
     "eff": "1-10数字(交互操控密度:纯阅读/问答/简报1~3,滑块/筛选/试算7~10)",
     "cnt": "1-10数字(信息复杂度:简短问答/单点计算/眼镜HUD 1~4,多日行程/深度对比/简报7~10)",

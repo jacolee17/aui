@@ -764,27 +764,35 @@ export async function runPipelineStream(
     if (sharedFactAnchor && (sharedFactAnchor.liveGroundingSnippet || sharedFactAnchor.liveDataSources.length > 0)) {
       liveDataSources = [...sharedFactAnchor.liveDataSources];
       groundedWebImages = [...sharedFactAnchor.webImages];
-      const hasWeatherTrace = liveDataSources.some(
-        (t) => t.kind === "weather" && t.ok,
+      const coveredWeatherQueries = new Set(
+        liveDataSources
+          .filter((t) => t.kind === "weather" && t.ok)
+          .flatMap((t) => t.query.split(/[、,，/]+/).map((s) => s.trim())),
       );
-      if (!needs.needsWeather || hasWeatherTrace || provider !== "ark" || options.fetchImpl) {
+      const missingCities = needs.needsWeather
+        ? needs.cities.filter((c) => !coveredWeatherQueries.has(c))
+        : [];
+      if (missingCities.length === 0 || provider !== "ark" || options.fetchImpl) {
         return sharedFactAnchor.liveGroundingSnippet;
       }
-      // Shared anchor missed weather (e.g. direct API timed out) -> backfill weather cleanly
+      // Shared anchor missed one or more cities -> backfill only the missing cities cleanly
       const weatherBackfill = await gatherLiveGrounding(
         req.prompt,
         currentIntent,
         wp,
         {
           credentials: options.connectorCredentials,
+          arkApiKey: options.apiKey,
+          arkBaseUrl: serverCfg.baseUrl,
+          onlyCities: missingCities,
           timeoutMs: 3200,
         },
       );
-      const okWeather = weatherBackfill.traces.find(
+      const okWeathers = weatherBackfill.traces.filter(
         (t) => t.kind === "weather" && t.ok,
       );
-      if (okWeather) {
-        liveDataSources = [okWeather, ...liveDataSources];
+      if (okWeathers.length > 0) {
+        liveDataSources = [...okWeathers, ...liveDataSources];
         return `${sharedFactAnchor.liveGroundingSnippet}\n${weatherBackfill.promptSnippet}`;
       }
       return sharedFactAnchor.liveGroundingSnippet;
@@ -798,6 +806,8 @@ export async function runPipelineStream(
       wp,
       {
         credentials: options.connectorCredentials,
+        arkApiKey: options.apiKey,
+        arkBaseUrl: serverCfg.baseUrl,
         timeoutMs: 3500,
       },
     );
@@ -806,35 +816,48 @@ export async function runPipelineStream(
     groundedImageQuery = grounding.imageQuery;
     let snippet = grounding.promptSnippet;
 
-    // Mainland-China-safe weather fallback via Ark native web_search when direct Open-Meteo fails on single run
-    const weatherOk = liveDataSources.some((t) => t.kind === "weather" && t.ok);
-    if (needs.needsWeather && needs.city && !weatherOk) {
+    // Mainland-China-safe weather fallback via Ark native web_search for ANY city whose direct API failed
+    const coveredWeatherCities = new Set(
+      liveDataSources
+        .filter((t) => t.kind === "weather" && t.ok)
+        .map((t) => t.query.trim()),
+    );
+    const missingWeatherCities = needs.needsWeather
+      ? needs.cities.filter((c) => !coveredWeatherCities.has(c))
+      : [];
+    if (missingWeatherCities.length > 0) {
       const wsStart = Date.now();
+      const cityLabel = missingWeatherCities.join("、");
       try {
         const ws = await callArkResponsesWebSearch({
-          input: `请联网查询「${needs.city}」今日与未来3天的实时天气预报（气温区间、天气现象、降水概率、穿衣与带伞建议），140字以内条列输出具体数字。`,
+          input: `请联网分别查询「${cityLabel}」今日与未来3天的实时天气预报（每座城市分别给出气温区间、天气现象、降水概率、穿衣与带伞建议），每城 90 字以内条列输出具体数字。`,
           systemInstructions:
-            "你是气象事实查询助手。请务必先联网检索最新天气预报，只输出真实气温与降水信息。",
+            "你是气象事实查询助手。请务必先联网检索最新天气预报，为每座目标城市分别输出真实气温与降水信息。",
           apiKey: options.apiKey,
           baseUrl: serverCfg.baseUrl,
-          maxOutputTokens: 300,
+          maxOutputTokens: Math.min(480, 240 * missingWeatherCities.length),
           timeoutMs: 8500,
         });
         if (ws.text.trim()) {
-          const compact = ws.text.replace(/\s+/g, " ").trim().slice(0, 260);
+          const compact = ws.text
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, Math.min(480, 240 * missingWeatherCities.length));
           liveDataSources = [
             {
               kind: "weather",
               provider: "ark_web_search",
               providerLabel: "火山方舟联网气象兜底",
-              query: needs.city,
+              query: cityLabel,
               latencyMs: Date.now() - wsStart,
               summary: compact.slice(0, 64),
               ok: true,
             },
-            ...liveDataSources.filter((t) => t.kind !== "weather"),
+            ...liveDataSources.filter(
+              (t) => !(t.kind === "weather" && !t.ok),
+            ),
           ];
-          snippet = `${snippet}\n- 【实时气象 · 火山方舟联网气象兜底】城市=${needs.city}：${compact}`;
+          snippet = `${snippet}\n- 【实时气象 · 火山方舟联网气象兜底】城市=${cityLabel}：${compact}`;
         }
       } catch {
         // non-blocking
