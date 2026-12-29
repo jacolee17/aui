@@ -29,6 +29,7 @@ const KNOWN_CITIES = [
   "重庆",
   "西安",
   "香港",
+  "澳门",
   "京都",
   "大阪",
   "首尔",
@@ -36,16 +37,36 @@ const KNOWN_CITIES = [
   "丽江",
   "三亚",
   "厦门",
+  "福州",
   "青岛",
   "苏州",
   "南京",
   "武汉",
   "长沙",
+  "天津",
+  "昆明",
+  "桂林",
+  "海口",
+  "珠海",
+  "宁波",
+  "无锡",
+  "济南",
+  "郑州",
+  "沈阳",
+  "大连",
+  "哈尔滨",
+  "合肥",
+  "南昌",
   "Taipei",
   "Tokyo",
   "Dali",
   "Shanghai",
   "Beijing",
+  "Xiamen",
+  "Hangzhou",
+  "Chengdu",
+  "Shenzhen",
+  "Guangzhou",
 ];
 
 export function detectTargetCity(
@@ -107,7 +128,7 @@ export function detectGroundingNeeds(
 
   const needsWeather =
     Boolean(city) &&
-    (/天气|气温|下雨|带伞|穿衣|降雨|预报|weather|forecast|rain/i.test(combined) ||
+    (/天气|气温|下雨|带伞|穿衣|降雨|预报|出差|游玩|攻略|周末|weather|forecast|rain/i.test(combined) ||
       (hasMapWidget && /旅行|行程|团建|旅游|出行|自由行/i.test(combined)));
 
   const placeKeywordMatch = combined.match(

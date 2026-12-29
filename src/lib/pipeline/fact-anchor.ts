@@ -13,7 +13,10 @@ import {
   extractImageSearchQuery,
   searchWebImages,
 } from "@/lib/connectors/image-search";
-import { callArkStructured } from "@/lib/llm/ark-client";
+import {
+  callArkResponsesWebSearch,
+  callArkStructured,
+} from "@/lib/llm/ark-client";
 import {
   formatTodayDateInfo,
   type CanonicalFact,
@@ -48,6 +51,7 @@ const KNOWN_CITIES = [
   "重庆",
   "西安",
   "香港",
+  "澳门",
   "京都",
   "大阪",
   "首尔",
@@ -55,16 +59,37 @@ const KNOWN_CITIES = [
   "丽江",
   "三亚",
   "厦门",
+  "福州",
   "青岛",
   "苏州",
   "南京",
   "武汉",
   "长沙",
+  "天津",
+  "昆明",
+  "桂林",
+  "海口",
+  "珠海",
+  "宁波",
+  "无锡",
+  "济南",
+  "郑州",
+  "沈阳",
+  "大连",
+  "哈尔滨",
+  "合肥",
+  "南昌",
+  "拉萨",
   "Taipei",
   "Tokyo",
   "Dali",
   "Shanghai",
   "Beijing",
+  "Xiamen",
+  "Hangzhou",
+  "Chengdu",
+  "Shenzhen",
+  "Guangzhou",
 ];
 
 function detectCityFromPrompt(prompt: string): string | null {
@@ -78,7 +103,7 @@ function detectCityFromPrompt(prompt: string): string | null {
 }
 
 export function promptWantsWebImages(prompt: string): boolean {
-  return /景点|打卡|旅游|旅行|行程|实拍|图片|图集|照片|画廊|咖啡|餐厅|美食|烤羊肉|菜谱|食材|穿搭|装修|酒店|民宿|风景|洱海|东京|京都|台北|大理|北京|上海|博物馆|商品|手机|耳机|汽车|露营|拍照|摄影/i.test(
+  return /景点|打卡|旅游|旅行|行程|实拍|图片|图集|照片|画廊|咖啡|餐厅|美食|烤羊肉|菜谱|食材|穿搭|装修|酒店|民宿|风景|洱海|鼓浪屿|东京|京都|台北|大理|厦门|北京|上海|博物馆|商品|手机|耳机|汽车|露营|拍照|摄影/i.test(
     prompt,
   );
 }
@@ -119,7 +144,7 @@ export async function buildSharedFactAnchor(params: {
 
   const needsWeather =
     Boolean(city) &&
-    /天气|气温|下雨|带伞|穿衣|降雨|预报|旅行|行程|旅游|出行|打卡|weather|forecast/i.test(
+    /天气|气温|下雨|带伞|穿衣|降雨|预报|旅行|行程|旅游|出行|出差|游玩|攻略|周末|安排|打卡|weather|forecast/i.test(
       prompt,
     );
   const placeMatch = prompt.match(
@@ -127,7 +152,7 @@ export async function buildSharedFactAnchor(params: {
   );
   const needsPlaces =
     Boolean(city) &&
-    (Boolean(placeMatch) || /旅行|行程|旅游|探店|打卡|路线|周边|附近/i.test(prompt));
+    (Boolean(placeMatch) || /旅行|行程|旅游|探店|打卡|路线|周边|附近|鼓浪屿/i.test(prompt));
   const placesKeyword = placeMatch?.[1] ?? "景点";
 
   let fxCur: string | null = null;
@@ -153,6 +178,7 @@ export async function buildSharedFactAnchor(params: {
     },
   ];
   let webImages: WebImageResult[] = [];
+  let weatherFetched = false;
 
   if (params.provider === "ark" || !params.fetchImpl) {
     const tasks: Array<Promise<void>> = [];
@@ -167,6 +193,7 @@ export async function buildSharedFactAnchor(params: {
               credentials: params.credentials,
               fetchImpl: params.fetchImpl,
             });
+            weatherFetched = true;
             const forecastStr = w.daily
               .map(
                 (d) =>
@@ -206,8 +233,12 @@ export async function buildSharedFactAnchor(params: {
               summary: `${w.resolvedName} ${w.tempC}°C ${w.condition}（降水 ${w.precipProbPct}%）`,
               ok: true,
             });
-          } catch {
-            // graceful fallback
+          } catch (err) {
+            console.warn(
+              `[AUI][fact-anchor] direct weather API failed for "${city}" (${Date.now() - s}ms): ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            );
           }
         })(),
       );
@@ -342,11 +373,63 @@ export async function buildSharedFactAnchor(params: {
         await Promise.race([
           Promise.allSettled(tasks),
           new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, 3200);
+            timer = setTimeout(resolve, 4200);
           }),
         ]);
       } finally {
         if (timer !== undefined) clearTimeout(timer);
+      }
+    }
+
+    // Mainland-China-reachable weather fallback: if direct Open-Meteo/AMap timed out or was blocked,
+    // use Volcano Ark's Beijing native web_search so city weather data is NEVER missing!
+    if (
+      needsWeather &&
+      city &&
+      !weatherFetched &&
+      params.provider === "ark" &&
+      (params.apiKey || process.env.ARK_API_KEY)
+    ) {
+      const wsStart = Date.now();
+      try {
+        const ws = await callArkResponsesWebSearch({
+          input: `今天是 ${today.displayZh}。请联网查询「${city}」今日和未来3天的真实天气预报（当前气温、最高/最低气温、天气现象、降水概率、是否需要带伞与穿衣建议），用 140 字以内简洁条列给出具体数字。`,
+          systemInstructions:
+            "你是精准的气象事实查询助手。请务必先联网检索最新天气预报，只输出明确气温区间、天气现象、降水概率与穿衣带伞建议。",
+          apiKey: params.apiKey,
+          baseUrl: params.baseUrl,
+          maxOutputTokens: 320,
+          timeoutMs: 9000,
+          fetchImpl: params.fetchImpl,
+        });
+        if (ws.text.trim()) {
+          weatherFetched = true;
+          const compact = ws.text.replace(/\s+/g, " ").trim().slice(0, 260);
+          sections.push(
+            `- 【实时气象 · 火山方舟联网气象兜底】城市=${city}（检索基准 ${today.displayZh}）：${compact}`,
+          );
+          apiFacts.push({
+            key: "live_weather_web",
+            label: `${city}实时天气预报`,
+            value: compact.slice(0, 96),
+            source: "live_api",
+          });
+          traces.push({
+            kind: "weather",
+            provider: "ark_web_search",
+            providerLabel: "火山方舟联网气象兜底",
+            query: city,
+            latencyMs: Date.now() - wsStart,
+            summary: compact.slice(0, 64),
+            ok: true,
+          });
+        }
+      } catch (err) {
+        console.warn(
+          `[AUI][fact-anchor] Ark web_search weather fallback failed for "${city}": ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
       }
     }
   }

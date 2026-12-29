@@ -69,11 +69,20 @@ export async function POST(request: Request) {
       credentials,
     });
 
+    console.info(
+      `[AUI][fact-anchor] done in ${anchor.latencyMs}ms | facts=${anchor.canonicalFacts.length} | sources=${anchor.liveDataSources
+        .map((s) => `${s.kind}:${s.provider}(${s.ok ? "ok" : "fail"})`)
+        .join(",") || "none"}`,
+    );
+
     return NextResponse.json(
       { ok: true, anchor },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (err) {
+    console.error(
+      `[AUI][fact-anchor] failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
     return NextResponse.json(
       {
         ok: false,

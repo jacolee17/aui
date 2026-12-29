@@ -29,38 +29,6 @@ export interface DynamicComputeVerificationResult {
 
 const MAX_SCRIPT_LENGTH = 6000;
 
-const FORBIDDEN_GLOBALS = [
-  "window",
-  "document",
-  "globalThis",
-  "self",
-  "global",
-  "process",
-  "require",
-  "import",
-  "eval",
-  "Function",
-  "fetch",
-  "XMLHttpRequest",
-  "WebSocket",
-  "localStorage",
-  "sessionStorage",
-  "indexedDB",
-  "navigator",
-  "location",
-  "alert",
-  "prompt",
-  "confirm",
-  "setTimeout",
-  "setInterval",
-  "Proxy",
-  "Reflect",
-  "__proto__",
-  "constructor",
-  "prototype",
-  "this",
-] as const;
-
 const SHADOWED_PARAMS = [
   "window",
   "document",
@@ -230,6 +198,79 @@ function stripStringsAndComments(code: string): string {
   return out;
 }
 
+const HARD_FORBIDDEN_IDENTIFIERS = [
+  "window",
+  "document",
+  "globalThis",
+  "self",
+  "global",
+  "process",
+  "require",
+  "import",
+  "eval",
+  "Function",
+  "fetch",
+  "XMLHttpRequest",
+  "WebSocket",
+  "localStorage",
+  "sessionStorage",
+  "indexedDB",
+  "navigator",
+  "setTimeout",
+  "setInterval",
+  "Proxy",
+  "Reflect",
+  "__proto__",
+  "constructor",
+  "prototype",
+  "this",
+] as const;
+
+/**
+ * Browser globals whose names commonly appear as benign JSON schema keys
+ * (e.g. `timeline_schedule` item `{ location: "厦鼓码头" }` or `item.location`).
+ * Blocked when referenced as bare globals/calls, allowed ONLY as object literal keys (`{ location: ... }`) or dot-properties (`item.location`).
+ */
+const DATA_COLLISION_GLOBALS = [
+  "location",
+  "alert",
+  "prompt",
+  "confirm",
+] as const;
+
+function hasBareGlobalReference(strippedCode: string, token: string): boolean {
+  const regex = new RegExp(`\\b${token}\\b`, "g");
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(strippedCode)) !== null) {
+    const start = match.index;
+    const end = start + token.length;
+
+    // Look backward for the previous non-whitespace char
+    let prevIdx = start - 1;
+    while (prevIdx >= 0 && /\s/.test(strippedCode[prevIdx])) prevIdx -= 1;
+    const prevChar = prevIdx >= 0 ? strippedCode[prevIdx] : "";
+
+    // Look forward for the next non-whitespace char
+    let nextIdx = end;
+    while (nextIdx < strippedCode.length && /\s/.test(strippedCode[nextIdx])) {
+      nextIdx += 1;
+    }
+    const nextChar = nextIdx < strippedCode.length ? strippedCode[nextIdx] : "";
+
+    // Safe case 1: property read/write on a non-global object (`stop.location`), since window/globalThis/self/this are hard-banned above
+    if (prevChar === ".") {
+      continue;
+    }
+    // Safe case 2: object literal key (`{ location: "..." }` or `, location: "..."`) — excludes ternary `? location : ...`
+    if ((prevChar === "{" || prevChar === ",") && nextChar === ":") {
+      continue;
+    }
+    // Otherwise it's a bare identifier / global call (e.g. `location = ...`, `alert(1)`, `const x = location`) -> BLOCK!
+    return true;
+  }
+  return false;
+}
+
 export function validateComputeScriptSafety(
   script: string,
 ): { safe: boolean; reason?: string } {
@@ -246,9 +287,18 @@ export function validateComputeScriptSafety(
 
   const stripped = stripStringsAndComments(trimmed);
 
-  for (const token of FORBIDDEN_GLOBALS) {
+  for (const token of HARD_FORBIDDEN_IDENTIFIERS) {
     const regex = new RegExp(`\\b${token}\\b`);
     if (regex.test(stripped)) {
+      return {
+        safe: false,
+        reason: `computeScript 禁止引用受限标识符 "${token}"（仅允许纯数学与 JSON 计算）`,
+      };
+    }
+  }
+
+  for (const token of DATA_COLLISION_GLOBALS) {
+    if (hasBareGlobalReference(stripped, token)) {
       return {
         safe: false,
         reason: `computeScript 禁止引用受限标识符 "${token}"（仅允许纯数学与 JSON 计算）`,

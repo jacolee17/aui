@@ -190,7 +190,7 @@ export async function callArkStructured<T>(
   const fetchFn = request.fetchImpl ?? fetch;
   const timeoutMs =
     request.timeoutMs ??
-    (request.config.thinkingMode === "disabled" ? 35_000 : 60_000);
+    (request.config.thinkingMode === "disabled" ? 45_000 : 65_000);
   const temperature = request.config.temperature ?? 0.2;
 
   const strictFormat = request.preferJsonObject
@@ -213,6 +213,9 @@ export async function callArkStructured<T>(
   let reasoningTokens = 0;
   let hasReasoningTokens = false;
 
+  const sleepBackoff = (ms: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms));
+
   async function sendChat(userContent: string): Promise<{
     rawText: string;
     reasoningContent?: string;
@@ -220,7 +223,8 @@ export async function callArkStructured<T>(
   }> {
     let attempts = 0;
     let transportRetries = 0;
-    while (attempts < 4) {
+    let transientHttpRetries = 0;
+    while (attempts < 6) {
       attempts += 1;
       const body = buildRequestBody({
         model: request.config.model,
@@ -254,9 +258,10 @@ export async function callArkStructured<T>(
       } catch (err) {
         clearTimeout(timer);
         const isAbort = err instanceof Error && err.name === "AbortError";
-        if (!isAbort && transportRetries < 1) {
+        if (!isAbort && transportRetries < 2) {
           transportRetries += 1;
           repairedByRetry = true;
+          await sleepBackoff(500 * transportRetries + Math.round(Math.random() * 250));
           continue;
         }
         if (isAbort) {
@@ -278,6 +283,24 @@ export async function callArkStructured<T>(
       const rawBodyText = await res.text();
 
       if (!res.ok) {
+        if (
+          (res.status === 429 ||
+            res.status === 500 ||
+            res.status === 502 ||
+            res.status === 503 ||
+            res.status === 504) &&
+          transientHttpRetries < 2
+        ) {
+          transientHttpRetries += 1;
+          repairedByRetry = true;
+          const baseDelay = res.status === 429 ? 900 : 600;
+          const jitter = Math.round(Math.random() * 400);
+          // Skip real sleep when unit tests pass custom fetchImpl to stay fast
+          if (!request.fetchImpl) {
+            await sleepBackoff(baseDelay * transientHttpRetries + jitter);
+          }
+          continue;
+        }
         if (
           responseFormatMode === "json_schema" &&
           shouldFallbackStructuredOutput(res.status, rawBodyText)

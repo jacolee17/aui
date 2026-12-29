@@ -58,7 +58,11 @@ import {
   POLISH_COMPACT_SCHEMA_HINT,
   buildPolishPrompt,
 } from "@/lib/prompts/polish-prompt";
-import { ArkApiError, callArkStructured } from "@/lib/llm/ark-client";
+import {
+  ArkApiError,
+  callArkResponsesWebSearch,
+  callArkStructured,
+} from "@/lib/llm/ark-client";
 import {
   resolveMockDataTrack,
   runMockIntent,
@@ -82,6 +86,7 @@ import {
   verifyDynamicComputeScript,
 } from "@/lib/runtime/dynamic-compute";
 import {
+  detectGroundingNeeds,
   detectTargetCity,
   gatherLiveGrounding,
 } from "@/lib/connectors/grounding";
@@ -93,7 +98,10 @@ import {
   SharedFactAnchorSchema,
   auditBlueprintFacts,
 } from "@/lib/pipeline/fact-anchor";
-import { applyWebFactPatchesToBlueprint } from "@/lib/pipeline/fact-audit";
+import {
+  applyWebFactPatchesToBlueprint,
+  type SharedFactAnchor,
+} from "@/lib/pipeline/fact-audit";
 import {
   collectLayoutWebEvidence,
   extractLayoutFactQueries,
@@ -317,6 +325,320 @@ function makeReusedTelemetry(
   };
 }
 
+/**
+ * WidgetId-aware grounded fallback synthesizer:
+ * Guarantees EVERY widget in `widgetPlan.widgets` gets a valid, schema-compliant payload
+ * populated with `sharedFactAnchor` facts (including real city weather!), `intent` five-questions,
+ * and `webImages` — preventing empty cards or mismatched mock widget IDs if LLM Data Track ever fails.
+ */
+export function synthesizeGroundedFallbackDataTrack(
+  prompt: string,
+  intent: IntentResult,
+  widgetPlan: WidgetPlanResult,
+  sharedFactAnchor?: SharedFactAnchor,
+  webImages: WebImageResult[] = [],
+  imageQuery?: string,
+): DataTrackPayload {
+  const initialState = widgetPlan.stateModel.map((s) => {
+    let valueJson = JSON.stringify(s.defaultValue);
+    if (s.valueType === "number") {
+      const n = Number(s.defaultValue);
+      valueJson = Number.isFinite(n) ? String(n) : "1";
+    } else if (s.valueType === "boolean") {
+      valueJson = s.defaultValue === "false" ? "false" : "true";
+    } else if (s.valueType === "string_array") {
+      valueJson = s.defaultValue.trim().startsWith("[") ? s.defaultValue : "[]";
+    }
+    return { key: s.key, valueJson };
+  });
+
+  const facts = sharedFactAnchor?.canonicalFacts ?? [];
+  const verdict =
+    sharedFactAnchor?.coreVerdict ||
+    intent.fiveQuestions.coreProblem ||
+    intent.userGoal;
+  const weatherFact = facts.find((f) =>
+    /weather|temp|气温|天气|降水|带伞/i.test(`${f.key} ${f.label}`),
+  );
+  const allFactPairs =
+    facts.length > 0
+      ? facts.map((f) => ({
+          label: f.label,
+          value: f.value,
+          hint: f.source === "live_api" ? "实时实测" : "共享基线",
+        }))
+      : intent.entities.map((e) => ({ label: e.label, value: e.value }));
+
+  const widgetData = widgetPlan.widgets.map((w) => {
+    const stateKey = w.writesState[0] ?? w.readsState[0] ?? widgetPlan.stateModel[0]?.key ?? "mode";
+    const stateDef = widgetPlan.stateModel.find((s) => s.key === stateKey);
+    let payload: Record<string, unknown>;
+
+    switch (w.componentType) {
+      case "header_summary":
+        payload = {
+          title: intent.taskTitle,
+          subtitle: verdict,
+          tags: [
+            intent.taskDomain,
+            sharedFactAnchor?.asOfDate ?? "实时基线",
+            ...intent.entities.slice(0, 2).map((e) => e.value),
+          ].filter(Boolean),
+        };
+        break;
+      case "alert_callout":
+        payload = {
+          severity: /雨|风险|预警|雾|提醒|注意/.test(
+            `${verdict} ${weatherFact?.value ?? ""}`,
+          )
+            ? "warning"
+            : "info",
+          title: w.title,
+          message: weatherFact
+            ? `${verdict}（${weatherFact.label}：${weatherFact.value}）`
+            : verdict,
+        };
+        break;
+      case "kpi_metric_row": {
+        const metrics = (facts.length > 0 ? facts.slice(0, 4) : intent.entities.slice(0, 4)).map(
+          (item, idx) => {
+            const label = "label" in item ? item.label : w.title;
+            const value = "value" in item ? item.value : "";
+            return {
+              label,
+              value: String(value).slice(0, 24),
+              delta:
+                "source" in item && item.source === "live_api"
+                  ? "实时 API"
+                  : idx === 0
+                    ? "核心锚点"
+                    : "已同步",
+              tone:
+                idx === 0
+                  ? "accent"
+                  : /带伞|雨|风险|预警/.test(`${label}${value}`)
+                    ? "warning"
+                    : "neutral",
+            };
+          },
+        );
+        payload = {
+          metrics:
+            metrics.length > 0
+              ? metrics
+              : [{ label: intent.taskDomain, value: intent.taskTitle, tone: "accent" }],
+        };
+        break;
+      }
+      case "key_value_details":
+        payload = {
+          pairs:
+            allFactPairs.length > 0
+              ? allFactPairs
+              : [{ label: "核心结论", value: verdict }],
+        };
+        break;
+      case "markdown_brief":
+        payload = {
+          heading: w.title,
+          bullets: [
+            verdict,
+            ...facts.slice(0, 4).map((f) => `${f.label}：${f.value}`),
+            ...intent.fiveQuestions.nextActions.slice(0, 2),
+          ].slice(0, 6),
+          conclusion: sharedFactAnchor
+            ? `基于 ${sharedFactAnchor.asOfDate} 共享事实基线自动兜底补全`
+            : `基于 ${intent.taskTitle} 意图分析整理`,
+        };
+        break;
+      case "timeline_schedule":
+        payload = {
+          items: intent.fiveQuestions.nextActions.map((act, idx) => ({
+            time: `0${Math.min(9, 8 + idx)}:30`,
+            title: act,
+            location: intent.entities[0]?.value || intent.taskDomain,
+            duration: "1~2h",
+            note: facts[idx] ? `${facts[idx].label}：${facts[idx].value}` : verdict,
+          })),
+        };
+        break;
+      case "checklist_panel":
+        payload = {
+          stateKey,
+          items: [
+            ...intent.fiveQuestions.nextActions,
+            ...facts.slice(0, 2).map((f) => `核对 ${f.label}：${f.value}`),
+          ]
+            .slice(0, 5)
+            .map((label, idx) => ({
+              id: `chk_${idx + 1}`,
+              label,
+              checked: false,
+            })),
+        };
+        break;
+      case "comparison_table":
+        payload = {
+          columns: ["核对维度", "当前口径", "来源"],
+          rows: allFactPairs.slice(0, 6).map((p) => ({
+            dimension: p.label,
+            values: [p.value, "hint" in p && p.hint ? p.hint : "基线"],
+          })),
+        };
+        break;
+      case "item_card_grid":
+        payload = {
+          items: allFactPairs.slice(0, 4).map((p) => ({
+            title: p.label,
+            subtitle: p.value,
+            badge: "hint" in p && p.hint ? p.hint : intent.taskDomain,
+          })),
+        };
+        break;
+      case "disclosure_sheet":
+        payload = {
+          summary: verdict,
+          triggerLabel: w.title,
+          groups: [
+            {
+              title: "核心事实与天气/口径明细",
+              defaultOpen: true,
+              details: allFactPairs.slice(0, 6).map((p) => ({
+                label: p.label,
+                value: p.value,
+              })),
+            },
+          ],
+        };
+        break;
+      case "media_gallery":
+        payload = {
+          aspectRatio: "4:3",
+          searchQuery: imageQuery ?? intent.taskTitle,
+          items:
+            webImages.length > 0
+              ? webImages.slice(0, 4).map((im) => ({
+                  id: im.id,
+                  title: im.title,
+                  subtitle: im.caption ?? intent.taskTitle,
+                  imageUrl: im.imageUrl,
+                  sourceLabel: im.sourceLabel,
+                }))
+              : [{ id: "m_1", title: intent.taskTitle, subtitle: verdict }],
+        };
+        break;
+      case "segmented_toggle":
+        payload = {
+          stateKey,
+          options: [
+            { value: stateDef?.defaultValue || "opt_a", label: stateDef?.defaultValue || "标准" },
+            { value: "opt_b", label: "紧凑" },
+          ],
+        };
+        break;
+      case "tab_switcher":
+        payload = {
+          stateKey,
+          tabs: [
+            { id: stateDef?.defaultValue || "tab_1", label: "核心方案" },
+            { id: "tab_2", label: "备选明细" },
+          ],
+        };
+        break;
+      case "parameter_slider":
+        payload = {
+          sliders: (w.writesState.length > 0 ? w.writesState : [stateKey]).map((k) => {
+            const st = widgetPlan.stateModel.find((s) => s.key === k);
+            const defNum = Number(st?.defaultValue);
+            const val = Number.isFinite(defNum) ? defNum : 50;
+            return {
+              key: k,
+              label: st?.label ?? w.title,
+              min: Math.max(0, Math.round(val * 0.5)),
+              max: Math.max(10, Math.round(val * 2)),
+              step: Math.max(1, Math.round(val * 0.1) || 1),
+            };
+          }),
+        };
+        break;
+      case "stepper_toggle_group":
+        payload = {
+          toggles: (w.writesState.length > 0 ? w.writesState : [stateKey]).map((k) => {
+            const st = widgetPlan.stateModel.find((s) => s.key === k);
+            return { key: k, label: st?.label ?? w.title, desc: st?.description ?? "" };
+          }),
+        };
+        break;
+      case "filter_bar":
+        payload = {
+          facets: [
+            {
+              key: stateKey,
+              label: stateDef?.label ?? w.title,
+              options: [
+                { value: "all", label: "全部" },
+                { value: stateDef?.defaultValue || "focus", label: "重点" },
+              ],
+            },
+          ],
+        };
+        break;
+      case "action_bar":
+        payload = {
+          note: verdict.slice(0, 60),
+          copyLabel: "复制要点",
+          copyText: `${intent.taskTitle}\n${verdict}\n${allFactPairs
+            .map((p) => `- ${p.label}: ${p.value}`)
+            .join("\n")}`,
+        };
+        break;
+      case "gauge_activity_ring":
+        payload = {
+          centerLabel: w.title,
+          centerValue: "100%",
+          rings: [{ label: "基线覆盖", value: 100, max: 100, displayValue: `${facts.length} 项`, tone: "accent" }],
+        };
+        break;
+      case "step_progress":
+        payload = {
+          steps: intent.fiveQuestions.nextActions.slice(0, 4).map((act, idx) => ({
+            id: `st_${idx + 1}`,
+            title: act,
+            status: idx === 0 ? "active" : "pending",
+          })),
+        };
+        break;
+      default:
+        payload = {
+          title: w.title,
+          subtitle: verdict,
+          pairs: allFactPairs.slice(0, 4),
+          prompt,
+        };
+        break;
+    }
+
+    return { widgetId: w.id, payloadJson: JSON.stringify(payload) };
+  });
+
+  const track: DataTrackPayload = {
+    engine: "static_json",
+    computeProfile: "none",
+    initialState,
+    widgetData,
+    computeScript: "",
+    pythonScript: "",
+    pythonOutputNote: "",
+  };
+
+  return hydrateMediaGalleriesWithWebImages(
+    widgetPlan,
+    track,
+    webImages,
+    imageQuery,
+  );
+}
+
 export interface OrchestratorOptions {
   fetchImpl?: typeof fetch;
   mockDelayMs?: number;
@@ -434,9 +756,33 @@ export async function runPipelineStream(
     currentIntent: IntentResult,
     wp: WidgetPlanResult,
   ): Promise<string> => {
+    const needs = detectGroundingNeeds(req.prompt, currentIntent, wp);
     if (sharedFactAnchor && (sharedFactAnchor.liveGroundingSnippet || sharedFactAnchor.liveDataSources.length > 0)) {
       liveDataSources = [...sharedFactAnchor.liveDataSources];
       groundedWebImages = [...sharedFactAnchor.webImages];
+      const hasWeatherTrace = liveDataSources.some(
+        (t) => t.kind === "weather" && t.ok,
+      );
+      if (!needs.needsWeather || hasWeatherTrace || provider !== "ark" || options.fetchImpl) {
+        return sharedFactAnchor.liveGroundingSnippet;
+      }
+      // Shared anchor missed weather (e.g. direct API timed out) -> backfill weather cleanly
+      const weatherBackfill = await gatherLiveGrounding(
+        req.prompt,
+        currentIntent,
+        wp,
+        {
+          credentials: options.connectorCredentials,
+          timeoutMs: 3200,
+        },
+      );
+      const okWeather = weatherBackfill.traces.find(
+        (t) => t.kind === "weather" && t.ok,
+      );
+      if (okWeather) {
+        liveDataSources = [okWeather, ...liveDataSources];
+        return `${sharedFactAnchor.liveGroundingSnippet}\n${weatherBackfill.promptSnippet}`;
+      }
       return sharedFactAnchor.liveGroundingSnippet;
     }
     if (provider !== "ark" || options.fetchImpl) {
@@ -448,13 +794,50 @@ export async function runPipelineStream(
       wp,
       {
         credentials: options.connectorCredentials,
-        timeoutMs: 2800,
+        timeoutMs: 3500,
       },
     );
-    liveDataSources = grounding.traces;
+    liveDataSources = [...grounding.traces];
     groundedWebImages = grounding.webImages;
     groundedImageQuery = grounding.imageQuery;
-    return grounding.promptSnippet;
+    let snippet = grounding.promptSnippet;
+
+    // Mainland-China-safe weather fallback via Ark native web_search when direct Open-Meteo fails on single run
+    const weatherOk = liveDataSources.some((t) => t.kind === "weather" && t.ok);
+    if (needs.needsWeather && needs.city && !weatherOk) {
+      const wsStart = Date.now();
+      try {
+        const ws = await callArkResponsesWebSearch({
+          input: `请联网查询「${needs.city}」今日与未来3天的实时天气预报（气温区间、天气现象、降水概率、穿衣与带伞建议），140字以内条列输出具体数字。`,
+          systemInstructions:
+            "你是气象事实查询助手。请务必先联网检索最新天气预报，只输出真实气温与降水信息。",
+          apiKey: options.apiKey,
+          baseUrl: serverCfg.baseUrl,
+          maxOutputTokens: 300,
+          timeoutMs: 8500,
+        });
+        if (ws.text.trim()) {
+          const compact = ws.text.replace(/\s+/g, " ").trim().slice(0, 260);
+          liveDataSources = [
+            {
+              kind: "weather",
+              provider: "ark_web_search",
+              providerLabel: "火山方舟联网气象兜底",
+              query: needs.city,
+              latencyMs: Date.now() - wsStart,
+              summary: compact.slice(0, 64),
+              ok: true,
+            },
+            ...liveDataSources.filter((t) => t.kind !== "weather"),
+          ];
+          snippet = `${snippet}\n- 【实时气象 · 火山方舟联网气象兜底】城市=${needs.city}：${compact}`;
+        }
+      } catch {
+        // non-blocking
+      }
+    }
+
+    return snippet;
   };
 
   const fetchDataTrack = async (
@@ -674,19 +1057,106 @@ export async function runPipelineStream(
         };
       } catch (err) {
         const code = err instanceof ArkApiError ? err.code : "DATA_TRACK_ERROR";
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.warn(
+          `[AUI][data-track][hw=${hardwareScenario}] primary attempt failed (${code}): ${errMsg.slice(0, 220)}`,
+        );
+
+        // Tier-2 Graceful Rescue: if dynamic computeScript validation failed, rescue with a clean static_json LLM call
+        // so we preserve 100% of real weather/grounded task data instead of dropping to empty mock!
+        if (needsDynamicCompute && code === "ARK_SCHEMA_VALIDATION_FAILED") {
+          try {
+            const staticRescueSchema = NativeDataTrackPayloadSchema.superRefine(
+              (val, ctx) => {
+                const norm = normalizeNativeDataTrack(val);
+                const present = new Set(norm.widgetData.map((d) => d.widgetId));
+                const missing = requiredWidgetIds.filter((id) => !present.has(id));
+                if (missing.length > 0) {
+                  ctx.addIssue({
+                    code: "custom",
+                    path: ["widgetData"],
+                    message: `请补齐控件数据：${missing.join(", ")}`,
+                  });
+                }
+              },
+            );
+            const staticBasePrompt = buildDataTrackPrompt(
+              req.prompt,
+              currentIntent,
+              {
+                ...wp,
+                stateModel: [],
+                dataContract: { ...wp.dataContract, computeEngine: "none" },
+              },
+              groundingSnippet,
+              sharedFactAnchor,
+            );
+            const rescueRes = await callArkStructured({
+              schemaName: "aui_data_track_static_rescue",
+              zodSchema: staticRescueSchema,
+              preferJsonObject: true,
+              compactSchemaHint: DATA_TRACK_COMPACT_SCHEMA_HINT,
+              prompt: {
+                system: staticBasePrompt.system,
+                user: `${staticBasePrompt.user}\n\n注意：本次请输出纯静态完整数据（computeScript 留空 ""），务必保留全部实时天气、价格与事实基线数据。`,
+              },
+              config: { ...dataCfg, temperature: 0.15 },
+              baseUrl: serverCfg.baseUrl,
+              apiKey: options.apiKey,
+              fetchImpl: options.fetchImpl,
+            });
+            let rescued = normalizeNativeDataTrack(rescueRes.data);
+            rescued = { ...rescued, engine: "static_json", computeProfile: "none", computeScript: "" };
+            if (wp.widgets.some((w) => w.componentType === "media_gallery")) {
+              rescued = !options.fetchImpl
+                ? await hydrateMediaGalleriesPerItemAsync(wp, rescued, {
+                    fallbackImages: groundedWebImages,
+                    contextHint: detectTargetCity(req.prompt, currentIntent) ?? undefined,
+                    searchQuery: groundedImageQuery,
+                    timeoutMs: 3200,
+                  })
+                : hydrateMediaGalleriesWithWebImages(
+                    wp,
+                    rescued,
+                    groundedWebImages,
+                    groundedImageQuery,
+                  );
+            }
+            const elapsed = Math.max(1, Date.now() - start);
+            return {
+              payload: rescued,
+              latencyMs: elapsed,
+              telemetry: {
+                ...rescueRes.telemetry,
+                latencyMs: elapsed,
+                repairedByRetry: true,
+                model: `${rescueRes.telemetry.model} (static rescue ✓)`,
+              },
+            };
+          } catch (rescueErr) {
+            console.warn(
+              `[AUI][data-track][hw=${hardwareScenario}] static rescue also failed: ${
+                rescueErr instanceof Error ? rescueErr.message.slice(0, 160) : String(rescueErr)
+              }`,
+            );
+          }
+        }
+
         const elapsed = Math.max(1, Date.now() - start);
-        const fallbackPayload = hydrateMediaGalleriesWithWebImages(
+        const groundedFallback = synthesizeGroundedFallbackDataTrack(
+          req.prompt,
+          currentIntent,
           wp,
-          resolveMockDataTrack(req.prompt, hardwareScenario, wp),
+          sharedFactAnchor,
           groundedWebImages,
           groundedImageQuery,
         );
         return {
-          payload: fallbackPayload,
+          payload: groundedFallback,
           latencyMs: elapsed,
           telemetry: {
             provider: "mock",
-            model: `${dataCfg.model} (mock fallback: ${code})`,
+            model: `${dataCfg.model} (grounded fallback: ${code})`,
             thinkingMode: "disabled",
             latencyMs: elapsed,
             promptTokens: 0,

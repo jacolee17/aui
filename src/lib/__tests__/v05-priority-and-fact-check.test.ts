@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { buildWaveBlueprint } from "@/lib/eval/simulated-waves";
 import {
   callArkResponsesWebSearch,
+  callArkStructured,
   formatWebSourceLabel,
 } from "@/lib/llm/ark-client";
 import { searchWebFacts } from "@/lib/connectors/web-search";
+import { buildSharedFactAnchor } from "@/lib/pipeline/fact-anchor";
 import {
   applyWebFactPatchesToBlueprint,
   type WebFactCheckReport,
@@ -15,8 +18,12 @@ import {
   enforceUniversalPriorityLayout,
   sortWidgetPayloadByPriority,
 } from "@/lib/pipeline/priority-engine";
-import { runPipeline } from "@/lib/pipeline/orchestrator";
+import {
+  runPipeline,
+  synthesizeGroundedFallbackDataTrack,
+} from "@/lib/pipeline/orchestrator";
 import { validatePipelineIntegrity } from "@/lib/pipeline/validator";
+import { validateComputeScriptSafety } from "@/lib/runtime/dynamic-compute";
 import { POST as factCheckPost } from "@/app/api/pipeline/fact-check/route";
 import type { HardwareScenarioId } from "@/lib/catalog/hardware";
 import type { LayoutPlanResult } from "@/lib/schemas/layout";
@@ -520,5 +527,148 @@ describe("v0.5 — 5-Platform Deterministic Priority Engine & Right-Track Web Fa
     expect(json.ok).toBe(true);
     expect(json.report.status).toBe("verified");
     expect(json.report.widgetStatuses.length).toBeGreaterThan(0);
+  });
+
+  it("allows benign object keys/properties like { location: ... } & stop.location in computeScript while still blocking bare global/prototype attacks", () => {
+    const timelineScript = `
+      const slot = helpers.str(state.departSlot, "08:00");
+      const items = [
+        { time: slot, title: "鼓浪屿登岛", location: "邮轮中心厦鼓码头", note: "提前30分钟检票" },
+        { time: "14:00", title: "环岛路", location: "曾厝垵", note: "看海漫步" }
+      ];
+      const firstLoc = items[0].location;
+      return { w_timeline: { items }, w_alert: { severity: "info", title: firstLoc, message: "ok" } };
+    `;
+    expect(validateComputeScriptSafety(timelineScript)).toEqual({ safe: true });
+
+    // Bare global references & prototype gadgets MUST remain blocked!
+    expect(validateComputeScriptSafety('location = "https://evil.test"; return {};').safe).toBe(false);
+    expect(validateComputeScriptSafety("const u = location.href; return {};").safe).toBe(false);
+    expect(validateComputeScriptSafety("window.location.reload(); return {};").safe).toBe(false);
+    expect(validateComputeScriptSafety('alert("xss"); return {};').safe).toBe(false);
+    expect(validateComputeScriptSafety("const c = ({}).constructor; return {};").safe).toBe(false);
+    expect(validateComputeScriptSafety("const p = state.__proto__; return {};").safe).toBe(false);
+  });
+
+  it("retries transient HTTP 429 and 503 errors automatically in callArkStructured", async () => {
+    let calls = 0;
+    const flakyFetch: typeof fetch = async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(JSON.stringify({ error: { message: "Rate limit" } }), { status: 429 });
+      }
+      if (calls === 2) {
+        return new Response(JSON.stringify({ error: { message: "Service busy" } }), { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ ok: true }) }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const res = await callArkStructured({
+      schemaName: "retry_test",
+      zodSchema: z.object({ ok: z.boolean() }),
+      preferJsonObject: true,
+      prompt: { system: "sys", user: "usr" },
+      config: { model: "deepseek-v4-1-flash-261214", thinkingMode: "disabled" },
+      apiKey: "test-key",
+      fetchImpl: flakyFetch,
+    });
+    expect(res.data.ok).toBe(true);
+    expect(calls).toBe(3);
+    expect(res.telemetry.repairedByRetry).toBe(true);
+  });
+
+  it("falls back to Volcano Ark web_search for Xiamen weather when Open-Meteo is unreachable and preserves weather across all fallback widgets", async () => {
+    const chinaBlockedFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("open-meteo.com") || url.includes("nominatim") || url.includes("image.baidu.com")) {
+        throw new Error("ETIMEDOUT overseas API blocked");
+      }
+      if (url.includes("/responses")) {
+        return new Response(
+          JSON.stringify({
+            output: [
+              { type: "web_search_call", status: "completed" },
+              {
+                type: "message",
+                content: [
+                  {
+                    type: "output_text",
+                    text: "厦门今日阴有小雨 12~17°C（降水概率80%），明日多云 13~20°C，建议带折叠伞与防风薄外套。",
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      // Anchor structured JSON call
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  coreVerdict: "厦门今明12~20°C，今日有小雨需带伞",
+                  canonicalFacts: [
+                    { key: "xiamen_temp", label: "厦门气温", value: "12~20°C" },
+                    { key: "xiamen_rain", label: "降水提醒", value: "今日小雨需带伞" },
+                  ],
+                }),
+              },
+            },
+          ],
+          usage: { prompt_tokens: 20, completion_tokens: 20, total_tokens: 40 },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const anchor = await buildSharedFactAnchor({
+      prompt: "明天去厦门出差，看下厦门天气和鼓浪屿周边安排",
+      provider: "ark",
+      baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
+      apiKey: "test-key",
+      fetchImpl: chinaBlockedFetch,
+    });
+
+    const weatherTrace = anchor.liveDataSources.find((t) => t.kind === "weather");
+    expect(weatherTrace?.ok).toBe(true);
+    expect(weatherTrace?.provider).toBe("ark_web_search");
+    expect(anchor.liveGroundingSnippet).toContain("厦门");
+    expect(anchor.liveGroundingSnippet).toContain("12~17°C");
+
+    // Verify grounded fallback synthesizer fills 100% of custom LLM widgetIds with real Xiamen weather
+    const bp = buildWaveBlueprint("wave_q1_tax");
+    const customWp = {
+      ...bp.widgetPlan,
+      widgets: [
+        { ...bp.widgetPlan.widgets[0], id: "w_xm_header", componentType: "header_summary" as const, title: "厦门天气" },
+        { ...bp.widgetPlan.widgets[2], id: "w_xm_alert", componentType: "alert_callout" as const, title: "降雨提醒" },
+        { ...bp.widgetPlan.widgets[2], id: "w_xm_kpi", componentType: "kpi_metric_row" as const, title: "实时气温" },
+        { ...bp.widgetPlan.widgets[5], id: "w_xm_details", componentType: "key_value_details" as const, title: "天气明细" },
+      ],
+    };
+    const fallbackTrack = synthesizeGroundedFallbackDataTrack(
+      "明天去厦门出差",
+      bp.intent,
+      customWp,
+      anchor,
+    );
+    expect(fallbackTrack.widgetData.map((d) => d.widgetId)).toEqual([
+      "w_xm_header",
+      "w_xm_alert",
+      "w_xm_kpi",
+      "w_xm_details",
+    ]);
+    const serialized = JSON.stringify(fallbackTrack.widgetData);
+    expect(serialized).toContain("厦门");
+    expect(serialized).toContain("12~17°C");
   });
 });

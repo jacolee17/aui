@@ -894,7 +894,27 @@ export function StudioWorkbench({
       }
 
       if (anchorController.signal.aborted) return;
-      setMultiHwRuns(makeInitialRuns("阶段 01 推理中…"));
+
+      // Prioritize currently viewed hardware first, then remaining 4 platforms
+      const activeHw = hardwareScenarioRef.current;
+      const orderedHwIds: HardwareScenarioId[] = [
+        activeHw,
+        ...HARDWARE_SCENARIO_IDS.filter((id) => id !== activeHw),
+      ];
+
+      setMultiHwRuns(
+        Object.fromEntries(
+          HARDWARE_SCENARIO_IDS.map((hwId) => [
+            hwId,
+            {
+              status: "running" as const,
+              stageLabel:
+                orderedHwIds.indexOf(hwId) < 3 ? "阶段 01 推理中…" : "排队并发中…",
+              latencyMs: 0,
+            },
+          ]),
+        ) as Record<HardwareScenarioId, MultiHardwareRunEntry>,
+      );
 
       const runOneHardware = async (
         hwId: HardwareScenarioId,
@@ -902,9 +922,14 @@ export function StudioWorkbench({
       ): Promise<UiBlueprint | null> => {
         const hwStart = Date.now();
         let finishedBp: UiBlueprint | null = null;
+        let timedOut = false;
+        const safetyTimer = setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, 95_000);
 
         const updateEntry = (patch: Partial<MultiHardwareRunEntry>) => {
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted && !timedOut) return;
           setMultiHwRuns((prev) =>
             prev
               ? {
@@ -918,10 +943,17 @@ export function StudioWorkbench({
           );
         };
 
+        updateEntry({ stageLabel: "阶段 01 推理中…" });
+
         const processLine = (rawLine: string) => {
           const clean = rawLine.trim();
           if (!clean) return;
-          const event = JSON.parse(clean) as PipelineStreamEvent;
+          let event: PipelineStreamEvent;
+          try {
+            event = JSON.parse(clean) as PipelineStreamEvent;
+          } catch {
+            return;
+          }
           if (event.type === "stage_complete") {
             const label =
               event.stage === "intent"
@@ -947,6 +979,7 @@ export function StudioWorkbench({
                 event.blueprint.totalLatencyMs ||
                 Math.max(1, Date.now() - hwStart),
               blueprint: event.blueprint,
+              error: undefined,
             });
             if (hardwareScenarioRef.current === hwId) {
               applyCompletedBlueprint(event.blueprint);
@@ -995,7 +1028,7 @@ export function StudioWorkbench({
               executionMode,
               adaptiveThinking,
               llmPolish,
-              enableWebFactCheck: hwId === hardwareScenarioRef.current,
+              enableWebFactCheck: hwId === activeHw,
               dataModel,
               sharedFactAnchor: sharedAnchor,
               startFrom: "intent",
@@ -1045,11 +1078,20 @@ export function StudioWorkbench({
               status: "error",
               stageLabel: "流中断",
               latencyMs: Math.max(1, Date.now() - hwStart),
-              error: "未收到最终蓝图",
+              error: "连接已结束但未收到最终蓝图，请重试该端",
             });
           }
           return finishedBp;
         } catch (err) {
+          if (timedOut) {
+            updateEntry({
+              status: "error",
+              stageLabel: "超时",
+              latencyMs: Math.max(1, Date.now() - hwStart),
+              error: "单端生成超过 95s 超时，可点击该端重试",
+            });
+            return finishedBp;
+          }
           if (controller.signal.aborted) return null;
           updateEntry({
             status: "error",
@@ -1058,14 +1100,46 @@ export function StudioWorkbench({
             error: err instanceof Error ? err.message : String(err),
           });
           return null;
+        } finally {
+          clearTimeout(safetyTimer);
+          if (hardwareScenarioRef.current === hwId) {
+            setFactCheckRunning(false);
+          }
         }
       };
 
       try {
-        const results = await Promise.all(
-          HARDWARE_SCENARIO_IDS.map((hwId, idx) =>
-            runOneHardware(hwId, controllers[idx]),
+        // Bounded concurrency pool (max 3 simultaneous HTTP/1.1 streams, 150ms stagger)
+        // Prevents browser 6-connection exhaustion and Volcano Ark burst rate-limiting
+        const MAX_PARALLEL_STREAMS = 3;
+        const resultByHw: Partial<Record<HardwareScenarioId, UiBlueprint | null>> = {};
+        let nextCursor = 0;
+
+        const worker = async (workerIdx: number) => {
+          if (workerIdx > 0) {
+            await new Promise<void>((r) => setTimeout(r, workerIdx * 150));
+          }
+          while (nextCursor < orderedHwIds.length) {
+            if (anchorController.signal.aborted) return;
+            const myIdx = nextCursor;
+            nextCursor += 1;
+            const hwId = orderedHwIds[myIdx];
+            const ctrlIdx = HARDWARE_SCENARIO_IDS.indexOf(hwId);
+            const ctrl = controllers[ctrlIdx];
+            if (!ctrl || ctrl.signal.aborted) return;
+            resultByHw[hwId] = await runOneHardware(hwId, ctrl);
+          }
+        };
+
+        await Promise.all(
+          Array.from(
+            { length: Math.min(MAX_PARALLEL_STREAMS, orderedHwIds.length) },
+            (_, idx) => worker(idx),
           ),
+        );
+
+        const results = HARDWARE_SCENARIO_IDS.map(
+          (hwId) => resultByHw[hwId] ?? null,
         );
         if (multiAbortControllersRef.current[0] === anchorController) {
           setMultiHwWallMs(Math.max(1, Date.now() - wallStartedAt));
@@ -1685,8 +1759,11 @@ export function StudioWorkbench({
                                 </span>
                               </>
                             ) : entry.error ? (
-                              <span className="truncate text-[var(--status-err)]">
-                                {entry.error}
+                              <span
+                                title={entry.error}
+                                className="line-clamp-2 text-[var(--status-err)]"
+                              >
+                                {entry.stageLabel}：{entry.error}
                               </span>
                             ) : (
                               <span>{entry.stageLabel}</span>
