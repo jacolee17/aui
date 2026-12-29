@@ -366,21 +366,15 @@ export async function gatherLiveGrounding(
           const latencyMs = Date.now() - started;
           if (imgRes.images.length > 0) {
             if (!settled) webImages = imgRes.images;
-            const listStr = imgRes.images
-              .map((im, idx) => `${idx + 1}.${im.title} (${im.imageUrl})`)
-              .join("；");
-            pushResult(
-              `- 【Web 实景图片搜索 · ${imgRes.providerLabel}】关键词「${imgQuery}」返回 ${imgRes.images.length} 张已验证 HTTPS 实图（请优先填入 media_gallery.items[].imageUrl）：${listStr}`,
-              {
-                kind: "images",
-                provider: imgRes.provider,
-                providerLabel: imgRes.providerLabel,
-                query: imgQuery,
-                latencyMs,
-                summary: `命中 ${imgRes.images.length} 张实景图（如 ${imgRes.images[0].title.slice(0, 14)}）`,
-                ok: true,
-              },
-            );
+            pushResult(null, {
+              kind: "images",
+              provider: imgRes.provider,
+              providerLabel: imgRes.providerLabel,
+              query: imgQuery,
+              latencyMs,
+              summary: `命中 ${imgRes.images.length} 张实景图（如 ${imgRes.images[0].title.slice(0, 14)}）`,
+              ok: true,
+            });
           }
         } catch (err) {
           pushResult(null, {

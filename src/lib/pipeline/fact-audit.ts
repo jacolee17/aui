@@ -146,7 +146,10 @@ export const WebFactCheckReportSchema = z.object({
 
 export type WebFactCheckReport = z.infer<typeof WebFactCheckReportSchema>;
 
-export function formatFactAnchorForPrompt(anchor?: SharedFactAnchor): string {
+export function formatFactAnchorForPrompt(
+  anchor?: SharedFactAnchor,
+  options?: { includeWebImages?: boolean },
+): string {
   if (!anchor) {
     const today = formatTodayDateInfo();
     return `\n【当前真实日期基线】今天是 **${today.displayZh}**（ISO: ${today.isoDate}）。涉及日程/天气/政策/价格日期时必须基于 ${today.isoDate}，严禁编造 2024 或 2025 年的过期日期！`;
@@ -160,7 +163,7 @@ export function formatFactAnchorForPrompt(anchor?: SharedFactAnchor): string {
     )
     .join("\n");
   const imgLines =
-    anchor.webImages.length > 0
+    options?.includeWebImages && anchor.webImages.length > 0
       ? `\n已验证 Web 实景图（media_gallery 请直接引用以下真实 HTTPS URL）：\n${anchor.webImages
           .map((im, i) => `  ${i + 1}. ${im.title} -> ${im.imageUrl}`)
           .join("\n")}`

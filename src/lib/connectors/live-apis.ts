@@ -15,7 +15,12 @@ import type {
   RouteTravelMode,
 } from "./types";
 
+import { TtlDedupeCache } from "./ttl-cache";
+
 const USER_AGENT = "AUI-Studio/0.3 (+https://github.com/jacolee17/aui)";
+const weatherCache = new TtlDedupeCache<LiveWeatherResponse>(5 * 60 * 1000, 128);
+const placesCache = new TtlDedupeCache<LivePlacesResponse>(10 * 60 * 1000, 256);
+const fxCache = new TtlDedupeCache<LiveFxResponse>(15 * 60 * 1000, 32);
 
 interface CityPreset {
   name: string;
@@ -271,9 +276,28 @@ export async function fetchLiveWeather(
     fetchImpl?: typeof fetch;
   },
 ): Promise<LiveWeatherResponse> {
-  const fetchImpl = params.fetchImpl ?? fetch;
   const creds = resolveConnectorCredentials(params.credentials);
   const cityText = params.city.trim() || "台北";
+  const cacheKey = `${cityText.toLowerCase()}|${params.lat ?? ""}|${params.lng ?? ""}|${creds.amapKey ? "amap" : "om"}`;
+  return weatherCache.getOrCompute(
+    cacheKey,
+    () => fetchLiveWeatherUncached(params, creds, cityText),
+    { bypass: Boolean(params.fetchImpl) },
+  );
+}
+
+async function fetchLiveWeatherUncached(
+  params: {
+    city: string;
+    lat?: number;
+    lng?: number;
+    credentials?: ConnectorCredentials;
+    fetchImpl?: typeof fetch;
+  },
+  creds: ConnectorCredentials,
+  cityText: string,
+): Promise<LiveWeatherResponse> {
+  const fetchImpl = params.fetchImpl ?? fetch;
 
   let lat = params.lat;
   let lng = params.lng;
@@ -440,12 +464,9 @@ export async function fetchLivePlaces(params: {
   credentials?: ConnectorCredentials;
   fetchImpl?: typeof fetch;
 }): Promise<LivePlacesResponse> {
-  const fetchImpl = params.fetchImpl ?? fetch;
   const creds = resolveConnectorCredentials(params.credentials);
   const query = params.query.trim();
   const limit = Math.min(8, Math.max(1, params.limit ?? 5));
-  const fetchedAt = new Date().toISOString();
-
   if (!query) {
     return {
       query: "",
@@ -453,9 +474,41 @@ export async function fetchLivePlaces(params: {
       provider: "osm",
       providerLabel: "OpenStreetMap POI",
       places: [],
-      fetchedAt,
+      fetchedAt: new Date().toISOString(),
     };
   }
+  const providerTag = creds.dianpingProxyUrl
+    ? "dp"
+    : creds.amapKey
+      ? "amap"
+      : "osm";
+  const cacheKey = `${query.toLowerCase()}|${(params.city ?? "").toLowerCase()}|${params.lat ?? ""}|${params.lng ?? ""}|${limit}|${providerTag}`;
+  return placesCache.getOrCompute(
+    cacheKey,
+    () => fetchLivePlacesUncached(params, creds, query, limit),
+    {
+      bypass: Boolean(params.fetchImpl),
+      shouldCache: (res) => res.places.length > 0,
+    },
+  );
+}
+
+async function fetchLivePlacesUncached(
+  params: {
+    query: string;
+    city?: string;
+    lat?: number;
+    lng?: number;
+    limit?: number;
+    credentials?: ConnectorCredentials;
+    fetchImpl?: typeof fetch;
+  },
+  creds: ConnectorCredentials,
+  query: string,
+  limit: number,
+): Promise<LivePlacesResponse> {
+  const fetchImpl = params.fetchImpl ?? fetch;
+  const fetchedAt = new Date().toISOString();
 
   // Tier 1: Enterprise Dianping / Meituan proxy adapter
   if (creds.dianpingProxyUrl) {
@@ -867,51 +920,45 @@ export async function fetchLiveRoute(params: {
   };
 }
 
-const fxCache = new Map<string, { expiresAt: number; data: LiveFxResponse }>();
-
 /**
- * Fetches live real-time foreign exchange rates (zero API key, 15-minute in-memory cache).
+ * Fetches live real-time foreign exchange rates (zero API key, 15-minute in-memory TTL + in-flight dedupe cache).
  */
 export async function fetchLiveFx(params?: {
   base?: string;
   fetchImpl?: typeof fetch;
 }): Promise<LiveFxResponse> {
   const base = (params?.base ?? "CNY").toUpperCase().replace(/[^A-Z]/g, "") || "CNY";
-  const cached = !params?.fetchImpl ? fxCache.get(base) : undefined;
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.data;
-  }
-
-  const fetchImpl = params?.fetchImpl ?? fetch;
-  const url = `https://open.er-api.com/v6/latest/${encodeURIComponent(base)}`;
-  const raw = await fetchJsonWithTimeout<{
-    result: string;
-    time_last_update_utc?: string;
-    rates?: Record<string, number>;
-  }>(url, {}, 5000, fetchImpl);
-
-  if (raw.result !== "success" || !raw.rates) {
-    throw new Error("实时汇率服务返回异常");
-  }
-
-  const pickedKeys = ["CNY", "USD", "JPY", "TWD", "HKD", "EUR", "GBP", "KRW", "SGD"];
-  const rates: Record<string, number> = {};
-  for (const k of pickedKeys) {
-    if (typeof raw.rates[k] === "number") {
-      rates[k] = Number(raw.rates[k].toFixed(4));
-    }
-  }
-
-  const data: LiveFxResponse = {
+  return fxCache.getOrCompute(
     base,
-    provider: "open_er_api",
-    providerLabel: "Open Exchange Rates 实时汇率 (免 Key)",
-    rates,
-    updatedAt: raw.time_last_update_utc || new Date().toISOString(),
-  };
+    async () => {
+      const fetchImpl = params?.fetchImpl ?? fetch;
+      const url = `https://open.er-api.com/v6/latest/${encodeURIComponent(base)}`;
+      const raw = await fetchJsonWithTimeout<{
+        result: string;
+        time_last_update_utc?: string;
+        rates?: Record<string, number>;
+      }>(url, {}, 5000, fetchImpl);
 
-  if (!params?.fetchImpl) {
-    fxCache.set(base, { expiresAt: Date.now() + 15 * 60 * 1000, data });
-  }
-  return data;
+      if (raw.result !== "success" || !raw.rates) {
+        throw new Error("实时汇率服务返回异常");
+      }
+
+      const pickedKeys = ["CNY", "USD", "JPY", "TWD", "HKD", "EUR", "GBP", "KRW", "SGD"];
+      const rates: Record<string, number> = {};
+      for (const k of pickedKeys) {
+        if (typeof raw.rates[k] === "number") {
+          rates[k] = Number(raw.rates[k].toFixed(4));
+        }
+      }
+
+      return {
+        base,
+        provider: "open_er_api",
+        providerLabel: "Open Exchange Rates 实时汇率 (免 Key)",
+        rates,
+        updatedAt: raw.time_last_update_utc || new Date().toISOString(),
+      };
+    },
+    { bypass: Boolean(params?.fetchImpl) },
+  );
 }

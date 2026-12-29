@@ -150,9 +150,18 @@ export async function buildSharedFactAnchor(params: {
   const placeMatch = prompt.match(
     /(咖啡馆|咖啡|餐厅|美食|小吃|火锅|烤肉|民宿|酒店|景点|酒吧|书店|茶馆|夜市|拉面|寿司|博物馆|美术馆)/,
   );
+  const hasCommercialPlacesKey = Boolean(
+    params.credentials?.amapKey?.trim() ||
+      process.env.AMAP_WEB_KEY?.trim() ||
+      params.credentials?.dianpingProxyUrl?.trim() ||
+      process.env.DIANPING_PROXY_URL?.trim(),
+  );
   const needsPlaces =
     Boolean(city) &&
-    (Boolean(placeMatch) || /旅行|行程|旅游|探店|打卡|路线|周边|附近|鼓浪屿/i.test(prompt));
+    (Boolean(placeMatch) ||
+      (hasCommercialPlacesKey &&
+        /旅行|行程|旅游|探店|打卡|路线|周边|附近|鼓浪屿/i.test(prompt)) ||
+      /地图|导航|路线|探店|附近/i.test(prompt));
   const placesKeyword = placeMatch?.[1] ?? "景点";
 
   let fxCur: string | null = null;
@@ -178,13 +187,15 @@ export async function buildSharedFactAnchor(params: {
     },
   ];
   let webImages: WebImageResult[] = [];
+  let imageTrace: LiveDataSourceTrace | null = null;
   let weatherFetched = false;
+  let imageLanePromise: Promise<void> | null = null;
 
   if (params.provider === "ark" || !params.fetchImpl) {
-    const tasks: Array<Promise<void>> = [];
+    const factApiTasks: Array<Promise<void>> = [];
 
     if (needsWeather && city) {
-      tasks.push(
+      factApiTasks.push(
         (async () => {
           const s = Date.now();
           try {
@@ -245,7 +256,7 @@ export async function buildSharedFactAnchor(params: {
     }
 
     if (needsPlaces && city) {
-      tasks.push(
+      factApiTasks.push(
         (async () => {
           const s = Date.now();
           try {
@@ -295,7 +306,7 @@ export async function buildSharedFactAnchor(params: {
     }
 
     if (needsFx && fxCur) {
-      tasks.push(
+      factApiTasks.push(
         (async () => {
           const s = Date.now();
           try {
@@ -331,49 +342,44 @@ export async function buildSharedFactAnchor(params: {
       );
     }
 
+    // Lane B: Start web image search at t=0 in parallel with BOTH fact APIs AND Anchor LLM!
+    // Image URLs are NOT needed for fact locking, so we never block Anchor LLM waiting on Baidu.
     if (wantsImages) {
-      tasks.push(
-        (async () => {
-          const s = Date.now();
-          const imgQuery = extractImageSearchQuery(prompt);
-          try {
-            const res = await searchWebImages({
+      imageLanePromise = (async () => {
+        const s = Date.now();
+        const imgQuery = extractImageSearchQuery(prompt);
+        try {
+          const res = await searchWebImages({
+            query: imgQuery,
+            limit: 4,
+            fetchImpl: params.fetchImpl,
+          });
+          if (res.images.length > 0) {
+            webImages = res.images;
+            imageTrace = {
+              kind: "images",
+              provider: res.provider,
+              providerLabel: res.providerLabel,
               query: imgQuery,
-              limit: 4,
-              fetchImpl: params.fetchImpl,
-            });
-            if (res.images.length > 0) {
-              webImages = res.images;
-              const imgListStr = res.images
-                .map((im, i) => `${i + 1}.${im.title} (${im.imageUrl})`)
-                .join("；");
-              sections.push(
-                `- 【Web 实景图源 · ${res.providerLabel}】关键词「${imgQuery}」返回 ${res.images.length} 张已验证 HTTPS 实图：${imgListStr}`,
-              );
-              traces.push({
-                kind: "images",
-                provider: res.provider,
-                providerLabel: res.providerLabel,
-                query: imgQuery,
-                latencyMs: Date.now() - s,
-                summary: `命中 ${res.images.length} 张实景图（${res.images[0].title.slice(0, 14)}）`,
-                ok: true,
-              });
-            }
-          } catch {
-            // ignore
+              latencyMs: Date.now() - s,
+              summary: `命中 ${res.images.length} 张实景图（${res.images[0].title.slice(0, 14)}）`,
+              ok: true,
+            };
           }
-        })(),
-      );
+        } catch {
+          // ignore
+        }
+      })();
     }
 
-    if (tasks.length > 0) {
+    // Lane A: Tight 2000ms budget for fast fact APIs (Open-Meteo ~100ms, FX cached) so slow POIs never stall Step 0
+    if (factApiTasks.length > 0) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([
-          Promise.allSettled(tasks),
+          Promise.allSettled(factApiTasks),
           new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, 4200);
+            timer = setTimeout(resolve, 2000);
           }),
         ]);
       } finally {
@@ -398,8 +404,8 @@ export async function buildSharedFactAnchor(params: {
             "你是精准的气象事实查询助手。请务必先联网检索最新天气预报，只输出明确气温区间、天气现象、降水概率与穿衣带伞建议。",
           apiKey: params.apiKey,
           baseUrl: params.baseUrl,
-          maxOutputTokens: 320,
-          timeoutMs: 9000,
+          maxOutputTokens: 280,
+          timeoutMs: 7500,
           fetchImpl: params.fetchImpl,
         });
         if (ws.text.trim()) {
@@ -436,7 +442,7 @@ export async function buildSharedFactAnchor(params: {
 
   const liveGroundingSnippet =
     sections.length > 0
-      ? `\n\n【真实外部 API 实时返回数据（所有硬件平台必须严格共用以下实测数值与图片 URL，严禁编造冲突数字）】\n${sections.join(
+      ? `\n\n【真实外部 API 实时返回数据（所有硬件平台必须严格共用以下实测数值，严禁编造冲突数字）】\n${sections.join(
           "\n",
         )}`
       : "";
@@ -457,10 +463,9 @@ export async function buildSharedFactAnchor(params: {
   ]
 }`,
         prompt: {
-          system: `你是 AUI 跨硬件「权威事实锚点校验器」。你的职责是在多硬件并行生成前，用极快速度锁定本任务的统一事实基线（日期、核心结论、关键数值/比例/预算/地点/政策口径），确保桌面、Meta 眼镜、Android XR 眼镜、PICO OS 6、iPhone 18 Pro 五个硬件生成的数值与事实 **100% 统一不矛盾**。
-- 严禁编造与实时 API 矛盾的数值；若给定了实时 API 数据，必须原样沿用其中的气温、降水概率、汇率与地标名称。
-- 当前真实日期为 **${today.displayZh}**，严禁输出 2024/2025 等过时年份！
-- 输出 3~6 条最核心、容易在多端出现分歧的量化事实（如默认人数/克重、单价区间、税率临界点、推荐景点名单、核心实测指标）。`,
+          system: `你是 AUI 跨硬件「权威事实锚点校验器」。极速锁定本任务的统一事实基线（日期、核心结论、3~6 条易产生分歧的关键数值/地点/口径），确保 5 个硬件端数值与事实 100% 一致。
+- 若提供实时 API 实测值，必须原样沿用，严禁冲突；
+- 当前真实日期为 **${today.displayZh}**，严禁输出 2024/2025 过时年份。`,
           user: `当前日期：${today.displayZh}\n用户需求：${prompt}${liveGroundingSnippet}\n请直接输出紧凑合法的 JSON 权威事实基线。`,
         },
         config: {
@@ -468,8 +473,8 @@ export async function buildSharedFactAnchor(params: {
           thinkingMode: "disabled",
           temperature: 0.1,
         },
-        maxTokens: 700,
-        timeoutMs: 12_000,
+        maxTokens: 450,
+        timeoutMs: 10_000,
         baseUrl: params.baseUrl,
         apiKey: params.apiKey,
         fetchImpl: params.fetchImpl,
@@ -481,6 +486,25 @@ export async function buildSharedFactAnchor(params: {
       }));
     } catch {
       // Fall back to API facts only without blocking multi-hardware run
+    }
+  }
+
+  // Reap Lane B (web images) with minimal remaining budget — usually ALREADY finished while Anchor LLM ran!
+  if (imageLanePromise) {
+    const remainingMs = Math.max(250, 3200 - (Date.now() - startedAt));
+    let imgTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        imageLanePromise,
+        new Promise<void>((resolve) => {
+          imgTimer = setTimeout(resolve, remainingMs);
+        }),
+      ]);
+    } finally {
+      if (imgTimer !== undefined) clearTimeout(imgTimer);
+    }
+    if (imageTrace) {
+      traces.push(imageTrace);
     }
   }
 

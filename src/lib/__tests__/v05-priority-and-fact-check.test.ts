@@ -22,6 +22,11 @@ import {
 } from "@/lib/pipeline/priority-engine";
 import { buildTurboPlanPrompt } from "@/lib/prompts/turbo-plan-prompt";
 import {
+  buildDataTrackPrompt,
+  widgetPlanNeedsDynamicCompute,
+} from "@/lib/prompts/data-track-prompt";
+import { TtlDedupeCache } from "@/lib/connectors/ttl-cache";
+import {
   runPipeline,
   synthesizeGroundedFallbackDataTrack,
 } from "@/lib/pipeline/orchestrator";
@@ -1068,5 +1073,83 @@ describe("v0.5 — 5-Platform Deterministic Priority Engine & Right-Track Web Fa
     ]);
     expect(bp.integrity.valid).toBe(true);
     expect(bp.integrity.score).toBe(100);
+  });
+
+  it("deduplicates concurrent in-flight lookups and serves cached hits in TtlDedupeCache", async () => {
+    const cache = new TtlDedupeCache<string>(60_000, 10);
+    let runs = 0;
+    const compute = async () => {
+      runs += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      return `val-${runs}`;
+    };
+
+    // 5 concurrent callers share a single in-flight promise
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => cache.getOrCompute("xiamen:日光岩", compute)),
+    );
+    expect(runs).toBe(1);
+    expect(results).toEqual(["val-1", "val-1", "val-1", "val-1", "val-1"]);
+
+    // Subsequent call hits TTL cache with 0 compute calls
+    const cached = await cache.getOrCompute("xiamen:日光岩", compute);
+    expect(cached).toBe("val-1");
+    expect(runs).toBe(1);
+  });
+
+  it("avoids unnecessary dynamic_js computeScript on pure static view switches while keeping it for sliders/formulas", () => {
+    const bp = buildWaveBlueprint("wave_q2_dali");
+    const staticViewSwitchPlan = {
+      ...bp.widgetPlan,
+      dataContract: { ...bp.widgetPlan.dataContract, computeEngine: "none" as const },
+      stateModel: [
+        { key: "slot", label: "时段", valueType: "string" as const, defaultValue: "morning", description: "切换时段" },
+      ],
+      widgets: [
+        { ...bp.widgetPlan.widgets[0], id: "w_h", componentType: "header_summary" as const, interactionRole: "display" as const, readsState: [], writesState: [] },
+        { ...bp.widgetPlan.widgets[0], id: "w_seg", componentType: "segmented_toggle" as const, interactionRole: "input" as const, readsState: ["slot"], writesState: ["slot"] },
+        { ...bp.widgetPlan.widgets[0], id: "w_tl", componentType: "timeline_schedule" as const, interactionRole: "display" as const, readsState: ["slot"], writesState: [] },
+        { ...bp.widgetPlan.widgets[0], id: "w_gal", componentType: "media_gallery" as const, interactionRole: "display" as const, readsState: ["slot"], writesState: [] },
+      ],
+    };
+    expect(widgetPlanNeedsDynamicCompute(staticViewSwitchPlan)).toBe(false);
+
+    // Formula controls (slider) still trigger dynamic_js computeScript
+    const sliderPlan = {
+      ...staticViewSwitchPlan,
+      widgets: [
+        ...staticViewSwitchPlan.widgets,
+        { ...bp.widgetPlan.widgets[0], id: "w_slider", componentType: "parameter_slider" as const, interactionRole: "input" as const, readsState: ["slot"], writesState: ["slot"] },
+      ],
+    };
+    expect(widgetPlanNeedsDynamicCompute(sliderPlan)).toBe(true);
+
+    // Scoped Hop 2 prompt ONLY includes schemas for the 4 widgets actually present & omits imageUrl copying
+    const dtPrompt = buildDataTrackPrompt("厦门鼓浪屿半日游", bp.intent, staticViewSwitchPlan);
+    expect(dtPrompt.system).toContain("`timeline_schedule`");
+    expect(dtPrompt.system).toContain("`media_gallery`");
+    expect(dtPrompt.system).toContain("不要输出 `imageUrl`");
+    expect(dtPrompt.system).not.toContain("`calendar_agenda`");
+    expect(dtPrompt.system).not.toContain("`donut_breakdown_chart`");
+
+    // Scoped Hop 1 prompt omits forbidden glasses widgets & raw image URLs from anchor
+    const glassesPrompt = buildTurboPlanPrompt("厦门天气和鼓浪屿", "ai_glasses_rgb", {
+      asOfDate: "2026-12-29（周二）",
+      isoDate: "2026-12-29",
+      prompt: "厦门天气和鼓浪屿",
+      coreVerdict: "明日 12~20°C 降水 0%",
+      canonicalFacts: [{ key: "temp", label: "气温", value: "12~20°C", source: "live_api" }],
+      liveGroundingSnippet: "",
+      liveDataSources: [],
+      webImages: [
+        { id: "b1", title: "日光岩", imageUrl: "https://img0.baidu.com/very-long-fake-url.jpg", sourceLabel: "百度" },
+      ],
+      generatedAt: new Date().toISOString(),
+      latencyMs: 500,
+      provider: "ark",
+    });
+    expect(glassesPrompt.system).not.toContain("- `comparison_table`");
+    expect(glassesPrompt.system).not.toContain("- `calendar_agenda`");
+    expect(glassesPrompt.user).not.toContain("https://img0.baidu.com/very-long-fake-url.jpg");
   });
 });

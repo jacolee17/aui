@@ -3,8 +3,14 @@ import type {
   LiveImagesResponse,
   WebImageResult,
 } from "./types";
+import { TtlDedupeCache } from "./ttl-cache";
 import type { WidgetPlanResult } from "@/lib/schemas/widgets";
 import type { DataTrackPayload } from "@/lib/schemas/runtime";
+
+const imageSearchCache = new TtlDedupeCache<LiveImagesResponse>(
+  15 * 60 * 1000,
+  300,
+);
 
 const BROWSER_USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -488,80 +494,96 @@ export async function searchWebImages(params: {
     };
   }
 
-  const serperKey = process.env.SERPER_API_KEY?.trim();
-  if (serperKey) {
-    try {
-      const serperImages = await fetchSerperImages(
-        query,
-        limit,
-        serperKey,
-        fetchImpl,
-      );
-      if (serperImages.length > 0) {
-        return {
-          query,
-          provider: "serper",
-          providerLabel: "Serper Google 图片搜索",
-          images: serperImages,
-          fetchedAt,
-        };
-      }
-    } catch {
-      // Fall back to zero-key Baidu Image Search
-    }
-  }
+  const normalizedKey = query.toLowerCase().replace(/\s+/g, " ");
+  const fetchLimit = params.fetchImpl ? limit : Math.max(4, limit);
 
-  // Tier 2: Baidu Image Search (primary zero-key general web image search)
-  try {
-    const baiduImages = await fetchBaiduImages(query, limit, fetchImpl);
-    if (baiduImages.length > 0) {
+  const cachedOrLive = await imageSearchCache.getOrCompute(
+    normalizedKey,
+    async () => {
+      const serperKey = process.env.SERPER_API_KEY?.trim();
+      if (serperKey) {
+        try {
+          const serperImages = await fetchSerperImages(
+            query,
+            fetchLimit,
+            serperKey,
+            fetchImpl,
+          );
+          if (serperImages.length > 0) {
+            return {
+              query,
+              provider: "serper",
+              providerLabel: "Serper Google 图片搜索",
+              images: serperImages,
+              fetchedAt,
+            };
+          }
+        } catch {
+          // Fall back to zero-key Baidu Image Search
+        }
+      }
+
+      // Tier 2: Baidu Image Search (primary zero-key general web image search)
+      try {
+        const baiduImages = await fetchBaiduImages(query, fetchLimit, fetchImpl);
+        if (baiduImages.length > 0) {
+          return {
+            query,
+            provider: "baidu",
+            providerLabel: "百度全网实景图搜 (免 Key)",
+            images: baiduImages.slice(0, fetchLimit),
+            fetchedAt,
+          };
+        }
+      } catch {
+        // Fall back to Wikimedia Commons + Wikipedia
+      }
+
+      // Tier 3: Wikimedia Commons + Wikipedia fallback (strictly filtered)
+      const [commonsRes, zhWikiRes] = await Promise.allSettled([
+        fetchWikimediaCommonsImages(query, fetchLimit, fetchImpl),
+        fetchWikipediaPageImages("zh", query, fetchLimit, fetchImpl),
+      ]);
+
+      const combined: WebImageResult[] = [];
+      const seenUrls = new Set<string>();
+      const pushUnique = (list: WebImageResult[]) => {
+        for (const img of list) {
+          const norm = img.imageUrl.toLowerCase();
+          if (seenUrls.has(norm)) continue;
+          seenUrls.add(norm);
+          combined.push(img);
+          if (combined.length >= fetchLimit) break;
+        }
+      };
+
+      if (commonsRes.status === "fulfilled") pushUnique(commonsRes.value);
+      if (combined.length < fetchLimit && zhWikiRes.status === "fulfilled") {
+        pushUnique(zhWikiRes.value);
+      }
+
+      const provider: ImageProviderId =
+        combined[0]?.id.startsWith("wiki-") ? "wikipedia" : "wikimedia";
       return {
         query,
-        provider: "baidu",
-        providerLabel: "百度全网实景图搜 (免 Key)",
-        images: baiduImages.slice(0, limit),
+        provider,
+        providerLabel:
+          provider === "wikipedia"
+            ? "Wikipedia 实时图源 (降级)"
+            : "Wikimedia Commons 实时图源 (降级)",
+        images: combined.slice(0, fetchLimit),
         fetchedAt,
       };
-    }
-  } catch {
-    // Fall back to Wikimedia Commons + Wikipedia
-  }
+    },
+    {
+      bypass: Boolean(params.fetchImpl),
+      shouldCache: (res) => res.images.length > 0,
+    },
+  );
 
-  // Tier 3: Wikimedia Commons + Wikipedia fallback (strictly filtered)
-  const [commonsRes, zhWikiRes] = await Promise.allSettled([
-    fetchWikimediaCommonsImages(query, limit, fetchImpl),
-    fetchWikipediaPageImages("zh", query, limit, fetchImpl),
-  ]);
-
-  const combined: WebImageResult[] = [];
-  const seenUrls = new Set<string>();
-  const pushUnique = (list: WebImageResult[]) => {
-    for (const img of list) {
-      const norm = img.imageUrl.toLowerCase();
-      if (seenUrls.has(norm)) continue;
-      seenUrls.add(norm);
-      combined.push(img);
-      if (combined.length >= limit) break;
-    }
-  };
-
-  if (commonsRes.status === "fulfilled") pushUnique(commonsRes.value);
-  if (combined.length < limit && zhWikiRes.status === "fulfilled") {
-    pushUnique(zhWikiRes.value);
-  }
-
-  const provider: ImageProviderId =
-    combined[0]?.id.startsWith("wiki-") ? "wikipedia" : "wikimedia";
-  return {
-    query,
-    provider,
-    providerLabel:
-      provider === "wikipedia"
-        ? "Wikipedia 实时图源 (降级)"
-        : "Wikimedia Commons 实时图源 (降级)",
-    images: combined.slice(0, limit),
-    fetchedAt,
-  };
+  return cachedOrLive.images.length <= limit
+    ? cachedOrLive
+    : { ...cachedOrLive, images: cachedOrLive.images.slice(0, limit) };
 }
 
 /**
@@ -676,7 +698,7 @@ export async function hydrateMediaGalleriesPerItemAsync(
     fallbackImages.map((im) => im.imageUrl.trim().toLowerCase()),
   );
   const usedUrls = new Set<string>();
-  const timeoutMs = options.timeoutMs ?? 3200;
+  const timeoutMs = options.timeoutMs ?? 2200;
 
   const updatedEntries = await Promise.all(
     dataTrack.widgetData.map(async (entry) => {

@@ -908,216 +908,234 @@ export function StudioWorkbench({
             hwId,
             {
               status: "running" as const,
-              stageLabel:
-                orderedHwIds.indexOf(hwId) < 3 ? "阶段 01 推理中…" : "排队并发中…",
+              stageLabel: "阶段 01 推理中…",
               latencyMs: 0,
             },
           ]),
         ) as Record<HardwareScenarioId, MultiHardwareRunEntry>,
       );
 
-      const runOneHardware = async (
+      const runOneHardware = (
         hwId: HardwareScenarioId,
         controller: AbortController,
-      ): Promise<UiBlueprint | null> => {
-        const hwStart = Date.now();
-        let finishedBp: UiBlueprint | null = null;
-        let timedOut = false;
-        const safetyTimer = setTimeout(() => {
-          timedOut = true;
-          controller.abort();
-        }, 95_000);
+      ): Promise<UiBlueprint | null> =>
+        new Promise<UiBlueprint | null>((resolveCore) => {
+          const hwStart = Date.now();
+          let finishedBp: UiBlueprint | null = null;
+          let coreSettled = false;
+          let timedOut = false;
 
-        const updateEntry = (patch: Partial<MultiHardwareRunEntry>) => {
-          if (controller.signal.aborted && !timedOut) return;
-          setMultiHwRuns((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  [hwId]: {
-                    ...prev[hwId],
-                    ...patch,
-                  },
-                }
-              : prev,
-          );
-        };
+          const finishCore = (bp: UiBlueprint | null) => {
+            if (coreSettled) return;
+            coreSettled = true;
+            clearTimeout(safetyTimer);
+            resolveCore(bp);
+          };
 
-        updateEntry({ stageLabel: "阶段 01 推理中…" });
+          const safetyTimer = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+          }, 95_000);
 
-        const processLine = (rawLine: string) => {
-          const clean = rawLine.trim();
-          if (!clean) return;
-          let event: PipelineStreamEvent;
-          try {
-            event = JSON.parse(clean) as PipelineStreamEvent;
-          } catch {
-            return;
-          }
-          if (event.type === "stage_complete") {
-            const label =
-              event.stage === "intent"
-                ? "阶段 2+3 排布中…"
-                : event.stage === "widgets"
-                  ? "阶段 03 栅格中…"
-                  : "阶段 04 双轨装配…";
-            updateEntry({
-              stageLabel: label,
-              latencyMs: Math.max(1, Date.now() - hwStart),
-            });
-          } else if (event.type === "assembly_start") {
-            updateEntry({
-              stageLabel: "阶段 04 双轨装配…",
-              latencyMs: Math.max(1, Date.now() - hwStart),
-            });
-          } else if (event.type === "pipeline_complete") {
-            finishedBp = event.blueprint;
-            updateEntry({
-              status: "done",
-              stageLabel: "完成",
-              latencyMs:
-                event.blueprint.totalLatencyMs ||
-                Math.max(1, Date.now() - hwStart),
-              blueprint: event.blueprint,
-              error: undefined,
-            });
-            if (hardwareScenarioRef.current === hwId) {
-              applyCompletedBlueprint(event.blueprint);
+          const updateEntry = (patch: Partial<MultiHardwareRunEntry>) => {
+            if (controller.signal.aborted && !timedOut) return;
+            setMultiHwRuns((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    [hwId]: {
+                      ...prev[hwId],
+                      ...patch,
+                    },
+                  }
+                : prev,
+            );
+          };
+
+          updateEntry({ stageLabel: "阶段 01 推理中…" });
+
+          const processLine = (rawLine: string) => {
+            const clean = rawLine.trim();
+            if (!clean) return;
+            let event: PipelineStreamEvent;
+            try {
+              event = JSON.parse(clean) as PipelineStreamEvent;
+            } catch {
+              return;
             }
-          } else if (event.type === "fact_patch_start") {
-            if (hardwareScenarioRef.current === hwId) {
-              setFactCheckRunning(true);
-              setFactCheckQueries(event.queries);
-            }
-          } else if (event.type === "fact_patch_complete") {
-            if (finishedBp) {
-              finishedBp = applyWebFactPatchesToBlueprint(
-                finishedBp,
-                event.report,
-              );
+            if (event.type === "stage_complete") {
+              const label =
+                event.stage === "intent"
+                  ? "阶段 2+3 排布中…"
+                  : event.stage === "widgets"
+                    ? "阶段 03 栅格中…"
+                    : "阶段 04 双轨装配…";
               updateEntry({
-                blueprint: finishedBp,
+                stageLabel: label,
+                latencyMs: Math.max(1, Date.now() - hwStart),
+              });
+            } else if (event.type === "assembly_start") {
+              updateEntry({
+                stageLabel: "阶段 04 双轨装配…",
+                latencyMs: Math.max(1, Date.now() - hwStart),
+              });
+            } else if (event.type === "pipeline_complete") {
+              finishedBp = event.blueprint;
+              updateEntry({
+                status: "done",
+                stageLabel: "完成",
+                latencyMs:
+                  event.blueprint.totalLatencyMs ||
+                  Math.max(1, Date.now() - hwStart),
+                blueprint: event.blueprint,
+                error: undefined,
+              });
+              if (hardwareScenarioRef.current === hwId) {
+                applyCompletedBlueprint(event.blueprint);
+              }
+              // Immediately unblock multi-hardware wall-clock & consistency audit;
+              // background web fact-check patches continue streaming non-blockingly!
+              finishCore(event.blueprint);
+            } else if (event.type === "fact_patch_start") {
+              if (hardwareScenarioRef.current === hwId) {
+                setFactCheckRunning(true);
+                setFactCheckQueries(event.queries);
+              }
+            } else if (event.type === "fact_patch_complete") {
+              if (finishedBp) {
+                finishedBp = applyWebFactPatchesToBlueprint(
+                  finishedBp,
+                  event.report,
+                );
+                updateEntry({
+                  blueprint: finishedBp,
+                });
+              }
+              if (hardwareScenarioRef.current === hwId) {
+                setFactCheckRunning(false);
+                setBlueprint((prev) =>
+                  applyWebFactPatchesToBlueprint(prev, event.report),
+                );
+              }
+            } else if (event.type === "error") {
+              updateEntry({
+                status: "error",
+                stageLabel: "失败",
+                latencyMs: Math.max(1, Date.now() - hwStart),
+                error: event.message,
               });
             }
-            if (hardwareScenarioRef.current === hwId) {
-              setFactCheckRunning(false);
-              setBlueprint((prev) =>
-                applyWebFactPatchesToBlueprint(prev, event.report),
-              );
-            }
-          } else if (event.type === "error") {
-            updateEntry({
-              status: "error",
-              stageLabel: "失败",
-              latencyMs: Math.max(1, Date.now() - hwStart),
-              error: event.message,
-            });
-          }
-        };
+          };
 
-        try {
-          const res = await fetch("/api/pipeline/stream", {
-            method: "POST",
-            headers,
-            signal: controller.signal,
-            body: JSON.stringify({
-              prompt: trimmed,
-              provider: providerMode,
-              hardwareScenario: hwId,
-              fusionRoute,
-              executionMode,
-              adaptiveThinking,
-              llmPolish,
-              enableWebFactCheck: hwId === activeHw,
-              dataModel,
-              sharedFactAnchor: sharedAnchor,
-              startFrom: "intent",
-              stageConfigs,
-            }),
-          });
-
-          if (!res.ok || !res.body) {
-            let message = `HTTP ${res.status}`;
+          void (async () => {
             try {
-              const errJson = (await res.json()) as { message?: string };
-              if (errJson.message) message = errJson.message;
-            } catch {
-              // ignore
-            }
-            updateEntry({
-              status: "error",
-              stageLabel: "失败",
-              latencyMs: Math.max(1, Date.now() - hwStart),
-              error: message,
-            });
-            return null;
-          }
+              const res = await fetch("/api/pipeline/stream", {
+                method: "POST",
+                headers,
+                signal: controller.signal,
+                body: JSON.stringify({
+                  prompt: trimmed,
+                  provider: providerMode,
+                  hardwareScenario: hwId,
+                  fusionRoute,
+                  executionMode,
+                  adaptiveThinking,
+                  llmPolish,
+                  enableWebFactCheck: hwId === activeHw,
+                  dataModel,
+                  sharedFactAnchor: sharedAnchor,
+                  startFrom: "intent",
+                  stageConfigs,
+                }),
+              });
 
-          const reader = res.body.getReader();
-          const decoder = new TextDecoder();
-          let buffer = "";
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split("\n");
-            buffer = lines.pop() ?? "";
-            for (const line of lines) {
-              processLine(line);
-            }
-          }
-          buffer += decoder.decode();
-          if (buffer.trim()) {
-            for (const line of buffer.split("\n")) {
-              processLine(line);
-            }
-          }
+              if (!res.ok || !res.body) {
+                let message = `HTTP ${res.status}`;
+                try {
+                  const errJson = (await res.json()) as { message?: string };
+                  if (errJson.message) message = errJson.message;
+                } catch {
+                  // ignore
+                }
+                updateEntry({
+                  status: "error",
+                  stageLabel: "失败",
+                  latencyMs: Math.max(1, Date.now() - hwStart),
+                  error: message,
+                });
+                finishCore(null);
+                return;
+              }
 
-          if (!finishedBp && !controller.signal.aborted) {
-            updateEntry({
-              status: "error",
-              stageLabel: "流中断",
-              latencyMs: Math.max(1, Date.now() - hwStart),
-              error: "连接已结束但未收到最终蓝图，请重试该端",
-            });
-          }
-          return finishedBp;
-        } catch (err) {
-          if (timedOut) {
-            updateEntry({
-              status: "error",
-              stageLabel: "超时",
-              latencyMs: Math.max(1, Date.now() - hwStart),
-              error: "单端生成超过 95s 超时，可点击该端重试",
-            });
-            return finishedBp;
-          }
-          if (controller.signal.aborted) return null;
-          updateEntry({
-            status: "error",
-            stageLabel: "异常",
-            latencyMs: Math.max(1, Date.now() - hwStart),
-            error: err instanceof Error ? err.message : String(err),
-          });
-          return null;
-        } finally {
-          clearTimeout(safetyTimer);
-          if (hardwareScenarioRef.current === hwId) {
-            setFactCheckRunning(false);
-          }
-        }
-      };
+              const reader = res.body.getReader();
+              const decoder = new TextDecoder();
+              let buffer = "";
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                buffer += decoder.decode(value, { stream: true });
+                const lines = buffer.split("\n");
+                buffer = lines.pop() ?? "";
+                for (const line of lines) {
+                  processLine(line);
+                }
+              }
+              buffer += decoder.decode();
+              if (buffer.trim()) {
+                for (const line of buffer.split("\n")) {
+                  processLine(line);
+                }
+              }
+
+              if (!finishedBp && !controller.signal.aborted) {
+                updateEntry({
+                  status: "error",
+                  stageLabel: "流中断",
+                  latencyMs: Math.max(1, Date.now() - hwStart),
+                  error: "连接已结束但未收到最终蓝图，请重试该端",
+                });
+              }
+              finishCore(finishedBp);
+            } catch (err) {
+              if (timedOut) {
+                updateEntry({
+                  status: "error",
+                  stageLabel: "超时",
+                  latencyMs: Math.max(1, Date.now() - hwStart),
+                  error: "单端生成超过 95s 超时，可点击该端重试",
+                });
+                finishCore(finishedBp);
+                return;
+              }
+              if (controller.signal.aborted) {
+                finishCore(null);
+                return;
+              }
+              updateEntry({
+                status: "error",
+                stageLabel: "异常",
+                latencyMs: Math.max(1, Date.now() - hwStart),
+                error: err instanceof Error ? err.message : String(err),
+              });
+              finishCore(null);
+            } finally {
+              clearTimeout(safetyTimer);
+              if (hardwareScenarioRef.current === hwId) {
+                setFactCheckRunning(false);
+              }
+            }
+          })();
+        });
 
       try {
-        // Bounded concurrency pool (max 3 simultaneous HTTP/1.1 streams, 150ms stagger)
-        // Prevents browser 6-connection exhaustion and Volcano Ark burst rate-limiting
-        const MAX_PARALLEL_STREAMS = 3;
+        // Launch all 5 hardware streams concurrently (fits inside browser 6-conn HTTP/1.1 limit, 120ms stagger to prevent Ark burst 429s)
+        const MAX_PARALLEL_STREAMS = 5;
         const resultByHw: Partial<Record<HardwareScenarioId, UiBlueprint | null>> = {};
         let nextCursor = 0;
 
         const worker = async (workerIdx: number) => {
           if (workerIdx > 0) {
-            await new Promise<void>((r) => setTimeout(r, workerIdx * 150));
+            await new Promise<void>((r) => setTimeout(r, workerIdx * 120));
           }
           while (nextCursor < orderedHwIds.length) {
             if (anchorController.signal.aborted) return;

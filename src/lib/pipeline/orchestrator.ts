@@ -1037,7 +1037,7 @@ export async function runPipelineStream(
               fallbackImages: groundedWebImages,
               contextHint: detectTargetCity(req.prompt, currentIntent) ?? undefined,
               searchQuery: groundedImageQuery,
-              timeoutMs: 3200,
+              timeoutMs: 2200,
             });
           } else if (groundedWebImages.length > 0) {
             normalized = hydrateMediaGalleriesWithWebImages(
@@ -1117,7 +1117,7 @@ export async function runPipelineStream(
                     fallbackImages: groundedWebImages,
                     contextHint: detectTargetCity(req.prompt, currentIntent) ?? undefined,
                     searchQuery: groundedImageQuery,
-                    timeoutMs: 3200,
+                    timeoutMs: 2200,
                   })
                 : hydrateMediaGalleriesWithWebImages(
                     wp,

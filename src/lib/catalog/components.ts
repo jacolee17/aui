@@ -592,3 +592,29 @@ export function formatCompactCatalogForPrompt(): string {
     (w) => `- \`${w.type}\`(${w.defaultSizeHint}): ${w.labelZh}—${w.description.replace(/。$/, "")}`,
   ).join("\n");
 }
+
+const UPSTREAM_OMITTED_P3_WIDGETS = new Set<WidgetType>([
+  "action_bar",
+  "disclosure_sheet",
+]);
+
+/**
+ * Hardware- & P1/P2-scoped ultra-compact catalog for Hop 1 planning calls:
+ * omits hardware-avoided widgets and undisplayed P3 filler widgets to slash prefill tokens.
+ */
+export function formatCompactCatalogForHardware(
+  avoidWidgets: readonly WidgetType[] = [],
+): string {
+  const excluded = new Set<WidgetType>([
+    ...avoidWidgets,
+    ...UPSTREAM_OMITTED_P3_WIDGETS,
+  ]);
+  return WIDGET_CATALOG.filter((w) => !excluded.has(w.type))
+    .map(
+      (w) =>
+        `- \`${w.type}\`(${w.defaultSizeHint}): ${w.labelZh}—${w.description
+          .replace(/。$/, "")
+          .slice(0, 26)}`,
+    )
+    .join("\n");
+}
