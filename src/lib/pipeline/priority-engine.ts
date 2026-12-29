@@ -19,6 +19,10 @@ export interface WidgetPriorityMeta {
   tier: PriorityTier;
   score: number;
   reason: string;
+  /** True when an interactive control is promoted to P1 because its writesState directly drives ≥1 P1 display widget */
+  isP1ControlDriver?: boolean;
+  /** IDs of P1 display widgets directly driven by this control */
+  drivesP1WidgetIds?: string[];
 }
 
 const SECTION_ROLE_ORDER: Record<
@@ -156,6 +160,7 @@ export function getContextualWidgetPriorityScore(
   widget: WidgetSpec,
   quadrant: QuadrantId,
   hardware: HardwareScenarioId,
+  isP1ControlDriver = false,
 ): number {
   if (widget.componentType === "header_summary") return -100;
   if (widget.componentType === "action_bar") return 999;
@@ -169,8 +174,10 @@ export function getContextualWidgetPriorityScore(
     QUADRANT_TYPE_PRIORITY[quadrant]?.[widget.componentType] ??
     getCanonicalWidgetPriority(widget.componentType, hardware);
 
-  // Alert / KPI anchors always stay at the very top of their section
+  // Alert / P1-driving control / KPI anchors stay at the top of their section:
+  // Desktop/PICO/Smartphone place a P1 driver control (score 8) right above the P1 KPI (10) it controls
   if (widget.componentType === "alert_callout") return 5;
+  if (isP1ControlDriver) return 8;
   if (widget.componentType === "kpi_metric_row") return 10;
 
   return quadPriority * 10 + priorityTierRank(widget.priority) * 6;
@@ -212,16 +219,87 @@ const TIER_SORT_ORDER: Record<PriorityTier, number> = {
   P3: 2,
 };
 
+const P1_DRIVER_CONTROL_TYPES = new Set<WidgetType>([
+  "segmented_toggle",
+  "tab_switcher",
+  "filter_bar",
+  "parameter_slider",
+  "stepper_toggle_group",
+  "date_time_picker",
+  "form_group",
+]);
+
+/**
+ * Identifies interactive controls whose `writesState` directly drives ≥1 P1 display
+ * widget (`alert_callout`, `kpi_metric_row`, `gauge_activity_ring`, or `primary+hero` display).
+ * Excludes `header_summary` so cosmetic subtitle tags never falsely promote local switches.
+ */
+export function computeP1ControlDriverMap(
+  widgetPlan: WidgetPlanResult,
+  layoutPlan: LayoutPlanResult,
+): Map<string, string[]> {
+  const widgetMap = new Map(widgetPlan.widgets.map((w) => [w.id, w]));
+  const p1ReadersByStateKey = new Map<string, Set<string>>();
+
+  for (const sec of layoutPlan.sections) {
+    for (const slot of sec.slots) {
+      const w = widgetMap.get(slot.widgetId);
+      if (
+        !w ||
+        w.componentType === "header_summary" ||
+        w.interactionRole !== "display"
+      ) {
+        continue;
+      }
+      const base = classifyWidgetPriorityTier(w, sec.role, slot.emphasis);
+      if (base.tier !== "P1") continue;
+      for (const key of w.readsState) {
+        if (!p1ReadersByStateKey.has(key)) {
+          p1ReadersByStateKey.set(key, new Set());
+        }
+        p1ReadersByStateKey.get(key)!.add(w.id);
+      }
+    }
+  }
+
+  const driverMap = new Map<string, string[]>();
+  if (p1ReadersByStateKey.size === 0) return driverMap;
+
+  for (const w of widgetPlan.widgets) {
+    if (
+      !P1_DRIVER_CONTROL_TYPES.has(w.componentType) ||
+      w.writesState.length === 0
+    ) {
+      continue;
+    }
+    const driven = new Set<string>();
+    for (const key of w.writesState) {
+      const readers = p1ReadersByStateKey.get(key);
+      if (!readers) continue;
+      for (const readerId of readers) {
+        if (readerId !== w.id) driven.add(readerId);
+      }
+    }
+    if (driven.size > 0) {
+      driverMap.set(w.id, Array.from(driven));
+    }
+  }
+
+  return driverMap;
+}
+
 /**
  * Single source of truth for P1 / P2 / P3 priority tier classification,
  * shared by BOTH `enforceUniversalPriorityLayout` (sort order) and `computeWidgetPriorityMap` (UI badges)
  * so P3 can NEVER sort ahead of P2, and P2 can NEVER sort ahead of P1.
+ * When `p1DrivenIds` is non-empty for an interactive control, it is promoted to P1 (`P1 · 控参`).
  */
 export function classifyWidgetPriorityTier(
   widget: WidgetSpec,
   sectionRole: LayoutPlanResult["sections"][number]["role"],
   slotEmphasis: LayoutSlot["emphasis"] = "normal",
-): { tier: PriorityTier; reason: string } {
+  p1DrivenIds?: readonly string[],
+): { tier: PriorityTier; reason: string; isP1ControlDriver?: boolean } {
   if (
     widget.componentType === "header_summary" ||
     widget.componentType === "alert_callout" ||
@@ -240,6 +318,20 @@ export function classifyWidgetPriorityTier(
             : widget.componentType === "header_summary"
               ? "任务锚点与结论标题"
               : "主工作区 Hero 核心模块",
+    };
+  }
+
+  // Dependency-aware P1 control promotion: a switch/slider/tab whose writesState directly
+  // drives ≥1 P1 core display module inherits P1 priority (`P1 · 控参`)
+  if (
+    P1_DRIVER_CONTROL_TYPES.has(widget.componentType) &&
+    p1DrivenIds &&
+    p1DrivenIds.length > 0
+  ) {
+    return {
+      tier: "P1",
+      isP1ControlDriver: true,
+      reason: "直接控制 P1 核心指标 / 判定",
     };
   }
 
@@ -322,12 +414,14 @@ export function classifyWidgetPriorityTier(
 
 /**
  * Enforces deterministic information & widget priority ordering across ALL 5 hardware platforms:
+ * - Dependency-aware P1 promotion: controls directly driving ≥1 P1 display widget inherit P1 (`P1 · 控参`).
  * - Strict tier monotonicity: P1 always precedes P2, and P2 always precedes P3.
- * - Optical HUD (`ai_glasses_rgb`, `android_xr_glasses`): single-column stack sorted by `(tierOrder, contextualScore)`.
- * - Smartphone (`smartphone`): canonical section role order + single-column strict `(tierOrder, contextualScore)` sort.
- * - Desktop (`default`) & PICO OS 6 (`pico_os_6`): canonical section role order (`header -> controls -> primary_workspace -> secondary_insights -> footer_actions`),
- *   hard invariants (`header_summary` pinned top, `action_bar` pinned bottom, standalone P3 demoted below P2),
- *   and row-preserving vertical priority sorting so 12-col pairings never shatter.
+ * - Optical HUD (`ai_glasses_rgb`, `android_xr_glasses`): Glance-first single-column stack
+ *   (`header` -> P1 alert/KPI -> P1 control driver -> P2 views).
+ * - Smartphone (`smartphone`), Desktop (`default`), PICO OS 6 (`pico_os_6`):
+ *   canonical section order (`header -> controls -> primary_workspace -> secondary_insights -> footer_actions`);
+ *   promoted P1 controls sit above/beside P1 KPIs, while independent P1 alerts/KPIs are lifted above
+ *   P2-only `controls` sections so P2 never precedes P1.
  */
 export function enforceUniversalPriorityLayout(
   intent: IntentResult,
@@ -337,8 +431,10 @@ export function enforceUniversalPriorityLayout(
   const hardware = intent.hardwareAdaptation?.hardware ?? "default";
   const quadrant = intent.quadrantAssessment.quadrant;
   const widgetMap = new Map(widgetPlan.widgets.map((w) => [w.id, w]));
+  const p1DriverMap = computeP1ControlDriverMap(widgetPlan, layoutPlan);
 
-  // 1. Optical HUDs: single flattened strictly tier-monotonic priority-sorted column (P1 -> P2 -> P3)
+  // 1. Optical HUDs: Glance-first strictly tier-monotonic priority-sorted single column
+  //    (header -> P1 verdict/KPI/ring -> promoted P1 control driver -> P2 views -> P3)
   if (isOpticalHudHardware(hardware)) {
     const allSlots = layoutPlan.sections.flatMap((s) =>
       s.slots.map((slot) => ({ slot, role: s.role })),
@@ -352,12 +448,23 @@ export function enforceUniversalPriorityLayout(
     const sortedSlots = uniqueSlots
       .map(({ slot, role }, idx) => {
         const w = widgetMap.get(slot.widgetId)!;
-        const { tier } = classifyWidgetPriorityTier(w, role, slot.emphasis);
+        const drivenP1 = p1DriverMap.get(w.id);
+        const { tier, isP1ControlDriver } = classifyWidgetPriorityTier(
+          w,
+          role,
+          slot.emphasis,
+          drivenP1,
+        );
         return {
           slot,
           idx,
           tierOrder: TIER_SORT_ORDER[tier],
-          score: getContextualWidgetPriorityScore(w, quadrant, hardware),
+          score: getContextualWidgetPriorityScore(
+            w,
+            quadrant,
+            hardware,
+            Boolean(isP1ControlDriver),
+          ),
         };
       })
       .sort(
@@ -435,8 +542,12 @@ export function enforceUniversalPriorityLayout(
             const w = widgetMap.get(slot.widgetId);
             if (!w) return false;
             return (
-              classifyWidgetPriorityTier(w, sec.role, slot.emphasis).tier ===
-              "P3"
+              classifyWidgetPriorityTier(
+                w,
+                sec.role,
+                slot.emphasis,
+                p1DriverMap.get(w.id),
+              ).tier === "P3"
             );
           });
           if (allP3) {
@@ -472,9 +583,96 @@ export function enforceUniversalPriorityLayout(
     }
   }
 
+  // Prevent P2-only `controls` sections from sitting above independent full-width P1 alerts/KPIs:
+  // If `controls` has NO P1 driver control, lift independent full-width P1 headline rows (`alert_callout` /
+  // `kpi_metric_row` / `gauge_activity_ring`) from `primary_workspace` into `header` (right above `controls`).
+  const controlsEntries = cleanedSections.filter((e) => e.sec.role === "controls");
+  if (controlsEntries.length > 0) {
+    const controlsHasP1 = controlsEntries.some((entry) =>
+      entry.remaining.some((slot) => {
+        const w = widgetMap.get(slot.widgetId);
+        if (!w) return false;
+        return (
+          classifyWidgetPriorityTier(
+            w,
+            "controls",
+            slot.emphasis,
+            p1DriverMap.get(w.id),
+          ).tier === "P1"
+        );
+      }),
+    );
+    if (!controlsHasP1) {
+      const controlWriteKeys = new Set<string>();
+      for (const entry of controlsEntries) {
+        for (const slot of entry.remaining) {
+          const w = widgetMap.get(slot.widgetId);
+          if (!w) continue;
+          for (const k of w.writesState) controlWriteKeys.add(k);
+        }
+      }
+
+      const liftedHeadlineSlots: LayoutSlot[] = [];
+      for (const entry of cleanedSections) {
+        if (entry.sec.role !== "primary_workspace") continue;
+        const norm = isSmartphone
+          ? entry.remaining.map((s) => ({ ...s, colSpan: 12 }))
+          : entry.remaining;
+        const keptRows: LayoutSlot[] = [];
+        for (const row of groupSlotsIntoRows(norm)) {
+          const isIndependentP1Headline =
+            row.length === 1 &&
+            row[0].colSpan === 12 &&
+            (() => {
+              const w = widgetMap.get(row[0].widgetId);
+              if (!w) return false;
+              const isHeadlineType =
+                w.componentType === "alert_callout" ||
+                w.componentType === "kpi_metric_row" ||
+                w.componentType === "gauge_activity_ring";
+              if (!isHeadlineType) return false;
+              return !w.readsState.some((rk) => controlWriteKeys.has(rk));
+            })();
+
+          if (isIndependentP1Headline) {
+            liftedHeadlineSlots.push({ ...row[0], colSpan: 12 });
+          } else {
+            keptRows.push(...row);
+          }
+        }
+        entry.remaining = keptRows;
+      }
+
+      if (liftedHeadlineSlots.length > 0) {
+        const existingHeader = cleanedSections.find((e) => e.sec.role === "header");
+        if (existingHeader) {
+          existingHeader.remaining = [
+            ...existingHeader.remaining,
+            ...liftedHeadlineSlots,
+          ];
+        } else {
+          cleanedSections.unshift({
+            sec: {
+              id: "sec_auto_header",
+              title: "核心摘要与指标",
+              role: "header",
+              layoutType: "stack",
+              slots: [],
+            },
+            origIdx: -1,
+            remaining: liftedHeadlineSlots,
+          });
+        }
+      }
+    }
+  }
+
+  // Filter any section whose slots were all lifted cleanly
+  const nonEmptySections = cleanedSections.filter((e) => e.remaining.length > 0);
+
   // Re-attach demoted pure-P3 slots into secondary_insights (strictly below primary_workspace P2)
   if (demotedP3Slots.length > 0) {
-    const existingSecondary = cleanedSections.find(
+    const existingSecondary = nonEmptySections.find(
       (e) => e.sec.role === "secondary_insights",
     );
     if (existingSecondary) {
@@ -483,7 +681,7 @@ export function enforceUniversalPriorityLayout(
         ...demotedP3Slots,
       ];
     } else {
-      cleanedSections.push({
+      nonEmptySections.push({
         sec: {
           id: "sec_auto_secondary",
           title: "辅助参考（P3）",
@@ -499,7 +697,7 @@ export function enforceUniversalPriorityLayout(
 
   // Re-attach pulled action_bar at bottom of footer_actions (or append new footer section)
   if (footerActionSlots.length > 0) {
-    const existingFooter = cleanedSections.find(
+    const existingFooter = nonEmptySections.find(
       (e) => e.sec.role === "footer_actions",
     );
     if (existingFooter) {
@@ -508,7 +706,7 @@ export function enforceUniversalPriorityLayout(
         ...footerActionSlots,
       ];
     } else {
-      cleanedSections.push({
+      nonEmptySections.push({
         sec: {
           id: "sec_auto_footer",
           title: "操作与导出",
@@ -523,14 +721,14 @@ export function enforceUniversalPriorityLayout(
   }
 
   // Sort sections canonically by role (`header -> controls -> primary_workspace -> secondary_insights -> footer_actions`)
-  cleanedSections.sort((a, b) => {
+  nonEmptySections.sort((a, b) => {
     const ra = SECTION_ROLE_ORDER[a.sec.role] ?? 2;
     const rb = SECTION_ROLE_ORDER[b.sec.role] ?? 2;
     return ra - rb || a.origIdx - b.origIdx;
   });
 
   // Within each section, group slots into intact 12-col rows and sort rows vertically by `(bestTierOrder, bestScore)`
-  const sortedSections = cleanedSections.map(({ sec, remaining }) => {
+  const sortedSections = nonEmptySections.map(({ sec, remaining }) => {
     const normalizedSlots = isSmartphone
       ? remaining.map((slot) => ({ ...slot, colSpan: 12 }))
       : remaining;
@@ -540,14 +738,19 @@ export function enforceUniversalPriorityLayout(
         const w = widgetMap.get(slot.widgetId);
         if (!w) return 2;
         return TIER_SORT_ORDER[
-          classifyWidgetPriorityTier(w, sec.role, slot.emphasis).tier
+          classifyWidgetPriorityTier(
+            w,
+            sec.role,
+            slot.emphasis,
+            p1DriverMap.get(w.id),
+          ).tier
         ];
       });
       const scores = row.map((slot) => {
         const w = widgetMap.get(slot.widgetId);
-        return w
-          ? getContextualWidgetPriorityScore(w, quadrant, hardware)
-          : 500;
+        if (!w) return 500;
+        const isDriver = Boolean(p1DriverMap.get(w.id)?.length);
+        return getContextualWidgetPriorityScore(w, quadrant, hardware, isDriver);
       });
       const bestTierOrder = Math.min(...tierOrders);
       const bestScore = Math.min(...scores);
@@ -576,7 +779,7 @@ export function enforceUniversalPriorityLayout(
 
 /**
  * Computes human-readable P1 / P2 / P3 visual priority ranks for every placed widget,
- * surfaced in LiveUiRenderer, WireframeCanvas, and StageInspector.
+ * including dependency-aware `P1 · 控参` promotion when a control directly drives ≥1 P1 display widget.
  */
 export function computeWidgetPriorityMap(
   intent: IntentResult,
@@ -586,6 +789,7 @@ export function computeWidgetPriorityMap(
   const hardware = intent.hardwareAdaptation?.hardware ?? "default";
   const quadrant = intent.quadrantAssessment.quadrant;
   const widgetMap = new Map(widgetPlan.widgets.map((w) => [w.id, w]));
+  const p1DriverMap = computeP1ControlDriverMap(widgetPlan, layoutPlan);
   const result: Record<string, WidgetPriorityMeta> = {};
 
   let rank = 1;
@@ -593,11 +797,18 @@ export function computeWidgetPriorityMap(
     for (const slot of sec.slots) {
       const w = widgetMap.get(slot.widgetId);
       if (!w || result[w.id]) continue;
-      const score = getContextualWidgetPriorityScore(w, quadrant, hardware);
-      const { tier, reason } = classifyWidgetPriorityTier(
+      const drivenP1Ids = p1DriverMap.get(w.id);
+      const { tier, reason, isP1ControlDriver } = classifyWidgetPriorityTier(
         w,
         sec.role,
         slot.emphasis,
+        drivenP1Ids,
+      );
+      const score = getContextualWidgetPriorityScore(
+        w,
+        quadrant,
+        hardware,
+        Boolean(isP1ControlDriver),
       );
 
       result[w.id] = {
@@ -606,6 +817,11 @@ export function computeWidgetPriorityMap(
         tier,
         score,
         reason,
+        isP1ControlDriver: isP1ControlDriver || undefined,
+        drivesP1WidgetIds:
+          isP1ControlDriver && drivenP1Ids && drivenP1Ids.length > 0
+            ? drivenP1Ids
+            : undefined,
       };
       rank += 1;
     }

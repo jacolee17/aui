@@ -623,7 +623,7 @@ ${formatCompactCatalogForHardware(hwSpec.avoidWidgets)}
 
 ## 3. 核心硬约束（100 分零告警）
 1. **源头省略 P3 提速铁律**：终端**只展示 P1（标题/判定告警/核心指标/进度环）与 P2（核心控参/主数据视图/图表/地图/对比表/图集/日程）**；**严禁规划 \`action_bar\`、\`disclosure_sheet\`、\`footer_actions\` 或无联动的凑数 \`supporting\` 卡片**。
-2. **零死控件 & 高密度**：交互控件（\`tab_switcher\`/\`segmented_toggle\`/\`filter_bar\`/\`parameter_slider\`/\`stepper_toggle_group\`/\`date_time_picker\`）必须有非空 \`writes\` 且被 ≥1 个展示控件 \`reads\` 消费；无真实切换需求不放多余 Tab/Checkbox；同类 KPI 合并进 1 个 \`kpi_metric_row\`；涉及景点/美食/实拍参考优先用 \`media_gallery\`。
+2. **零死控件 & 精确作用域 & 高密度**：交互控件（\`tab_switcher\`/\`segmented_toggle\`/\`filter_bar\`/\`parameter_slider\`/\`stepper_toggle_group\`/\`date_time_picker\`）必须有非空 \`writes\` 且被 ≥1 个展示控件 \`reads\` 消费；**精确绑定 \`reads\` 作用域**：只给真正会随该开关/滑块改变数据的控件写 \`reads\`，切勿把静态天气等固定 P1 指标强行挂上局部路线开关；无真实切换需求不放多余 Tab/Checkbox；同类 KPI 合并进 1 个 \`kpi_metric_row\`；涉及景点/美食/实拍参考优先用 \`media_gallery\`。
 3. **100% 落位 & 12 栅格**：每个 \`widgets[].id\` 在 \`layout.sections[].slots[].w\` 恰好出现 1 次并按 \`P1 → P2\` 排序；\`reads\`/\`writes\` 仅填 \`state[].k\`；\`split\`/\`grid\` 每行 \`span\` 凑满 12（光学眼镜全部 \`span:12\`）；\`span<=4\` 的 \`segmented_toggle\` ≤3 项且每项 2~3 字。
 4. 所有文本 ≤20 字，极致精简输出 Token。`,
     user: `目标硬件：${hwSpec.labelZh}（${hwSpec.id}）${anchorBlock}\n用户需求：${userPrompt}\n仅规划需展示的 P1/P2 高密度控件，直接输出紧凑合法的 Wire JSON。`,

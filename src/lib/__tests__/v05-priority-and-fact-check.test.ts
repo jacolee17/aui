@@ -1151,5 +1151,134 @@ describe("v0.5 — 5-Platform Deterministic Priority Engine & Right-Track Web Fa
     expect(glassesPrompt.system).not.toContain("- `comparison_table`");
     expect(glassesPrompt.system).not.toContain("- `calendar_agenda`");
     expect(glassesPrompt.user).not.toContain("https://img0.baidu.com/very-long-fake-url.jpg");
+    expect(glassesPrompt.system).toContain("精确绑定 `reads` 作用域");
+  });
+
+  it("promotes controls that drive P1 content to P1 · 控参, keeps HUD glance-first, and prevents P2-only controls from preceding independent P1 KPIs", () => {
+    const bp = buildWaveBlueprint("wave_q2_dali");
+
+    // Case 1: segmented_toggle writes `dayMode` which is read by P1 `w_kpi`
+    const p1DriverWp = {
+      ...bp.widgetPlan,
+      stateModel: [
+        { key: "dayMode", label: "日期档位", valueType: "string" as const, defaultValue: "tomorrow", description: "切换今日/明日" },
+      ],
+      widgets: [
+        { ...bp.widgetPlan.widgets[0], id: "w_head", componentType: "header_summary" as const, priority: "primary" as const, interactionRole: "display" as const, readsState: [], writesState: [] },
+        { ...bp.widgetPlan.widgets[0], id: "w_alert", componentType: "alert_callout" as const, priority: "primary" as const, interactionRole: "display" as const, readsState: [], writesState: [] },
+        { ...bp.widgetPlan.widgets[0], id: "w_kpi", componentType: "kpi_metric_row" as const, priority: "primary" as const, interactionRole: "display" as const, readsState: ["dayMode"], writesState: [] },
+        { ...bp.widgetPlan.widgets[0], id: "w_toggle", componentType: "segmented_toggle" as const, priority: "secondary" as const, interactionRole: "input" as const, readsState: ["dayMode"], writesState: ["dayMode"] },
+        { ...bp.widgetPlan.widgets[0], id: "w_timeline", componentType: "timeline_schedule" as const, priority: "secondary" as const, interactionRole: "display" as const, readsState: ["dayMode"], writesState: [] },
+      ],
+    };
+
+    const stackedLayout: LayoutPlanResult = {
+      ...bp.layoutPlan,
+      sections: [
+        {
+          id: "sec_h",
+          title: "头部",
+          role: "header",
+          layoutType: "stack",
+          slots: [{ widgetId: "w_head", colSpan: 12, rowSpan: 1, minHeight: "sm", emphasis: "normal", notes: "" }],
+        },
+        {
+          id: "sec_main",
+          title: "主区",
+          role: "primary_workspace",
+          layoutType: "stack",
+          slots: [
+            { widgetId: "w_timeline", colSpan: 12, rowSpan: 1, minHeight: "lg", emphasis: "normal", notes: "" },
+            { widgetId: "w_kpi", colSpan: 12, rowSpan: 1, minHeight: "sm", emphasis: "hero", notes: "" },
+            { widgetId: "w_toggle", colSpan: 12, rowSpan: 1, minHeight: "sm", emphasis: "normal", notes: "" },
+            { widgetId: "w_alert", colSpan: 12, rowSpan: 1, minHeight: "sm", emphasis: "normal", notes: "" },
+          ],
+        },
+      ],
+    };
+
+    // 1A. Desktop: promoted P1 control sorts right above P1 KPI (and strictly ahead of P2 timeline)
+    const desktopSorted = enforceUniversalPriorityLayout(bp.intent, p1DriverWp, stackedLayout);
+    const desktopMap = computeWidgetPriorityMap(bp.intent, p1DriverWp, desktopSorted);
+    expect(desktopMap.w_toggle.tier).toBe("P1");
+    expect(desktopMap.w_toggle.isP1ControlDriver).toBe(true);
+    expect(desktopMap.w_toggle.drivesP1WidgetIds).toEqual(["w_kpi"]);
+    expect(desktopSorted.sections.flatMap((s) => s.slots.map((x) => x.widgetId))).toEqual([
+      "w_head",
+      "w_alert",
+      "w_toggle",
+      "w_kpi",
+      "w_timeline",
+    ]);
+
+    // 1B. Optical HUD (Meta Glasses): promoted to P1 · 控参, yet stays Glance-first (alert & KPI before toggle, toggle before P2 timeline)
+    const glassesIntent = structuredClone(bp.intent);
+    glassesIntent.hardwareAdaptation.hardware = "ai_glasses_rgb";
+    const hudSorted = enforceUniversalPriorityLayout(glassesIntent, p1DriverWp, stackedLayout);
+    const hudMap = computeWidgetPriorityMap(glassesIntent, p1DriverWp, hudSorted);
+    expect(hudMap.w_toggle.tier).toBe("P1");
+    expect(hudMap.w_toggle.isP1ControlDriver).toBe(true);
+    expect(hudSorted.sections[0].slots.map((x) => x.widgetId)).toEqual([
+      "w_head",
+      "w_alert",
+      "w_kpi",
+      "w_toggle",
+      "w_timeline",
+    ]);
+
+    // Case 2: Local P2 segmented_toggle ONLY drives P2 `w_timeline` while `w_kpi` is static P1
+    const localSwitchWp = {
+      ...p1DriverWp,
+      widgets: p1DriverWp.widgets.map((w) =>
+        w.id === "w_kpi" ? { ...w, readsState: [] } : w,
+      ),
+    };
+    const controlsAbovePrimaryLayout: LayoutPlanResult = {
+      ...bp.layoutPlan,
+      sections: [
+        {
+          id: "sec_h",
+          title: "头部",
+          role: "header",
+          layoutType: "stack",
+          slots: [{ widgetId: "w_head", colSpan: 12, rowSpan: 1, minHeight: "sm", emphasis: "normal", notes: "" }],
+        },
+        {
+          id: "sec_ctrl",
+          title: "局部切换",
+          role: "controls",
+          layoutType: "stack",
+          slots: [{ widgetId: "w_toggle", colSpan: 12, rowSpan: 1, minHeight: "sm", emphasis: "normal", notes: "" }],
+        },
+        {
+          id: "sec_main",
+          title: "主区",
+          role: "primary_workspace",
+          layoutType: "stack",
+          slots: [
+            { widgetId: "w_alert", colSpan: 12, rowSpan: 1, minHeight: "sm", emphasis: "normal", notes: "" },
+            { widgetId: "w_kpi", colSpan: 12, rowSpan: 1, minHeight: "sm", emphasis: "hero", notes: "" },
+            { widgetId: "w_timeline", colSpan: 12, rowSpan: 1, minHeight: "lg", emphasis: "normal", notes: "" },
+          ],
+        },
+      ],
+    };
+
+    const localSorted = enforceUniversalPriorityLayout(bp.intent, localSwitchWp, controlsAbovePrimaryLayout);
+    const localMap = computeWidgetPriorityMap(bp.intent, localSwitchWp, localSorted);
+    expect(localMap.w_toggle.tier).toBe("P2");
+    expect(localMap.w_toggle.isP1ControlDriver).toBeUndefined();
+    // Independent P1 alert & KPI are lifted above P2 controls so strict P1 -> P2 order holds across sections!
+    expect(localSorted.sections.flatMap((s) => s.slots.map((x) => x.widgetId))).toEqual([
+      "w_head",
+      "w_alert",
+      "w_kpi",
+      "w_toggle",
+      "w_timeline",
+    ]);
+    const tierOrder = localSorted.sections
+      .flatMap((s) => s.slots)
+      .map((s) => localMap[s.widgetId].tier);
+    expect(tierOrder).toEqual(["P1", "P1", "P1", "P2", "P2"]);
   });
 });

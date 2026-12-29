@@ -259,7 +259,7 @@ export function WireframeCanvas({
                                 title={`排序 #${prio.rank} · ${prio.reason}${prio.tier === "P3" ? "（主画布已隐藏）" : ""}`}
                                 className={`rounded border px-1 py-0.2 font-mono text-[9px] font-semibold ${TIER_PILL_STYLES[prio.tier]}`}
                               >
-                                {prio.tier} #{prio.rank}
+                                {prio.isP1ControlDriver ? "P1 · 控参" : prio.tier} #{prio.rank}
                                 {prio.tier === "P3" ? " · 隐藏" : ""}
                               </span>
                             ) : null}

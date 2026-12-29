@@ -4190,6 +4190,9 @@ export function LiveUiRenderer({
                       id={`live-slot-${slot.widgetId}`}
                       data-priority-tier={prio?.tier}
                       data-priority-rank={prio?.rank}
+                      data-p1-control-driver={
+                        prio?.isP1ControlDriver ? "true" : undefined
+                      }
                       onClick={() => onSelectWidget(slot.widgetId)}
                       style={
                         !isSingleColumn
@@ -4252,7 +4255,7 @@ export function LiveUiRenderer({
                                         : "border-[#e2e8f0] bg-[#fafafa] text-[#64748b]"
                                 }`}
                               >
-                                {prio.tier}
+                                {prio.isP1ControlDriver ? "P1 · 控参" : prio.tier}
                               </span>
                             ) : null}
                             <span

@@ -715,7 +715,7 @@ export function StageInspector({
                                           : "border-[#e2e8f0] bg-[#fafafa] text-[#64748b]"
                                     }`}
                                   >
-                                    {prio.tier} #{prio.rank}
+                                    {prio.isP1ControlDriver ? "P1 · 控参" : prio.tier} #{prio.rank}
                                   </span>
                                 ) : null}
                                 <span className="text-[13px] font-semibold text-[var(--ink-primary)]">
