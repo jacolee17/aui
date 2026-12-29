@@ -67,7 +67,7 @@ async function handleToolAction(
               "OpenStreetMap Nominatim 真实 POI",
               "OSRM 真实道路导航",
               "Open Exchange Rates 实时汇率",
-              "Wikipedia / Wikimedia Web 图片搜索",
+              "百度全网实景图搜 / Wikimedia (免 Key)",
             ],
           },
         },
@@ -166,12 +166,69 @@ async function handleToolAction(
       );
     }
 
+    case "images_batch": {
+      const rawItems = Array.isArray(params.items)
+        ? (params.items as Array<{ id?: unknown; query?: unknown }>)
+        : [];
+      const batch = rawItems
+        .map((it) => ({
+          id: String(it?.id ?? "").trim(),
+          query: String(it?.query ?? "").trim(),
+        }))
+        .filter((it) => it.id && it.query)
+        .slice(0, 8);
+      if (batch.length === 0) {
+        return NextResponse.json(
+          { ok: false, code: "MISSING_ITEMS", message: "请提供非空 items 列表 ({ id, query })" },
+          { status: 400 },
+        );
+      }
+      const usedUrls = new Set<string>();
+      const settled = await Promise.all(
+        batch.map(async (entry) => {
+          try {
+            const res = await searchWebImages({ query: entry.query, limit: 3 });
+            return { id: entry.id, query: entry.query, res };
+          } catch {
+            return { id: entry.id, query: entry.query, res: null };
+          }
+        }),
+      );
+      const results: Record<
+        string,
+        {
+          imageUrl: string;
+          title: string;
+          sourceLabel: string;
+          sourceUrl?: string;
+        }
+      > = {};
+      for (const s of settled) {
+        const imgs = s.res?.images ?? [];
+        const chosen =
+          imgs.find((im) => !usedUrls.has(im.imageUrl.toLowerCase())) ?? imgs[0];
+        if (chosen) {
+          usedUrls.add(chosen.imageUrl.toLowerCase());
+          results[s.id] = {
+            imageUrl: chosen.imageUrl,
+            title: chosen.title,
+            sourceLabel: chosen.sourceLabel,
+            sourceUrl: chosen.sourceUrl,
+          };
+        }
+      }
+      return NextResponse.json(
+        { ok: true, action, latencyMs: Date.now() - startedAt, data: { results } },
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
     default:
       return NextResponse.json(
         {
           ok: false,
           code: "UNSUPPORTED_ACTION",
-          message: `不支持的 action: ${action}（可选: status | weather | places | route | fx | images）`,
+          message: `不支持的 action: ${action}（可选: status | weather | places | route | fx | images | images_batch）`,
         },
         { status: 400 },
       );

@@ -86,7 +86,7 @@ export interface LiveFxResponse {
   updatedAt: string;
 }
 
-export type ImageProviderId = "serper" | "wikimedia" | "wikipedia";
+export type ImageProviderId = "serper" | "baidu" | "wikimedia" | "wikipedia";
 
 export interface WebImageResult {
   id: string;

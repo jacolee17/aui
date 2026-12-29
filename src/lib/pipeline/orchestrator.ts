@@ -77,8 +77,14 @@ import {
   executeDynamicCompute,
   verifyDynamicComputeScript,
 } from "@/lib/runtime/dynamic-compute";
-import { gatherLiveGrounding } from "@/lib/connectors/grounding";
-import { hydrateMediaGalleriesWithWebImages } from "@/lib/connectors/image-search";
+import {
+  detectTargetCity,
+  gatherLiveGrounding,
+} from "@/lib/connectors/grounding";
+import {
+  hydrateMediaGalleriesPerItemAsync,
+  hydrateMediaGalleriesWithWebImages,
+} from "@/lib/connectors/image-search";
 import {
   SharedFactAnchorSchema,
   auditBlueprintFacts,
@@ -206,7 +212,7 @@ export function resolveServerArkConfig(): PublicStudioConfig {
         "OSM Nominatim 真实 POI",
         "OSRM 真实道路导航",
         "Open Exchange Rates 实时汇率",
-        "Wikipedia / Wikimedia Web 图片搜索",
+        "百度全网实景图搜 / Wikimedia (免 Key)",
       ],
     },
   };
@@ -581,14 +587,26 @@ export async function runPipelineStream(
           }
         }
 
-        // Hydrate any media_gallery widgets lacking valid HTTPS image URLs with verified Web Search images
-        if (groundedWebImages.length > 0) {
-          normalized = hydrateMediaGalleriesWithWebImages(
-            wp,
-            normalized,
-            groundedWebImages,
-            groundedImageQuery,
-          );
+        // Hydrate every media_gallery item by its own title with verified Web Search images (and strip hallucinated URLs)
+        const hasMediaGallery = wp.widgets.some(
+          (w) => w.componentType === "media_gallery",
+        );
+        if (hasMediaGallery) {
+          if (!options.fetchImpl) {
+            normalized = await hydrateMediaGalleriesPerItemAsync(wp, normalized, {
+              fallbackImages: groundedWebImages,
+              contextHint: detectTargetCity(req.prompt, currentIntent) ?? undefined,
+              searchQuery: groundedImageQuery,
+              timeoutMs: 3200,
+            });
+          } else if (groundedWebImages.length > 0) {
+            normalized = hydrateMediaGalleriesWithWebImages(
+              wp,
+              normalized,
+              groundedWebImages,
+              groundedImageQuery,
+            );
+          }
         }
 
         return {

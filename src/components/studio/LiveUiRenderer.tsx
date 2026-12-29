@@ -47,9 +47,11 @@ import { CustomSlotSandbox } from "@/components/studio/CustomSlotSandbox";
 import {
   fetchClientFx,
   fetchClientImages,
+  fetchClientImagesBatch,
   fetchClientWeather,
 } from "@/lib/connectors/client-tools";
 import { detectTargetCity } from "@/lib/connectors/grounding";
+import { buildItemImageQuery } from "@/lib/connectors/image-search";
 import type {
   LiveFxResponse,
   LiveWeatherResponse,
@@ -504,6 +506,46 @@ export function LiveUiRenderer({
     () => detectTargetCity(blueprint.prompt, blueprint.intent),
     [blueprint.prompt, blueprint.intent],
   );
+
+  const [autoHydratedImages, setAutoHydratedImages] = useState<
+    Record<string, { imageUrl: string; sourceLabel: string; sourceUrl?: string }>
+  >({});
+
+  useEffect(() => {
+    let cancelled = false;
+    const batch: Array<{ id: string; query: string }> = [];
+    for (const w of blueprint.widgetPlan.widgets) {
+      if (w.componentType !== "media_gallery") continue;
+      const payload = baseWidgetData[w.id];
+      const rawItems = asRecordArray(payload?.items);
+      rawItems.forEach((it, idx) => {
+        if (isSafeImageUrl(it.imageUrl)) return;
+        const itemId = String(it.id ?? `media-${idx}`);
+        const cacheKey = `${w.id}:${itemId}`;
+        const title = String(it.title ?? "").trim();
+        if (!title) return;
+        const explicitQ =
+          typeof it.searchQuery === "string" && it.searchQuery.trim()
+            ? it.searchQuery.trim()
+            : buildItemImageQuery(title, detectedCity ?? undefined);
+        if (!explicitQ) return;
+        batch.push({ id: cacheKey, query: explicitQ });
+      });
+    }
+    if (batch.length === 0) return;
+
+    void fetchClientImagesBatch(batch.slice(0, 8))
+      .then(({ results }) => {
+        if (cancelled || Object.keys(results).length === 0) return;
+        setAutoHydratedImages((prev) => ({ ...prev, ...results }));
+      })
+      .catch(() => {
+        // non-blocking enhancement
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [blueprint.widgetPlan.widgets, baseWidgetData, detectedCity]);
 
   const isWeatherBlueprint = useMemo(() => {
     const combined = `${blueprint.prompt} ${blueprint.intent.taskTitle} ${blueprint.intent.taskDomain}`;
@@ -2466,25 +2508,38 @@ export function LiveUiRenderer({
         const liveEntry = galleryLiveImages[widget.id];
         const hasLiveImages = Boolean(liveEntry && liveEntry.images.length > 0);
 
-        const blueprintItems = asRecordArray(data.items).map((it, idx) => ({
-          id: String(it.id ?? `media-${idx}`),
-          value: it.value !== undefined && it.value !== null ? String(it.value) : undefined,
-          title: String(it.title ?? `视觉帧 ${idx + 1}`),
-          subtitle: it.subtitle ? String(it.subtitle) : undefined,
-          badge: it.badge ? String(it.badge) : undefined,
-          meta: it.meta ? String(it.meta) : undefined,
-          imageUrl: isSafeImageUrl(it.imageUrl) ? it.imageUrl.trim() : undefined,
-          sourceLabel: it.sourceLabel ? String(it.sourceLabel) : undefined,
-          sourceUrl:
+        const blueprintItems = asRecordArray(data.items).map((it, idx) => {
+          const itemId = String(it.id ?? `media-${idx}`);
+          const autoHit = autoHydratedImages[`${widget.id}:${itemId}`];
+          const resolvedImageUrl = isSafeImageUrl(it.imageUrl)
+            ? it.imageUrl.trim()
+            : autoHit && isSafeImageUrl(autoHit.imageUrl)
+              ? autoHit.imageUrl.trim()
+              : undefined;
+          const resolvedSourceLabel = it.sourceLabel
+            ? String(it.sourceLabel)
+            : autoHit?.sourceLabel;
+          const resolvedSourceUrl =
             typeof it.sourceUrl === "string" && /^https?:\/\//i.test(it.sourceUrl.trim())
               ? it.sourceUrl.trim()
-              : undefined,
-          visualTag: it.visualTag ? String(it.visualTag) : undefined,
-          annotations: asRecordArray(it.annotations).map((a, aIdx) => ({
-            label: String(a.label ?? `标注 ${aIdx + 1}`),
-            value: String(a.value ?? ""),
-          })),
-        }));
+              : autoHit?.sourceUrl;
+          return {
+            id: itemId,
+            value: it.value !== undefined && it.value !== null ? String(it.value) : undefined,
+            title: String(it.title ?? `视觉帧 ${idx + 1}`),
+            subtitle: it.subtitle ? String(it.subtitle) : undefined,
+            badge: it.badge ? String(it.badge) : undefined,
+            meta: it.meta ? String(it.meta) : undefined,
+            imageUrl: resolvedImageUrl,
+            sourceLabel: resolvedSourceLabel,
+            sourceUrl: resolvedSourceUrl,
+            visualTag: it.visualTag ? String(it.visualTag) : undefined,
+            annotations: asRecordArray(it.annotations).map((a, aIdx) => ({
+              label: String(a.label ?? `标注 ${aIdx + 1}`),
+              value: String(a.value ?? ""),
+            })),
+          };
+        });
 
         const items = hasLiveImages
           ? liveEntry!.images.map((img, idx) => ({
@@ -2759,7 +2814,7 @@ export function LiveUiRenderer({
                         </div>
                       )}
                       {canRenderImg && item.sourceLabel ? (
-                        <span className="absolute top-2 left-2 rounded-full bg-black/65 px-2 py-0.5 text-[9.5px] font-medium text-white backdrop-blur-xs">
+                        <span className="absolute top-2 left-2 max-w-[54%] truncate rounded-full bg-black/65 px-2 py-0.5 text-[9.5px] font-medium text-white backdrop-blur-xs">
                           {item.sourceLabel}
                         </span>
                       ) : null}

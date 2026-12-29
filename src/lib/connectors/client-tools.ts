@@ -129,3 +129,46 @@ export function fetchClientImages(query: string, limit = 4) {
     limit,
   });
 }
+
+export async function fetchClientImagesBatch(
+  items: Array<{ id: string; query: string }>,
+): Promise<{
+  results: Record<
+    string,
+    {
+      imageUrl: string;
+      title: string;
+      sourceLabel: string;
+      sourceUrl?: string;
+    }
+  >;
+  latencyMs: number;
+}> {
+  const res = await fetch("/api/tools", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...readBrowserConnectorHeaders(),
+    },
+    body: JSON.stringify({ action: "images_batch", items }),
+  });
+  const json = (await res.json()) as {
+    ok?: boolean;
+    latencyMs?: number;
+    data?: {
+      results?: Record<
+        string,
+        {
+          imageUrl: string;
+          title: string;
+          sourceLabel: string;
+          sourceUrl?: string;
+        }
+      >;
+    };
+  };
+  if (!res.ok || !json.ok || !json.data?.results) {
+    return { results: {}, latencyMs: 0 };
+  }
+  return { results: json.data.results, latencyMs: json.latencyMs ?? 0 };
+}

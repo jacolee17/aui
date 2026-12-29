@@ -285,48 +285,63 @@ describe("v0.4 — Android XR, PICO OS 6, Fact Anchor, Density, Reactivity & Web
     expect(perturbations.some((p) => p.key === "doneItems")).toBe(true);
   });
 
-  it("validates Web Search image URLs, filters unsafe/SVG results, and hydrates media_gallery widgets", async () => {
-    expect(isSafeWebImageUrl("https://upload.wikimedia.org/wikipedia/commons/test.jpg")).toBe(true);
+  it("validates Web Search image URLs, ranks Baidu Image Search results, filters railway/SVG noise, and hydrates media_gallery per item", async () => {
+    expect(isSafeWebImageUrl("https://img2.baidu.com/it/u=200,347&fm=253")).toBe(true);
     expect(isSafeWebImageUrl("http://insecure.example.com/a.jpg")).toBe(false);
     expect(isSafeWebImageUrl("https://127.0.0.1/secret.png")).toBe(false);
     expect(isSafeWebImageUrl("https://upload.wikimedia.org/wikipedia/commons/logo.svg")).toBe(false);
 
     expect(extractImageSearchQuery("帮我做一份大理 3 天环洱海旅游攻略")).toContain("大理");
 
-    // Mocked fetchImpl returning Wikipedia pageimages response
-    const mockFetch: typeof fetch = async () =>
-      new Response(
-        JSON.stringify({
-          query: {
-            pages: {
-              "101": {
-                title: "洱海",
-                fullurl: "https://zh.wikipedia.org/wiki/%E6%B4%B1%E6%B5%B7",
-                thumbnail: {
-                  source: "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a1/Erhai_Lake.jpg/800px-Erhai_Lake.jpg",
-                  width: 800,
-                  height: 533,
-                },
+    // Mocked fetchImpl returning Baidu Image Search JSON (with 1 noise railway hit + 1 real Erhai photo)
+    const mockFetch: typeof fetch = async (input) => {
+      const urlStr = String(input);
+      if (urlStr.includes("image.baidu.com")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                di: "noise-1",
+                fromPageTitleEnc: "昆楚大铁路高铁站线路图",
+                middleURL: "https://img0.baidu.com/it/u=999,111&fm=253",
+                fromURLHost: "baike.baidu.com",
+                width: 800,
+                height: 600,
               },
-              "102": {
-                title: "坏图SVG",
-                thumbnail: {
-                  source: "https://upload.wikimedia.org/wikipedia/commons/icon.svg",
-                },
+              {
+                di: "real-1",
+                fromPageTitleEnc: "大理洱海日出实景航拍",
+                middleURL: "https://img1.baidu.com/it/u=1575738489,4025447498&fm=253",
+                fromURLHost: "www.mafengwo.cn",
+                width: 1280,
+                height: 720,
               },
-            },
-          },
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ query: { pages: {} } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
 
     const imgRes = await searchWebImages({ query: "大理 洱海", limit: 3, fetchImpl: mockFetch });
+    expect(imgRes.provider).toBe("baidu");
     expect(imgRes.images).toHaveLength(1);
-    expect(imgRes.images[0].imageUrl).toContain("Erhai_Lake.jpg");
-    expect(imgRes.images[0].sourceLabel).toBe("中文维基百科");
+    expect(imgRes.images[0].imageUrl).toContain("1575738489");
+    expect(imgRes.images[0].title).toContain("大理洱海日出");
 
-    // Hydrate a media_gallery payload lacking imageUrl
+    // Hydrate a media_gallery payload and verify hallucinated unverified URLs get replaced too
     const daliBp = buildWaveBlueprint("wave_q2_dali");
+    const galleryIdx = daliBp.dataTrack.widgetData.findIndex((w) => w.widgetId === "w_gallery");
+    const parsedGallery = JSON.parse(daliBp.dataTrack.widgetData[galleryIdx].payloadJson) as {
+      items: Array<Record<string, unknown>>;
+    };
+    parsedGallery.items[0].imageUrl = "https://hallucinated.example.com/fake-photo.jpg";
+    daliBp.dataTrack.widgetData[galleryIdx].payloadJson = JSON.stringify(parsedGallery);
+
     const hydratedTrack = hydrateMediaGalleriesWithWebImages(
       daliBp.widgetPlan,
       daliBp.dataTrack,
@@ -335,6 +350,7 @@ describe("v0.4 — Android XR, PICO OS 6, Fact Anchor, Density, Reactivity & Web
     );
     const galleryEntry = hydratedTrack.widgetData.find((w) => w.widgetId === "w_gallery");
     expect(galleryEntry).toBeDefined();
-    expect(galleryEntry!.payloadJson).toContain("Erhai_Lake.jpg");
+    expect(galleryEntry!.payloadJson).toContain("1575738489");
+    expect(galleryEntry!.payloadJson).not.toContain("hallucinated.example.com");
   });
 });
