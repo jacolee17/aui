@@ -40,6 +40,7 @@ import {
   ScanLine,
   X,
   Eye,
+  EyeOff,
   Upload,
   ZoomIn,
 } from "lucide-react";
@@ -483,6 +484,7 @@ export function LiveUiRenderer({
   const [spatialBlurPx, setSpatialBlurPx] = useState<number>(10);
   const [spatialBrightness, setSpatialBrightness] = useState<number>(58);
   const [spatialScene, setSpatialScene] = useState<GlassesBgSceneId | "custom">("spatial_room");
+  const [showHardwareIntro, setShowHardwareIntro] = useState<boolean>(false);
   const customBgInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -873,6 +875,8 @@ export function LiveUiRenderer({
   const isOpticalHud = isOpticalHudDevice(device);
   const isSpatialMr = isSpatialMrDevice(device);
   const isDarkSurface = isOpticalHud || isSpatialMr;
+  const hasHardwareIntroChrome =
+    isOpticalHud || isSpatialMr || device === "mobile";
   const accent = isAndroidXrHud
     ? "#34d399"
     : isSpatialMr
@@ -3306,9 +3310,32 @@ export function LiveUiRenderer({
             </span>
           ) : null}
         </div>
-        <div className="font-mono text-[10px] text-[var(--ink-muted)]">
-          theme: {blueprint.polish.accent} · {blueprint.polish.density} ·{" "}
-          {blueprint.polish.surfaceTone}
+        <div className="flex flex-wrap items-center gap-2">
+          {hasHardwareIntroChrome ? (
+            <button
+              id="toggle-hardware-intro-btn"
+              type="button"
+              onClick={() => setShowHardwareIntro((v) => !v)}
+              aria-pressed={showHardwareIntro}
+              title="显示或隐藏 UI 顶部与底部的硬件规格介绍栏（默认隐藏）"
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-medium transition ${
+                showHardwareIntro
+                  ? "border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]"
+                  : "border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              {showHardwareIntro ? (
+                <Eye className="h-3 w-3" />
+              ) : (
+                <EyeOff className="h-3 w-3" />
+              )}
+              {showHardwareIntro ? "硬件介绍: 显示" : "硬件介绍: 隐藏"}
+            </button>
+          ) : null}
+          <div className="font-mono text-[10px] text-[var(--ink-muted)]">
+            theme: {blueprint.polish.accent} · {blueprint.polish.density} ·{" "}
+            {blueprint.polish.surfaceTone}
+          </div>
         </div>
       </div>
 
@@ -4021,57 +4048,71 @@ export function LiveUiRenderer({
                 : "gap-3"
           }`}
         >
-          {isAndroidXrHud ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-400/25 bg-[#121716] px-3.5 py-2 text-[12px] text-[#f2faf6]">
-              <span className="inline-flex items-center gap-1.5 font-medium">
-                <span className="h-2 w-2 rounded-full bg-[#34d399]" />
-                <ScanEye className="h-3.5 w-3.5 text-[#34d399]" />
-                Android XR · Jetpack Compose Glimmer 光学镜片
-              </span>
-              <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[#9eb5ad]">
-                <Mic className="h-3 w-3 text-[#34d399]" />
-                轮廓焦点(无涟漪) · 镜腿轻触 / Gemini
-              </span>
-            </div>
-          ) : isMetaHud ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/15 bg-[#14171d] px-3.5 py-2 text-[12px] text-[#edf2f7]">
-              <span className="inline-flex items-center gap-1.5 font-medium">
-                <span className="h-2 w-2 rounded-full bg-[#52a9ff]" />
-                <Camera className="h-3.5 w-3.5 text-[#52a9ff]" />
-                Meta Display · 600×600 加色光学 HUD
-              </span>
-              <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[#a7b3c2]">
-                <Mic className="h-3 w-3 text-[#52a9ff]" />
-                ↑↓←→ 焦点 · Enter 捏合
-              </span>
-            </div>
-          ) : isSpatialMr ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-sky-200/25 bg-[#141d2e]/78 px-3.5 py-2 text-[11.5px] text-[#f4f8ff] backdrop-blur-md">
-              <span className="inline-flex items-center gap-1.5 font-semibold">
-                <span className="h-2 w-2 rounded-full bg-[#38bdf8] shadow-[0_0_8px_#38bdf8]" />
-                <Box className="h-3.5 w-3.5 text-[#38bdf8]" />
-                PICO OS 6 · Cloud Crystal 空间窗口 · 40+ PPD
-              </span>
-              <span className="inline-flex items-center gap-2 font-mono text-[10.5px] text-[#cbd9ee]">
-                <span>PanoScreen 360°</span>
-                <span>·</span>
-                <span>眼动注视 + 捏合</span>
-              </span>
-            </div>
-          ) : device === "mobile" ? (
-          <div className="mb-0.5 flex items-center justify-between gap-2 px-1 pt-0.5 text-[10px]">
-            <span className="font-mono font-semibold text-[var(--ink-secondary)]">
-              9:41
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-neutral-950 px-3 py-1 font-mono text-[9.5px] font-medium text-white shadow-xs">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              iPhone 18 Pro · 灵动岛 (3 实时活动)
-            </span>
-            <span className="font-mono text-[9.5px] text-[var(--ink-muted)]">
-              A20 Pro
-            </span>
-          </div>
-        ) : null}
+          {showHardwareIntro ? (
+            isAndroidXrHud ? (
+              <div
+                data-hardware-intro="top"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-400/25 bg-[#121716] px-3.5 py-2 text-[12px] text-[#f2faf6]"
+              >
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <span className="h-2 w-2 rounded-full bg-[#34d399]" />
+                  <ScanEye className="h-3.5 w-3.5 text-[#34d399]" />
+                  Android XR · Jetpack Compose Glimmer 光学镜片
+                </span>
+                <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[#9eb5ad]">
+                  <Mic className="h-3 w-3 text-[#34d399]" />
+                  轮廓焦点(无涟漪) · 镜腿轻触 / Gemini
+                </span>
+              </div>
+            ) : isMetaHud ? (
+              <div
+                data-hardware-intro="top"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/15 bg-[#14171d] px-3.5 py-2 text-[12px] text-[#edf2f7]"
+              >
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <span className="h-2 w-2 rounded-full bg-[#52a9ff]" />
+                  <Camera className="h-3.5 w-3.5 text-[#52a9ff]" />
+                  Meta Display · 600×600 加色光学 HUD
+                </span>
+                <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[#a7b3c2]">
+                  <Mic className="h-3 w-3 text-[#52a9ff]" />
+                  ↑↓←→ 焦点 · Enter 捏合
+                </span>
+              </div>
+            ) : isSpatialMr ? (
+              <div
+                data-hardware-intro="top"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-sky-200/25 bg-[#141d2e]/78 px-3.5 py-2 text-[11.5px] text-[#f4f8ff] backdrop-blur-md"
+              >
+                <span className="inline-flex items-center gap-1.5 font-semibold">
+                  <span className="h-2 w-2 rounded-full bg-[#38bdf8] shadow-[0_0_8px_#38bdf8]" />
+                  <Box className="h-3.5 w-3.5 text-[#38bdf8]" />
+                  PICO OS 6 · Cloud Crystal 空间窗口 · 40+ PPD
+                </span>
+                <span className="inline-flex items-center gap-2 font-mono text-[10.5px] text-[#cbd9ee]">
+                  <span>PanoScreen 360°</span>
+                  <span>·</span>
+                  <span>眼动注视 + 捏合</span>
+                </span>
+              </div>
+            ) : device === "mobile" ? (
+              <div
+                data-hardware-intro="top"
+                className="mb-0.5 flex items-center justify-between gap-2 px-1 pt-0.5 text-[10px]"
+              >
+                <span className="font-mono font-semibold text-[var(--ink-secondary)]">
+                  9:41
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-neutral-950 px-3 py-1 font-mono text-[9.5px] font-medium text-white shadow-xs">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  iPhone 18 Pro · 灵动岛 (3 实时活动)
+                </span>
+                <span className="font-mono text-[9.5px] text-[var(--ink-muted)]">
+                  A20 Pro
+                </span>
+              </div>
+            ) : null
+          ) : null}
 
         {needsRouteBRun ? (
           <div
@@ -4363,49 +4404,63 @@ export function LiveUiRenderer({
           />
         ) : null}
 
-        {isAndroidXrHud ? (
-          <div className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-400/20 bg-[#121716] px-3.5 py-2 font-mono text-[11px] text-[#9eb5ad]">
-            <span>
-              {hasGlassesPhoto
-                ? `Glimmer ${glassesBlendMode} · 模糊 ${glassesBlurPx}px · 黑底=全透明 · 无涟漪焦点`
-                : "Jetpack Compose Glimmer · 黑底=透明 · Google Sans Flex ≥14dp"}
-            </span>
-            <span className="text-[#f2faf6]">
-              HUD {blueprint.widgetPlan.widgets.length} 模块 · 优先级排序 · Jetpack Projected
-            </span>
-          </div>
-        ) : isMetaHud ? (
-          <div className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/15 bg-[#14171d] px-3.5 py-2 font-mono text-[11px] text-[#a7b3c2]">
-            <span>
-              {hasGlassesPhoto
-                ? `光学混合 ${glassesBlendMode} · 模糊 ${glassesBlurPx}px · 黑底=全透明 · Noto Sans`
-                : "纯黑光机直出 · 黑底=透明 · 深灰容器 · Noto Sans ≥16px"}
-            </span>
-            <span className="text-[#edf2f7]">
-              HUD {blueprint.widgetPlan.widgets.length} 模块 · 优先级排序 · 20° FOV
-            </span>
-          </div>
-        ) : isSpatialMr ? (
-          <div className="mt-1 flex flex-col items-center gap-2 border-t border-sky-200/18 pt-2.5">
-            <div className="flex w-full flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-[#cbd9ee]">
-              <span>Cloud Crystal 空间材质 · 12ms 彩色透视 · 12 栅格工作台</span>
-              <span className="text-[#7dd3fc]">
-                Shared Space · {blueprint.widgetPlan.widgets.length} 空间模块
+        {showHardwareIntro ? (
+          isAndroidXrHud ? (
+            <div
+              data-hardware-intro="bottom"
+              className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-400/20 bg-[#121716] px-3.5 py-2 font-mono text-[11px] text-[#9eb5ad]"
+            >
+              <span>
+                {hasGlassesPhoto
+                  ? `Glimmer ${glassesBlendMode} · 模糊 ${glassesBlurPx}px · 黑底=全透明 · 无涟漪焦点`
+                  : "Jetpack Compose Glimmer · 黑底=透明 · Google Sans Flex ≥14dp"}
+              </span>
+              <span className="text-[#f2faf6]">
+                HUD {blueprint.widgetPlan.widgets.length} 模块 · 优先级排序 · Jetpack Projected
               </span>
             </div>
-            <div className="flex items-center gap-2">
-              <div className="h-1.5 w-28 rounded-full bg-sky-200/45 shadow-[0_0_10px_rgba(56,189,248,0.45)]" />
-              <span className="h-2.5 w-2.5 rounded-full border border-sky-200/45 bg-sky-200/15" />
+          ) : isMetaHud ? (
+            <div
+              data-hardware-intro="bottom"
+              className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/15 bg-[#14171d] px-3.5 py-2 font-mono text-[11px] text-[#a7b3c2]"
+            >
+              <span>
+                {hasGlassesPhoto
+                  ? `光学混合 ${glassesBlendMode} · 模糊 ${glassesBlurPx}px · 黑底=全透明 · Noto Sans`
+                  : "纯黑光机直出 · 黑底=透明 · 深灰容器 · Noto Sans ≥16px"}
+              </span>
+              <span className="text-[#edf2f7]">
+                HUD {blueprint.widgetPlan.widgets.length} 模块 · 优先级排序 · 20° FOV
+              </span>
             </div>
-          </div>
-        ) : device === "mobile" ? (
-          <div className="mt-0.5 flex flex-col items-center gap-1.5 border-t border-[var(--border-hairline)] pt-2">
-            <div className="flex w-full items-center justify-between font-mono text-[9.5px] text-[var(--ink-muted)]">
-              <span>Camera Control · 48MP + LiDAR</span>
-              <span>6.3&quot; 120Hz · {blueprint.widgetPlan.widgets.length} 模块 · 优先级排序</span>
+          ) : isSpatialMr ? (
+            <div
+              data-hardware-intro="bottom"
+              className="mt-1 flex flex-col items-center gap-2 border-t border-sky-200/18 pt-2.5"
+            >
+              <div className="flex w-full flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-[#cbd9ee]">
+                <span>Cloud Crystal 空间材质 · 12ms 彩色透视 · 12 栅格工作台</span>
+                <span className="text-[#7dd3fc]">
+                  Shared Space · {blueprint.widgetPlan.widgets.length} 空间模块
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="h-1.5 w-28 rounded-full bg-sky-200/45 shadow-[0_0_10px_rgba(56,189,248,0.45)]" />
+                <span className="h-2.5 w-2.5 rounded-full border border-sky-200/45 bg-sky-200/15" />
+              </div>
             </div>
-            <div className="h-1 w-24 rounded-full bg-neutral-900/80" />
-          </div>
+          ) : device === "mobile" ? (
+            <div
+              data-hardware-intro="bottom"
+              className="mt-0.5 flex flex-col items-center gap-1.5 border-t border-[var(--border-hairline)] pt-2"
+            >
+              <div className="flex w-full items-center justify-between font-mono text-[9.5px] text-[var(--ink-muted)]">
+                <span>Camera Control · 48MP + LiDAR</span>
+                <span>6.3&quot; 120Hz · {blueprint.widgetPlan.widgets.length} 模块 · 优先级排序</span>
+              </div>
+              <div className="h-1 w-24 rounded-full bg-neutral-900/80" />
+            </div>
+          ) : null
         ) : null}
         </div>
       </div>
