@@ -202,8 +202,8 @@ ${shapesGuide}
 2. \`initialState\` 用原生键值对对象给出全部 \`stateModel\` 初始值。
 3. **100% 覆盖**：为全部 \`widget.id\` 各输出恰好 1 条 \`{ "widgetId", "payload": { ... } }\`，不可遗漏。
 4. **声明式实时切换**：若有 \`tab_switcher\` / \`segmented_toggle\` / \`filter_bar\`，务必为下游展示组件填充 \`days\`（时间轴）/ \`routes\`（地图）/ \`views\`（KPI/提醒/明细/简报，键名与选项 \`value\`/\`id\` 逐字一致）或为条目打上 \`category\`，确保点击即可秒切！
-5. **\`media_gallery\` 提速规范**：只输出精准景点/实物 \`title\`、\`subtitle\`、\`category\`，**不要输出 \`imageUrl\`**（服务端会自动按卡片标题并发补齐已验证的高清实图）。
-6. **事实与日期严格一致**：严格沿用提示中的当前真实日期与权威事实基线（严禁写 2024/2025 过时年份或与 API 冲突的数值）。`;
+5. **\`media_gallery\` 提速规范**：只输出精准景点/门店/菜品 \`title\`、\`subtitle\`、\`badge\`、\`category\`，**不要输出 \`imageUrl\`**（服务端会自动按卡片标题并发补齐已验证的高清实图）。
+6. **事实与榜单完整一致**：严格沿用提示中的当前真实日期与权威事实基线（严禁写 2024/2025 过时年份或与 API 冲突的数值）；当基线/联网检索给出多个上榜门店、方案或城市对比（如 Top 3~4 餐厅）时，表格/卡片/图集须**完整保留全部上榜项**及实测评分、人均、招牌菜、地址与营业/预约提示，勿只保留 1~2 条。`;
 }
 
 function buildDynamicSystemPrompt(shapesGuide: string): string {
@@ -224,7 +224,7 @@ ${shapesGuide}
 4. \`computeScript\` 保持**简洁紧凑（12~26 行）**，可用参数仅 \`(state, base, helpers)\`：
    - \`helpers\`：\`{ num(v,def), str(v,def), bool(v,def), clamp(v,min,max), round(v,d), fmt(v,d), fmtYuan(v), fmtWan(v), pct(a,b,d) }\`。
 5. 必须 \`return { <displayWidgetId>: { ...原生更新字段... } }\`，更新依赖状态的展示控件。
-6. **安全零错**：禁用 \`window/document/fetch/eval/Function/this/globalThis/process\`；除法用 \`Math.max(1, ...)\`；日期与核心数值严格对齐【权威跨硬件事实基线】。`;
+6. **安全零错 & 榜单完整**：禁用 \`window/document/fetch/eval/Function/this/globalThis/process\`；除法用 \`Math.max(1, ...)\`；日期、核心数值与多店口碑榜（Top 3~4 门店的评分/人均/招牌/地址/营业提示）严格完整对齐【权威跨硬件事实基线】。`;
 }
 
 export function buildDataTrackPrompt(

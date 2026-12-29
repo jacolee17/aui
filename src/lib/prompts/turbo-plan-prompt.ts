@@ -216,7 +216,7 @@ export const TURBO_WIRE_COMPACT_SCHEMA_HINT = `{
     "hw": {"inputs":["本硬件核心交互模态","辅助输入模态"],"sensors":["传感器自动采集免手填项(桌面可空[])"],"constraint":"20字内显示约束","shift":"24字内硬件对打分/象限的影响"},
     "runtime": "browser_js|python_sandbox|static_json",
     "eff": "1-10数字(交互操控密度:纯阅读/问答/简报1~3,滑块/筛选/试算7~10)",
-    "cnt": "1-10数字(信息复杂度:简短问答/单点计算/眼镜HUD 1~4,多日行程/深度对比/简报7~10)",
+    "cnt": "1-10数字(按任务真实信息复杂度如实打分:单一短问答1~4,多对象横评/探店榜单/多日行程6~9,严禁因眼镜硬件人为压低)",
     "quadrant": "Q1_TOOL|Q2_WORKBENCH|Q3_BRIEF|Q4_CARD",
     "rationale": "16字内象限理由"
   },
@@ -627,14 +627,14 @@ export function buildTurboPlanPrompt(
   });
   const hwCompactRule =
     hardware === "ai_glasses_rgb"
-      ? `- **Meta Ray-Ban Display 600×600 光学 HUD**：**主动视觉全显，严禁默认用户会语音追问**（直接把判定/数值/风险/窗口全量展示）；不限 P1/P2 控件数但合并同类提升密度；强制 \`archetype:"single_column_flow"\`、\`type:"stack"\`、全部 \`span:12\`；Neural Band 捏合/旋腕微调；仅眼前实物/地标任务启用 \`camera_vision\`/\`device_sensor\`，否则 \`hw.sensors:[]\`。`
+      ? `- **Meta Ray-Ban Display 600×600 光学 HUD**：**主动视觉全显，严禁默认用户会语音追问**，必须完整覆盖与宽屏同等的核心决策信息（4~6 个高密度 P1/P2 单列模块）；虽禁用宽表 \`comparison_table\`，但探店/榜单/多对象对比须用 \`kpi_metric_row\` + \`item_card_grid\`（逐家列评分/人均/招牌/地址）+ \`media_gallery\`（实拍参考）+ \`alert_callout\`（营业/预约/避坑提示）+ 精简 \`segmented_toggle\`；强制 \`archetype:"single_column_flow"\`、\`type:"stack"\`、全部 \`span:12\`；Neural Band 捏合/旋腕微调；仅眼前实物/地标任务启用 \`camera_vision\`/\`device_sensor\`，否则 \`hw.sensors:[]\`。`
       : hardware === "android_xr_glasses"
-        ? `- **Android XR AI 眼镜（Jetpack Compose Glimmer · Jetpack Projected）**：**主动视觉全显，严禁默认用户会语音追问**；黑底全透明、翡翠青轮廓焦点（镜腿滑选/轻点 + Gemini 辅助）；合并同类 P1/P2 卡片；强制 \`archetype:"single_column_flow"\`、\`type:"stack"\`、全部 \`span:12\`；传感器按需启用否则 \`hw.sensors:[]\`。`
+        ? `- **Android XR AI 眼镜（Jetpack Compose Glimmer · Jetpack Projected）**：**主动视觉全显，严禁默认用户会语音追问**，必须完整覆盖与宽屏同等的核心决策信息（4~6 个高密度 P1/P2 单列模块）；虽禁用宽表 \`comparison_table\`，但探店/榜单/多对象对比须用 \`kpi_metric_row\` + \`item_card_grid\`（逐家列评分/人均/招牌/地址）+ \`media_gallery\`（实拍参考）+ \`alert_callout\`（营业/预约/避坑提示）+ 精简切换；黑底全透明、翡翠青轮廓焦点、强制 \`archetype:"single_column_flow"\`、\`type:"stack"\`、全部 \`span:12\`；传感器按需启用否则 \`hw.sensors:[]\`。`
         : hardware === "pico_os_6"
-          ? `- **PICO OS 6 Cloud Crystal 空间 MR（40~45 PPD 宽画布）**：支持完整 12 栅格多栏工作台（4~7 个高密度 P1/P2 模块，支持对比表/地图/图集），眼动注视捏合与键鼠无缝切换；仅空间测量/实景叠加启用透视传感器，否则 \`hw.sensors:[]\`。`
+          ? `- **PICO OS 6 Cloud Crystal 空间 MR（40~45 PPD 宽画布）**：支持完整 12 栅格多栏工作台（4~7 个高密度 P1/P2 模块，探店/榜单/对比主动组合 KPI + 营业/避坑提醒 + 筛选 + 对比表 + 实拍图集 \`media_gallery\` / 地图），眼动注视捏合与键鼠无缝切换；仅空间测量/实景叠加启用透视传感器，否则 \`hw.sensors:[]\`。`
           : hardware === "smartphone"
-            ? `- **iPhone 18 Pro 6.3" XDR 竖屏**：3~6 个高密度 P1/P2 合并卡片，单列拇指友好、支持灵动岛 Live Activity；仅实景识物/测距/导航按需启用 48MP Visual Intelligence / LiDAR（\`camera_vision\`/\`device_sensor\`），否则 \`hw.sensors:[]\`。`
-            : `- **桌面 12 栅格宽画布**（仅输出 P1/P2）：\`Q4_CARD\` 2~3 个、\`Q3_BRIEF\` 3~5 个、\`Q1_TOOL\` 3~5 个、\`Q2_WORKBENCH\` 4~6 个；\`hw.sensors:[]\`。`;
+            ? `- **iPhone 18 Pro 6.3" XDR 竖屏**：3~6 个高密度 P1/P2 合并卡片，单列拇指友好、支持灵动岛 Live Activity；探店/榜单/多对象推荐须与桌面同等信息完整度，主动组合 核心KPI + 营业/预约提醒(\`alert_callout\`) + 快捷筛选/切换 + 候选对比(\`comparison_table\`/\`item_card_grid\`) + 实拍图集(\`media_gallery\`)；仅实景识物/测距/导航按需启用 48MP Visual Intelligence / LiDAR（\`camera_vision\`/\`device_sensor\`），否则 \`hw.sensors:[]\`。`
+            : `- **桌面 12 栅格宽画布**（4~7 个高密度 P1/P2 模块）：充分发挥 12 列多栏画布优势（\`Q4_CARD\` 2~4 个、\`Q3_BRIEF\`/\`Q1_TOOL\`/\`Q2_WORKBENCH\` 4~7 个）；探店/榜单/多对象对比/行程类主动组合 核心KPI + 营业/风险提醒(\`alert_callout\`) + 筛选/切换 + 对比表(\`comparison_table\`) + 实拍图集(\`media_gallery\`) / 地图；\`hw.sensors:[]\`。`;
 
   return {
     system: `你是 AUI 硬件感知的极限 2 跳规划器（Turbo Wire 第 1 跳）：一次用极简 JSON 产出五问象限、硬件适配、高密度 P1/P2 控件与 12 栅格排布。
@@ -643,17 +643,17 @@ export function buildTurboPlanPrompt(
 ${hwCompactRule}
 
 ## 1. 2×2 象限（\`eff\`=交互操控密度，\`cnt\`=信息复杂度，阈值 5.5）
-- 纯阅读/选型简报/问答/天气穿衣 \`eff<=4\`；带滑块/试算/表单才 \`eff>=7\`；多日行程/多维对比/长简报 \`cnt>=7\`；单点计算/简短问答 \`cnt<=5\`。
+- 纯阅读/问答/天气穿衣 \`eff<=4\`；带筛选/排序/滑块/试算 \`eff>=6\`；多日行程/多店探店榜单/多维对比 \`cnt>=6\`（无论哪种硬件均按真实信息复杂度打分，绝不因眼镜而压低 \`cnt\`）；单点计算/简短问答 \`cnt<=5\`。
 ${QUADRANT_COMPACT_TABLE}
 
 ## 2. 本硬件可用 P1/P2 组件白名单（已剔除禁用与 P3 组件）
 ${formatCompactCatalogForHardware(hwSpec.avoidWidgets)}
 
 ## 3. 核心硬约束（100 分零告警）
-1. **源头省略 P3 提速铁律**：终端**只展示 P1（标题/判定告警/核心指标/进度环）与 P2（核心控参/主数据视图/图表/地图/对比表/图集/日程）**；**严禁规划 \`action_bar\`、\`disclosure_sheet\`、\`footer_actions\` 或无联动的凑数 \`supporting\` 卡片**。
-2. **零死控件 & 精确作用域 & 高密度**：交互控件（\`tab_switcher\`/\`segmented_toggle\`/\`filter_bar\`/\`parameter_slider\`/\`stepper_toggle_group\`/\`date_time_picker\`）必须有非空 \`writes\` 且被 ≥1 个展示控件 \`reads\` 消费；**精确绑定 \`reads\` 作用域**：只给真正会随该开关/滑块改变数据的控件写 \`reads\`，切勿把静态天气等固定 P1 指标强行挂上局部路线开关；无真实切换需求不放多余 Tab/Checkbox；同类 KPI 合并进 1 个 \`kpi_metric_row\`；涉及景点/美食/实拍参考优先用 \`media_gallery\`。
+1. **源头省略 P3 & 跨端同等信息量**：终端**只展示 P1（标题/判定告警/核心指标/进度环）与 P2（核心控参/主数据视图/图表/地图/对比表/卡片/图集/日程）**；**严禁规划 \`action_bar\`、\`disclosure_sheet\`、\`footer_actions\` 或无联动的凑数 \`supporting\` 卡片**；涉及餐厅/探店/景点/美食/实拍参考时，**任何硬件端都应主动规划 \`media_gallery\` 实拍图集与 \`alert_callout\` 营业/预约/避坑提示**，勿漏核心信息维度。
+2. **零死控件 & 零重复堆积 & 精确作用域**：交互控件（\`tab_switcher\`/\`segmented_toggle\`/\`filter_bar\`/\`parameter_slider\`/\`stepper_toggle_group\`/\`date_time_picker\`）必须有非空 \`writes\` 且被 ≥1 个展示控件 \`reads\` 消费；**对比表与对象卡片二选一**（桌面/PICO/手机优先 \`comparison_table\`，光学眼镜用 \`item_card_grid\`），**筛选栏与分段切换二选一**，严禁同屏堆叠两张重复榜单或两个重复筛选器；**精确绑定 \`reads\` 作用域**：只给真正随该控参改变数据的控件写 \`reads\`；同类 KPI 合并进 1 个 \`kpi_metric_row\`。
 3. **100% 落位 & 12 栅格**：每个 \`widgets[].id\` 在 \`layout.sections[].slots[].w\` 恰好出现 1 次并按 \`P1 → P2\` 排序；\`reads\`/\`writes\` 仅填 \`state[].k\`；\`split\`/\`grid\` 每行 \`span\` 凑满 12（光学眼镜全部 \`span:12\`）；\`span<=4\` 的 \`segmented_toggle\` ≤3 项且每项 2~3 字。
 4. 所有文本 ≤20 字，极致精简输出 Token。`,
-    user: `目标硬件：${hwSpec.labelZh}（${hwSpec.id}）${anchorBlock}\n用户需求：${userPrompt}\n仅规划需展示的 P1/P2 高密度控件，直接输出紧凑合法的 Wire JSON。`,
+    user: `目标硬件：${hwSpec.labelZh}（${hwSpec.id}）${anchorBlock}\n用户需求：${userPrompt}\n仅规划需展示的 P1/P2 高密度控件（跨端保持同等完整信息维度），直接输出紧凑合法的 Wire JSON。`,
   };
 }

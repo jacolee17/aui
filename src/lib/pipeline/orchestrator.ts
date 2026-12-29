@@ -91,6 +91,7 @@ import {
 import {
   detectGroundingNeeds,
   detectTargetCity,
+  extractDistrictOrLandmark,
   gatherLiveGrounding,
 } from "@/lib/connectors/grounding";
 import {
@@ -864,6 +865,52 @@ export async function runPipelineStream(
       }
     }
 
+    // Single-hardware run: enrich local dining/venue ranking queries with real Ark web_search口碑榜 when no AMap/Dianping key
+    const hasRichPlacesTrace = liveDataSources.some(
+      (t) =>
+        t.kind === "places" &&
+        t.ok &&
+        (t.provider === "amap" ||
+          t.provider === "dianping_proxy" ||
+          t.provider === "ark_web_search"),
+    );
+    if (needs.isLocalRanking && !hasRichPlacesTrace) {
+      const wsStart = Date.now();
+      const locStr = [needs.city, needs.district]
+        .filter((s, idx, arr) => Boolean(s) && arr.indexOf(s) === idx)
+        .join("");
+      const topic = `${locStr}${needs.placesKeyword ?? ""}` || req.prompt.slice(0, 28);
+      try {
+        const ws = await callArkResponsesWebSearch({
+          input: `${topic}评分最高Top4，每行1家严格按「1. 店名｜评分｜人均｜招牌菜｜地址/营业提示」输出，220字内。`,
+          systemInstructions:
+            "你是本地生活与美食探店检索员。务必先用 web_search 查询点评/携程/高德真实口碑，直接按要求输出 4 行真实高分门店，严禁编造。",
+          apiKey: options.apiKey,
+          baseUrl: serverCfg.baseUrl,
+          maxOutputTokens: 340,
+          timeoutMs: 11_000,
+        });
+        if (ws.text.trim()) {
+          const compact = ws.text.replace(/\s+/g, " ").trim().slice(0, 680);
+          liveDataSources = [
+            {
+              kind: "places",
+              provider: "ark_web_search",
+              providerLabel: "火山方舟联网探店榜单",
+              query: topic,
+              latencyMs: Date.now() - wsStart,
+              summary: compact.slice(0, 64),
+              ok: true,
+            },
+            ...liveDataSources.filter((t) => !(t.kind === "places" && !t.ok)),
+          ];
+          snippet = `${snippet}\n- 【真实探店榜单 · 火山方舟联网检索】检索「${topic}」：${compact}`;
+        }
+      } catch {
+        // non-blocking
+      }
+    }
+
     return snippet;
   };
 
@@ -1058,7 +1105,13 @@ export async function runPipelineStream(
           if (!options.fetchImpl) {
             normalized = await hydrateMediaGalleriesPerItemAsync(wp, normalized, {
               fallbackImages: groundedWebImages,
-              contextHint: detectTargetCity(req.prompt, currentIntent) ?? undefined,
+              contextHint:
+                [
+                  detectTargetCity(req.prompt, currentIntent),
+                  extractDistrictOrLandmark(req.prompt),
+                ]
+                  .filter((s, idx, arr) => Boolean(s) && arr.indexOf(s) === idx)
+                  .join(" ") || undefined,
               searchQuery: groundedImageQuery,
               timeoutMs: 2200,
             });
@@ -1138,7 +1191,13 @@ export async function runPipelineStream(
               rescued = !options.fetchImpl
                 ? await hydrateMediaGalleriesPerItemAsync(wp, rescued, {
                     fallbackImages: groundedWebImages,
-                    contextHint: detectTargetCity(req.prompt, currentIntent) ?? undefined,
+                    contextHint:
+                [
+                  detectTargetCity(req.prompt, currentIntent),
+                  extractDistrictOrLandmark(req.prompt),
+                ]
+                  .filter((s, idx, arr) => Boolean(s) && arr.indexOf(s) === idx)
+                  .join(" ") || undefined,
                     searchQuery: groundedImageQuery,
                     timeoutMs: 2200,
                   })

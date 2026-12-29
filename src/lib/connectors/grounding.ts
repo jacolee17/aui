@@ -18,10 +18,18 @@ import type {
 import {
   detectTargetCities,
   detectTargetCity,
+  extractDistrictOrLandmark,
   extractKnownCities,
+  extractLocalPlaceCue,
 } from "./city-detect";
 
-export { detectTargetCities, detectTargetCity, extractKnownCities };
+export {
+  detectTargetCities,
+  detectTargetCity,
+  extractDistrictOrLandmark,
+  extractKnownCities,
+  extractLocalPlaceCue,
+};
 
 export function detectGroundingNeeds(
   userPrompt: string,
@@ -30,6 +38,8 @@ export function detectGroundingNeeds(
 ): {
   city: string | null;
   cities: string[];
+  district: string | null;
+  isLocalRanking: boolean;
   needsWeather: boolean;
   needsPlaces: boolean;
   placesKeyword: string | null;
@@ -48,6 +58,7 @@ export function detectGroundingNeeds(
 
   const cities = detectTargetCities(userPrompt, intent, 3);
   const city = cities[0] ?? null;
+  const placeCue = extractLocalPlaceCue(combined);
   const hasMapWidget = widgetPlan.widgets.some(
     (w) => w.componentType === "map_route_placeholder",
   );
@@ -62,16 +73,13 @@ export function detectGroundingNeeds(
     ) ||
       (hasMapWidget && /旅行|行程|团建|旅游|出行|自由行/i.test(combined)));
 
-  const placeKeywordMatch = combined.match(
-    /(咖啡馆|咖啡|餐厅|美食|小吃|火锅|烤肉|民宿|酒店|景点|酒吧|书店|茶馆|夜市|拉面|寿司|博物馆|美术馆)/,
-  );
   const needsPlaces =
     Boolean(city) &&
     (hasMapWidget ||
-      Boolean(placeKeywordMatch) ||
-      (hasExternalApiPlan && /探店|附近|点评|高德|周边|好吃|好玩|打卡|路线/i.test(combined)));
+      Boolean(placeCue.keyword) ||
+      (hasExternalApiPlan && /探店|附近|点评|高德|周边|好吃|好玩|打卡|路线|评分/i.test(combined)));
 
-  const placesKeyword = placeKeywordMatch?.[1] ?? (hasMapWidget ? "景点" : null);
+  const placesKeyword = placeCue.keyword ?? (hasMapWidget ? "景点" : null);
 
   let fxTargetCurrency: string | null = null;
   if (/东京|京都|大阪|日本|日元|JPY/i.test(combined)) fxTargetCurrency = "JPY";
@@ -90,11 +98,15 @@ export function detectGroundingNeeds(
   );
   const needsImages =
     hasGalleryWidget ||
-    /实拍|图片|图集|照片|画廊|打卡|景点|美食|烤羊肉|咖啡馆|穿搭|风景/i.test(combined);
+    Boolean(placeCue.keyword) ||
+    /实拍|图片|图集|照片|画廊|打卡|景点|美食|烤羊肉|咖啡馆|穿搭|风景|探店|日料/i.test(combined);
+  const locationLabel = placeCue.district
+    ? `${city ?? ""} ${placeCue.district}`.trim()
+    : cities.slice(0, 2).join(" ");
   const imageQuery = needsImages
     ? extractImageSearchQuery(
-        cities.length > 0
-          ? `${cities.slice(0, 2).join(" ")} ${placesKeyword ?? intent.taskTitle}`
+        locationLabel
+          ? `${locationLabel} ${placesKeyword ?? intent.taskTitle}`
           : `${userPrompt} ${intent.taskTitle}`,
       )
     : null;
@@ -102,6 +114,8 @@ export function detectGroundingNeeds(
   return {
     city,
     cities,
+    district: placeCue.district,
+    isLocalRanking: placeCue.isLocalRanking,
     needsWeather,
     needsPlaces,
     placesKeyword,

@@ -7,7 +7,10 @@ import {
   formatWebSourceLabel,
 } from "@/lib/llm/ark-client";
 import { searchWebFacts } from "@/lib/connectors/web-search";
-import { buildSharedFactAnchor } from "@/lib/pipeline/fact-anchor";
+import {
+  buildSharedFactAnchor,
+  promptWantsWebImages,
+} from "@/lib/pipeline/fact-anchor";
 import {
   applyWebFactPatchesToBlueprint,
   type WebFactCheckReport,
@@ -21,10 +24,14 @@ import {
   sortWidgetPayloadByPriority,
 } from "@/lib/pipeline/priority-engine";
 import {
+  TURBO_WIRE_COMPACT_SCHEMA_HINT,
   buildTurboPlanPrompt,
   sanitizeShortTextList,
 } from "@/lib/prompts/turbo-plan-prompt";
-import { extractKnownCities } from "@/lib/connectors/grounding";
+import {
+  extractKnownCities,
+  extractLocalPlaceCue,
+} from "@/lib/connectors/grounding";
 import { fetchLiveWeather } from "@/lib/connectors/live-apis";
 import {
   buildDataTrackPrompt,
@@ -1424,5 +1431,99 @@ describe("v0.5 — 5-Platform Deterministic Priority Engine & Right-Track Web Fa
     expect(w.condition).toBe("晴");
     expect(w.rainWarning).toBe(false);
     expect(w.daily[0]?.maxC).toBe(20);
+  });
+
+  it("maps Zhongguancun to Beijing, detects Japanese dining ranking cues, and grounds real top venues in Step 0 via Ark web_search", async () => {
+    const query = "中关村附近评分最好的日料店";
+    expect(extractKnownCities(query)).toEqual(["北京"]);
+    expect(extractLocalPlaceCue(query)).toEqual({
+      keyword: "日料店",
+      district: "中关村",
+      isLocalRanking: true,
+    });
+    expect(promptWantsWebImages(query)).toBe(true);
+
+    let responsesCalled = 0;
+    const localRankingFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("/responses")) {
+        responsesCalled += 1;
+        return new Response(
+          JSON.stringify({
+            output: [
+              { type: "web_search_call", status: "completed" },
+              {
+                type: "message",
+                content: [
+                  {
+                    type: "output_text",
+                    text: "1. 菊乃井日料（中关村店）4.9分 人均480元 招牌鹅肝寿司 中关村广场购物中心 11:30-22:00；2. 鸟阵烧鸟居酒屋（五道口）4.8分 人均198元 招牌提灯烤串；3. 将太无二（领展广场店）4.7分 人均165元 招牌CBD卷。",
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("image.baidu.com")) {
+        throw new Error("skip image search in unit test");
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  coreVerdict: "中关村高分日料Top3：菊乃井4.9分、鸟阵4.8分、将太无二4.7分",
+                  canonicalFacts: [
+                    { key: "shop_1", label: "第1名", value: "菊乃井日料 4.9分 人均480元" },
+                    { key: "shop_2", label: "第2名", value: "鸟阵烧鸟居酒屋 4.8分 人均198元" },
+                    { key: "shop_3", label: "第3名", value: "将太无二 4.7分 人均165元" },
+                  ],
+                }),
+              },
+            },
+          ],
+          usage: { prompt_tokens: 30, completion_tokens: 30, total_tokens: 60 },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const anchor = await buildSharedFactAnchor({
+      prompt: query,
+      provider: "ark",
+      baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
+      apiKey: "test-key",
+      fetchImpl: localRankingFetch,
+    });
+
+    expect(responsesCalled).toBe(1);
+    const placesTrace = anchor.liveDataSources.find((t) => t.kind === "places" && t.ok);
+    expect(placesTrace?.provider).toBe("ark_web_search");
+    expect(anchor.liveGroundingSnippet).toContain("菊乃井日料");
+    expect(anchor.liveGroundingSnippet).toContain("鸟阵烧鸟居酒屋");
+    expect(anchor.canonicalFacts.some((f) => f.value.includes("将太无二"))).toBe(true);
+  });
+
+  it("removes optical-glasses cnt clamp and equalizes media_gallery + alert_callout guidance across all 5 hardware prompts", () => {
+    expect(TURBO_WIRE_COMPACT_SCHEMA_HINT).not.toContain("眼镜HUD 1~4");
+    const allHws: HardwareScenarioId[] = [
+      "default",
+      "ai_glasses_rgb",
+      "android_xr_glasses",
+      "pico_os_6",
+      "smartphone",
+    ];
+    for (const hw of allHws) {
+      const pair = buildTurboPlanPrompt("中关村附近评分最好的日料店", hw);
+      expect(pair.system).toContain("media_gallery");
+      expect(pair.system).toContain("alert_callout");
+      if (hw === "ai_glasses_rgb" || hw === "android_xr_glasses") {
+        expect(pair.system).toContain("item_card_grid");
+        expect(pair.system).not.toContain("眼镜HUD 1~4");
+      }
+    }
   });
 });

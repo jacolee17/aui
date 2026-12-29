@@ -9,7 +9,10 @@ import {
   fetchLivePlaces,
   fetchLiveWeather,
 } from "@/lib/connectors/live-apis";
-import { extractKnownCities } from "@/lib/connectors/grounding";
+import {
+  extractKnownCities,
+  extractLocalPlaceCue,
+} from "@/lib/connectors/city-detect";
 import {
   extractImageSearchQuery,
   searchWebImages,
@@ -39,8 +42,11 @@ export {
 } from "@/lib/pipeline/fact-audit";
 
 export function promptWantsWebImages(prompt: string): boolean {
-  return /景点|打卡|旅游|旅行|行程|实拍|图片|图集|照片|画廊|咖啡|餐厅|美食|烤羊肉|菜谱|食材|穿搭|装修|酒店|民宿|风景|洱海|鼓浪屿|东京|京都|台北|大理|厦门|昆明|北京|上海|博物馆|商品|手机|耳机|汽车|露营|拍照|摄影/i.test(
-    prompt,
+  return (
+    Boolean(extractLocalPlaceCue(prompt).keyword) ||
+    /景点|打卡|旅游|旅行|行程|实拍|图片|图集|照片|画廊|咖啡|餐厅|美食|日料|寿司|居酒屋|火锅|烤肉|烧烤|探店|烤羊肉|菜谱|食材|穿搭|装修|酒店|民宿|风景|洱海|鼓浪屿|东京|京都|台北|大理|厦门|昆明|北京|上海|博物馆|商品|手机|耳机|汽车|露营|拍照|摄影/i.test(
+      prompt,
+    )
   );
 }
 
@@ -56,13 +62,14 @@ const AnchorLlmSchema = z.object({
       }),
     )
     .min(2)
-    .max(10),
+    .max(12),
 });
 
 /**
  * Generates a single authoritative fact baseline ONCE per prompt before fanning out
  * across multiple hardware platforms, guaranteeing identical dates, live API readings
- * (including multi-city comparisons like 昆明 vs 厦门), core numbers, and verified web images.
+ * (including multi-city comparisons like 昆明 vs 厦门 and local dining/venue rankings
+ * like 中关村日料店), core numbers, and verified web images.
  */
 export async function buildSharedFactAnchor(params: {
   prompt: string;
@@ -78,28 +85,32 @@ export async function buildSharedFactAnchor(params: {
   const prompt = params.prompt.trim();
   const targetCities = extractKnownCities(prompt, 3);
   const city = targetCities[0] ?? null;
+  const placeCue = extractLocalPlaceCue(prompt);
 
   const needsWeather =
     targetCities.length > 0 &&
     /天气|气温|下雨|带伞|穿衣|降雨|预报|旅行|行程|旅游|出行|出差|游玩|攻略|周末|安排|打卡|气候|暖和|冷|热|避寒|避暑|过冬|度假|还是|对比|weather|forecast/i.test(
       prompt,
     );
-  const placeMatch = prompt.match(
-    /(咖啡馆|咖啡|餐厅|美食|小吃|火锅|烤肉|民宿|酒店|景点|酒吧|书店|茶馆|夜市|拉面|寿司|博物馆|美术馆)/,
-  );
   const hasCommercialPlacesKey = Boolean(
     params.credentials?.amapKey?.trim() ||
       process.env.AMAP_WEB_KEY?.trim() ||
       params.credentials?.dianpingProxyUrl?.trim() ||
       process.env.DIANPING_PROXY_URL?.trim(),
   );
+  const needsLocalRankingWebSearch = Boolean(
+    placeCue.isLocalRanking &&
+      params.provider === "ark" &&
+      (params.apiKey || process.env.ARK_API_KEY),
+  );
   const needsPlaces =
     Boolean(city) &&
-    (Boolean(placeMatch) ||
+    !needsLocalRankingWebSearch &&
+    (Boolean(placeCue.keyword) ||
       (hasCommercialPlacesKey &&
         /旅行|行程|旅游|探店|打卡|路线|周边|附近|鼓浪屿/i.test(prompt)) ||
       /地图|导航|路线|探店|附近/i.test(prompt));
-  const placesKeyword = placeMatch?.[1] ?? "景点";
+  const placesKeyword = placeCue.keyword ?? "景点";
 
   let fxCur: string | null = null;
   if (/东京|京都|大阪|日本|日元|JPY/i.test(prompt)) fxCur = "JPY";
@@ -127,9 +138,77 @@ export async function buildSharedFactAnchor(params: {
   let imageTrace: LiveDataSourceTrace | null = null;
   const fetchedWeatherCities = new Set<string>();
   let imageLanePromise: Promise<void> | null = null;
+  let localRankingLanePromise: Promise<void> | null = null;
 
   if (params.provider === "ark" || !params.fetchImpl) {
     const factApiTasks: Array<Promise<void>> = [];
+
+    // Lane C: Parallel live local-POI / dining ranking web search at t=0 (e.g., "中关村附近评分最好的日料店")
+    if (needsLocalRankingWebSearch) {
+      const locationStr = [city, placeCue.district]
+        .filter((s, idx, arr) => Boolean(s) && arr.indexOf(s) === idx)
+        .join("");
+      const targetTopic = `${locationStr}${placeCue.keyword ?? ""}` || prompt.slice(0, 28);
+      localRankingLanePromise = (async () => {
+        const wsStart = Date.now();
+        try {
+          const ws = await callArkResponsesWebSearch({
+            input: `${targetTopic}评分最高Top4，每行1家严格按「1. 店名｜评分｜人均｜招牌菜｜地址/营业提示」输出，220字内。`,
+            systemInstructions:
+              "你是本地生活与美食探店检索员。务必先用 web_search 查询点评/携程/高德真实口碑，直接按要求输出 4 行真实高分门店，严禁编造。",
+            apiKey: params.apiKey,
+            baseUrl: params.baseUrl,
+            maxOutputTokens: 340,
+            timeoutMs: 11_000,
+            fetchImpl: params.fetchImpl,
+          });
+          if (ws.text.trim()) {
+            const rawLines = ws.text
+              .split(/\r?\n|(?=\s*\d+[.、]\s+)/)
+              .map((l) => l.replace(/\*\*/g, "").trim())
+              .filter((l) => /^\d+[.、]/.test(l))
+              .slice(0, 4);
+            const compact = ws.text.replace(/\s+/g, " ").trim().slice(0, 680);
+            sections.push(
+              `- 【真实探店榜单 · 火山方舟联网检索】检索「${targetTopic}」（基准 ${today.displayZh}）：${compact}`,
+            );
+            if (rawLines.length >= 2) {
+              rawLines.forEach((line, idx) => {
+                const cleanLine = line.replace(/^\d+[.、]\s*/, "").trim();
+                apiFacts.push({
+                  key: `live_local_top_${idx + 1}`,
+                  label: `${targetTopic} Top${idx + 1}`,
+                  value: cleanLine.slice(0, 120),
+                  source: "live_api",
+                });
+              });
+            } else {
+              apiFacts.push({
+                key: "live_local_ranking",
+                label: `${targetTopic}实测口碑榜`,
+                value: compact.slice(0, 180),
+                source: "live_api",
+              });
+            }
+            traces.push({
+              kind: "places",
+              provider: "ark_web_search",
+              providerLabel: "火山方舟联网探店榜单",
+              query: targetTopic,
+              latencyMs: Date.now() - wsStart,
+              summary: (rawLines[0] || compact).slice(0, 64),
+              ok: true,
+            });
+          }
+        } catch (err) {
+          console.warn(
+            `[AUI][fact-anchor] Ark local ranking web_search failed for "${targetTopic}": ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+      })();
+    }
 
     if (needsWeather && targetCities.length > 0) {
       targetCities.forEach((targetCity, cityIdx) => {
@@ -386,6 +465,21 @@ export async function buildSharedFactAnchor(params: {
         );
       }
     }
+
+    // Reap Lane C (local dining/venue ranking web search started at t=0) before Anchor LLM
+    if (localRankingLanePromise) {
+      let rankTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          localRankingLanePromise,
+          new Promise<void>((resolve) => {
+            rankTimer = setTimeout(resolve, 11_200);
+          }),
+        ]);
+      } finally {
+        if (rankTimer !== undefined) clearTimeout(rankTimer);
+      }
+    }
   }
 
   const liveGroundingSnippet =
@@ -395,7 +489,10 @@ export async function buildSharedFactAnchor(params: {
         )}`
       : "";
 
-  let coreVerdict = `基于 ${today.displayZh} 的共享事实基线，所有硬件端统一采用一致核心参数与结论。`;
+  const firstLocalTop = apiFacts.find((f) => f.key === "live_local_top_1");
+  let coreVerdict = firstLocalTop
+    ? `实测口碑首推：${firstLocalTop.value.slice(0, 36)}`
+    : `基于 ${today.displayZh} 的共享事实基线，所有硬件端统一采用一致核心参数与结论。`;
   let modelFacts: CanonicalFact[] = [];
 
   if (params.provider === "ark" && params.baseUrl) {
@@ -405,14 +502,14 @@ export async function buildSharedFactAnchor(params: {
         zodSchema: AnchorLlmSchema,
         preferJsonObject: true,
         compactSchemaHint: `{
-  "coreVerdict": "24字内统一核心结论（跨5硬件严格保持一致）",
+  "coreVerdict": "28字内统一核心结论（跨5硬件严格保持一致）",
   "canonicalFacts": [
     {"key": "snake_key", "label": "指标名", "value": "精确数值或明确判定", "unit": "可选单位"}
   ]
 }`,
         prompt: {
-          system: `你是 AUI 跨硬件「权威事实锚点校验器」。极速锁定本任务的统一事实基线（日期、核心结论、3~8 条易产生分歧的关键数值/地点/口径），确保 5 个硬件端数值与事实 100% 一致。
-- 若提供实时 API 实测值（包括多城市对比），必须全部原样沿用，严禁遗漏或冲突；
+          system: `你是 AUI 跨硬件「权威事实锚点校验器」。极速锁定本任务的统一事实基线（日期、核心结论、4~8 条关键实测数据/地点/口径），确保 5 个硬件端数值与事实 100% 一致。
+- 若提供实时 API 实测值（包括多城市天气对比或探店口碑榜 Top 3~4 门店），必须全部原样沿用，把每家上榜门店的店名、评分、人均、招牌菜与地址/营业提示逐条写入 \`canonicalFacts\`，严禁遗漏或编造冲突店名；
 - 当前真实日期为 **${today.displayZh}**，严禁输出 2024/2025 过时年份。`,
           user: `当前日期：${today.displayZh}\n用户需求：${prompt}${liveGroundingSnippet}\n请直接输出紧凑合法的 JSON 权威事实基线。`,
         },
@@ -421,8 +518,8 @@ export async function buildSharedFactAnchor(params: {
           thinkingMode: "disabled",
           temperature: 0.1,
         },
-        maxTokens: 560,
-        timeoutMs: 10_000,
+        maxTokens: 600,
+        timeoutMs: 12_000,
         baseUrl: params.baseUrl,
         apiKey: params.apiKey,
         fetchImpl: params.fetchImpl,
@@ -432,8 +529,12 @@ export async function buildSharedFactAnchor(params: {
         ...f,
         source: "model_anchor" as const,
       }));
-    } catch {
-      // Fall back to API facts only without blocking multi-hardware run
+    } catch (err) {
+      console.warn(
+        `[AUI][fact-anchor] Anchor LLM fallback to API facts: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
     }
   }
 

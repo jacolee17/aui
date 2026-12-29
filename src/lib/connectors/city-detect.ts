@@ -59,16 +59,140 @@ const KNOWN_CITY_ALIASES: Array<{ token: string; canonical: string }> = [
   { token: "Lhasa", canonical: "拉萨" },
 ];
 
+const DISTRICT_TO_CITY_ALIASES: Array<{ token: string; canonical: string }> = [
+  // 北京商圈与地标
+  { token: "中关村", canonical: "北京" },
+  { token: "五道口", canonical: "北京" },
+  { token: "三里屯", canonical: "北京" },
+  { token: "国贸", canonical: "北京" },
+  { token: "望京", canonical: "北京" },
+  { token: "海淀黄庄", canonical: "北京" },
+  { token: "苏州街", canonical: "北京" },
+  { token: "西单", canonical: "北京" },
+  { token: "王府井", canonical: "北京" },
+  { token: "南锣鼓巷", canonical: "北京" },
+  { token: "后海", canonical: "北京" },
+  { token: "什刹海", canonical: "北京" },
+  { token: "颐和园", canonical: "北京" },
+  { token: "故宫", canonical: "北京" },
+  { token: "天安门", canonical: "北京" },
+  { token: "海淀", canonical: "北京" },
+  { token: "朝阳区", canonical: "北京" },
+  // 上海商圈与地标
+  { token: "陆家嘴", canonical: "上海" },
+  { token: "静安寺", canonical: "上海" },
+  { token: "新天地", canonical: "上海" },
+  { token: "外滩", canonical: "上海" },
+  { token: "徐家汇", canonical: "上海" },
+  { token: "淮海路", canonical: "上海" },
+  { token: "武康路", canonical: "上海" },
+  { token: "安福路", canonical: "上海" },
+  { token: "南京西路", canonical: "上海" },
+  // 深圳 / 广州 / 杭州 / 成都 / 重庆 / 厦门 / 大理 / 昆明 / 台北 / 东京
+  { token: "南山科技园", canonical: "深圳" },
+  { token: "科技园", canonical: "深圳" },
+  { token: "海岸城", canonical: "深圳" },
+  { token: "蛇口", canonical: "深圳" },
+  { token: "福田", canonical: "深圳" },
+  { token: "华强北", canonical: "深圳" },
+  { token: "珠江新城", canonical: "广州" },
+  { token: "天河", canonical: "广州" },
+  { token: "北京路", canonical: "广州" },
+  { token: "太古汇", canonical: "广州" },
+  { token: "西湖", canonical: "杭州" },
+  { token: "武林广场", canonical: "杭州" },
+  { token: "湖滨", canonical: "杭州" },
+  { token: "钱江新城", canonical: "杭州" },
+  { token: "太古里", canonical: "成都" },
+  { token: "春熙路", canonical: "成都" },
+  { token: "宽窄巷子", canonical: "成都" },
+  { token: "锦里", canonical: "成都" },
+  { token: "解放碑", canonical: "重庆" },
+  { token: "洪崖洞", canonical: "重庆" },
+  { token: "观音桥", canonical: "重庆" },
+  { token: "鼓浪屿", canonical: "厦门" },
+  { token: "曾厝垵", canonical: "厦门" },
+  { token: "沙坡尾", canonical: "厦门" },
+  { token: "洱海", canonical: "大理" },
+  { token: "喜洲", canonical: "大理" },
+  { token: "双廊", canonical: "大理" },
+  { token: "滇池", canonical: "昆明" },
+  { token: "翠湖", canonical: "昆明" },
+  { token: "信义区", canonical: "台北" },
+  { token: "西门町", canonical: "台北" },
+  { token: "大安区", canonical: "台北" },
+  { token: "永康街", canonical: "台北" },
+  { token: "新宿", canonical: "东京" },
+  { token: "涩谷", canonical: "东京" },
+  { token: "银座", canonical: "东京" },
+  { token: "表参道", canonical: "东京" },
+  { token: "秋叶原", canonical: "东京" },
+  { token: "浅草", canonical: "东京" },
+  { token: "新街口", canonical: "南京" },
+  { token: "夫子庙", canonical: "南京" },
+  { token: "光谷", canonical: "武汉" },
+  { token: "楚河汉街", canonical: "武汉" },
+  { token: "大唐不夜城", canonical: "西安" },
+  { token: "回民街", canonical: "西安" },
+  { token: "五一广场", canonical: "长沙" },
+  { token: "平江路", canonical: "苏州" },
+];
+
+const LOCAL_PLACE_CATEGORY_RE =
+  /(日料店|日本料理|日料|寿司|刺身|居酒屋|烧鸟|拉面|寿喜烧|omakase|咖啡馆|咖啡店|咖啡|餐厅|饭店|餐馆|美食|小吃|火锅|烤肉|烧烤|烤鸭|粤菜|早茶|茶餐厅|川菜|湘菜|本帮菜|江浙菜|东北菜|西北菜|云南菜|潮汕牛肉|西餐|法餐|意餐|牛排|汉堡|披萨|面馆|米粉|甜品|奶茶|面包店|烘焙|酒吧|清吧|酒馆|bistro|茶馆|夜市|民宿|酒店|景点|博物馆|美术馆|书店|商场|温泉|洗浴)/i;
+
+const LOCAL_RANKING_SIGNAL_RE =
+  /附近|周边|评分|最好|高分|必吃|必去|推荐|探店|榜单|排行|口碑|大众点评|好吃|好玩|打卡|哪家|top\s*\d*/i;
+
 /**
- * Extracts all known cities mentioned in `text`, ordered by their first appearance
- * position (so "昆明还是厦门" yields ["昆明", "厦门"] instead of dropping 昆明).
+ * Extracts a specific commercial district / landmark mentioned in `text` (e.g. "中关村").
+ */
+export function extractDistrictOrLandmark(text: string): string | null {
+  const lower = text.toLowerCase();
+  let best: { token: string; index: number } | null = null;
+  for (const entry of DISTRICT_TO_CITY_ALIASES) {
+    const idx = lower.indexOf(entry.token.toLowerCase());
+    if (idx === -1) continue;
+    if (!best || idx < best.index) {
+      best = { token: entry.token, index: idx };
+    }
+  }
+  return best?.token ?? null;
+}
+
+/**
+ * Extracts local dining / venue category keyword and detects whether the prompt
+ * is asking for a local venue ranking / recommendation (e.g. "中关村附近评分最好的日料店").
+ */
+export function extractLocalPlaceCue(text: string): {
+  keyword: string | null;
+  district: string | null;
+  isLocalRanking: boolean;
+} {
+  const m = text.match(LOCAL_PLACE_CATEGORY_RE);
+  const keyword = m?.[1] ?? null;
+  const district = extractDistrictOrLandmark(text);
+  const hasRankingSignal = LOCAL_RANKING_SIGNAL_RE.test(text);
+  const hasLocationCue =
+    Boolean(district) || extractKnownCities(text, 1).length > 0;
+  const isLocalRanking = Boolean(
+    hasLocationCue &&
+      (keyword ? hasRankingSignal || Boolean(district) : false),
+  );
+  return { keyword, district, isLocalRanking };
+}
+
+/**
+ * Extracts all known cities mentioned in `text` (including hot commercial districts
+ * mapped to their parent city, e.g. "中关村" -> "北京"), ordered by first appearance
+ * position (so "昆明还是厦门" yields ["昆明", "厦门"]).
  */
 export function extractKnownCities(text: string, maxCities = 4): string[] {
   const lower = text.toLowerCase();
   const hits: Array<{ canonical: string; index: number }> = [];
   const seen = new Set<string>();
 
-  for (const entry of KNOWN_CITY_ALIASES) {
+  for (const entry of [...KNOWN_CITY_ALIASES, ...DISTRICT_TO_CITY_ALIASES]) {
     const idx = lower.indexOf(entry.token.toLowerCase());
     if (idx === -1) continue;
     const existing = hits.find((h) => h.canonical === entry.canonical);
