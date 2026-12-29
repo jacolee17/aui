@@ -206,12 +206,114 @@ function groupSlotsIntoRows(slots: LayoutSlot[]): LayoutSlot[][] {
   return rows;
 }
 
+const TIER_SORT_ORDER: Record<PriorityTier, number> = {
+  P1: 0,
+  P2: 1,
+  P3: 2,
+};
+
+/**
+ * Single source of truth for P1 / P2 / P3 priority tier classification,
+ * shared by BOTH `enforceUniversalPriorityLayout` (sort order) and `computeWidgetPriorityMap` (UI badges)
+ * so P3 can NEVER sort ahead of P2, and P2 can NEVER sort ahead of P1.
+ */
+export function classifyWidgetPriorityTier(
+  widget: WidgetSpec,
+  sectionRole: LayoutPlanResult["sections"][number]["role"],
+  slotEmphasis: LayoutSlot["emphasis"] = "normal",
+): { tier: PriorityTier; reason: string } {
+  if (
+    widget.componentType === "header_summary" ||
+    widget.componentType === "alert_callout" ||
+    widget.componentType === "kpi_metric_row" ||
+    widget.componentType === "gauge_activity_ring" ||
+    (widget.priority === "primary" && slotEmphasis === "hero")
+  ) {
+    return {
+      tier: "P1",
+      reason:
+        widget.componentType === "alert_callout"
+          ? "关键风险 / 核心判定前置"
+          : widget.componentType === "kpi_metric_row" ||
+              widget.componentType === "gauge_activity_ring"
+            ? "一眼直达量化指标"
+            : widget.componentType === "header_summary"
+              ? "任务锚点与结论标题"
+              : "主工作区 Hero 核心模块",
+    };
+  }
+
+  if (
+    widget.componentType === "action_bar" ||
+    widget.componentType === "disclosure_sheet" ||
+    sectionRole === "footer_actions"
+  ) {
+    return {
+      tier: "P3",
+      reason:
+        widget.componentType === "action_bar"
+          ? "底部快捷操作 / 导出"
+          : "渐进披露明细（按需展开）",
+    };
+  }
+
+  // Supporting checklist in secondary_insights is P3; active controls/navigation are P2
+  if (
+    widget.componentType === "checklist_panel" &&
+    widget.priority === "supporting" &&
+    sectionRole !== "controls"
+  ) {
+    return {
+      tier: "P3",
+      reason: "辅助备查清单（低优先级）",
+    };
+  }
+
+  if (
+    widget.interactionRole === "input" ||
+    widget.interactionRole === "navigation" ||
+    sectionRole === "controls"
+  ) {
+    return {
+      tier: "P2",
+      reason: "核心决策控参 / 视图切换",
+    };
+  }
+
+  const isCoreVisualOrDataView =
+    widget.componentType === "timeline_schedule" ||
+    widget.componentType === "comparison_table" ||
+    widget.componentType === "bar_line_chart" ||
+    widget.componentType === "donut_breakdown_chart" ||
+    widget.componentType === "map_route_placeholder" ||
+    widget.componentType === "calendar_agenda" ||
+    widget.componentType === "item_card_grid" ||
+    widget.componentType === "media_gallery";
+
+  if (isCoreVisualOrDataView || widget.priority !== "supporting") {
+    return {
+      tier: "P2",
+      reason:
+        widget.componentType === "media_gallery"
+          ? "实景视觉参考视图"
+          : "主工作区核心数据 / 对比视图",
+    };
+  }
+
+  return {
+    tier: "P3",
+    reason: "辅助说明 / 备查参考",
+  };
+}
+
 /**
  * Enforces deterministic information & widget priority ordering across ALL 5 hardware platforms:
- * - Optical HUD (`ai_glasses_rgb`, `android_xr_glasses`): strict single-column priority stack.
- * - Smartphone (`smartphone`): canonical section role order + single-column priority sort.
+ * - Strict tier monotonicity: P1 always precedes P2, and P2 always precedes P3.
+ * - Optical HUD (`ai_glasses_rgb`, `android_xr_glasses`): single-column stack sorted by `(tierOrder, contextualScore)`.
+ * - Smartphone (`smartphone`): canonical section role order + single-column strict `(tierOrder, contextualScore)` sort.
  * - Desktop (`default`) & PICO OS 6 (`pico_os_6`): canonical section role order (`header -> controls -> primary_workspace -> secondary_insights -> footer_actions`),
- *   hard invariants (`header_summary` pinned top, `action_bar` pinned bottom), and row-preserving vertical priority sorting so 12-col pairings never shatter.
+ *   hard invariants (`header_summary` pinned top, `action_bar` pinned bottom, standalone P3 demoted below P2),
+ *   and row-preserving vertical priority sorting so 12-col pairings never shatter.
  */
 export function enforceUniversalPriorityLayout(
   intent: IntentResult,
@@ -222,25 +324,32 @@ export function enforceUniversalPriorityLayout(
   const quadrant = intent.quadrantAssessment.quadrant;
   const widgetMap = new Map(widgetPlan.widgets.map((w) => [w.id, w]));
 
-  // 1. Optical HUDs: single flattened priority-sorted column
+  // 1. Optical HUDs: single flattened strictly tier-monotonic priority-sorted column (P1 -> P2 -> P3)
   if (isOpticalHudHardware(hardware)) {
-    const allSlots = layoutPlan.sections.flatMap((s) => s.slots);
+    const allSlots = layoutPlan.sections.flatMap((s) =>
+      s.slots.map((slot) => ({ slot, role: s.role })),
+    );
     const seen = new Set<string>();
-    const uniqueSlots = allSlots.filter((s) => {
-      if (!widgetMap.has(s.widgetId) || seen.has(s.widgetId)) return false;
-      seen.add(s.widgetId);
+    const uniqueSlots = allSlots.filter(({ slot }) => {
+      if (!widgetMap.has(slot.widgetId) || seen.has(slot.widgetId)) return false;
+      seen.add(slot.widgetId);
       return true;
     });
     const sortedSlots = uniqueSlots
-      .map((slot, idx) => {
+      .map(({ slot, role }, idx) => {
         const w = widgetMap.get(slot.widgetId)!;
+        const { tier } = classifyWidgetPriorityTier(w, role, slot.emphasis);
         return {
           slot,
           idx,
+          tierOrder: TIER_SORT_ORDER[tier],
           score: getContextualWidgetPriorityScore(w, quadrant, hardware),
         };
       })
-      .sort((a, b) => a.score - b.score || a.idx - b.idx)
+      .sort(
+        (a, b) =>
+          a.tierOrder - b.tierOrder || a.score - b.score || a.idx - b.idx,
+      )
       .map(({ slot }) => ({ ...slot, colSpan: 12 }));
 
     return {
@@ -265,9 +374,11 @@ export function enforceUniversalPriorityLayout(
     };
   }
 
-  // 2. Desktop / PICO OS 6 / Smartphone: enforce macro section role order + invariants + row-safe vertical sort
+  // 2. Desktop / PICO OS 6 / Smartphone: enforce macro section role order + invariants + tier-monotonic row sort
+  const isSmartphone = hardware === "smartphone";
   let headerSummarySlot: LayoutSlot | null = null;
   const footerActionSlots: LayoutSlot[] = [];
+  const demotedP3Slots: LayoutSlot[] = [];
 
   const cleanedSections = layoutPlan.sections
     .map((sec, origIdx) => {
@@ -294,6 +405,35 @@ export function enforceUniversalPriorityLayout(
         }
         remaining.push(slot);
       }
+
+      // Demote pure-P3 rows out of header/controls/primary_workspace so P3 never precedes P2
+      if (
+        sec.role === "header" ||
+        sec.role === "controls" ||
+        sec.role === "primary_workspace"
+      ) {
+        const norm = isSmartphone
+          ? remaining.map((s) => ({ ...s, colSpan: 12 }))
+          : remaining;
+        const kept: LayoutSlot[] = [];
+        for (const row of groupSlotsIntoRows(norm)) {
+          const allP3 = row.every((slot) => {
+            const w = widgetMap.get(slot.widgetId);
+            if (!w) return false;
+            return (
+              classifyWidgetPriorityTier(w, sec.role, slot.emphasis).tier ===
+              "P3"
+            );
+          });
+          if (allP3) {
+            demotedP3Slots.push(...row);
+          } else {
+            kept.push(...row);
+          }
+        }
+        return { sec, origIdx, remaining: kept };
+      }
+
       return { sec, origIdx, remaining };
     })
     .filter((entry) => entry.remaining.length > 0);
@@ -314,6 +454,31 @@ export function enforceUniversalPriorityLayout(
         },
         origIdx: -1,
         remaining: [headerSummarySlot],
+      });
+    }
+  }
+
+  // Re-attach demoted pure-P3 slots into secondary_insights (strictly below primary_workspace P2)
+  if (demotedP3Slots.length > 0) {
+    const existingSecondary = cleanedSections.find(
+      (e) => e.sec.role === "secondary_insights",
+    );
+    if (existingSecondary) {
+      existingSecondary.remaining = [
+        ...existingSecondary.remaining,
+        ...demotedP3Slots,
+      ];
+    } else {
+      cleanedSections.push({
+        sec: {
+          id: "sec_auto_secondary",
+          title: "辅助参考（P3）",
+          role: "secondary_insights",
+          layoutType: "stack",
+          slots: [],
+        },
+        origIdx: 998,
+        remaining: demotedP3Slots,
       });
     }
   }
@@ -350,25 +515,37 @@ export function enforceUniversalPriorityLayout(
     return ra - rb || a.origIdx - b.origIdx;
   });
 
-  // Within each section, group slots into intact 12-col rows and sort rows vertically by best priority score
-  const isSmartphone = hardware === "smartphone";
+  // Within each section, group slots into intact 12-col rows and sort rows vertically by `(bestTierOrder, bestScore)`
   const sortedSections = cleanedSections.map(({ sec, remaining }) => {
     const normalizedSlots = isSmartphone
       ? remaining.map((slot) => ({ ...slot, colSpan: 12 }))
       : remaining;
     const rows = groupSlotsIntoRows(normalizedSlots);
     const rankedRows = rows.map((row, rowIdx) => {
+      const tierOrders = row.map((slot) => {
+        const w = widgetMap.get(slot.widgetId);
+        if (!w) return 2;
+        return TIER_SORT_ORDER[
+          classifyWidgetPriorityTier(w, sec.role, slot.emphasis).tier
+        ];
+      });
       const scores = row.map((slot) => {
         const w = widgetMap.get(slot.widgetId);
         return w
           ? getContextualWidgetPriorityScore(w, quadrant, hardware)
           : 500;
       });
+      const bestTierOrder = Math.min(...tierOrders);
       const bestScore = Math.min(...scores);
-      return { row, rowIdx, bestScore };
+      return { row, rowIdx, bestTierOrder, bestScore };
     });
 
-    rankedRows.sort((a, b) => a.bestScore - b.bestScore || a.rowIdx - b.rowIdx);
+    rankedRows.sort(
+      (a, b) =>
+        a.bestTierOrder - b.bestTierOrder ||
+        a.bestScore - b.bestScore ||
+        a.rowIdx - b.rowIdx,
+    );
 
     return {
       ...sec,
@@ -403,60 +580,11 @@ export function computeWidgetPriorityMap(
       const w = widgetMap.get(slot.widgetId);
       if (!w || result[w.id]) continue;
       const score = getContextualWidgetPriorityScore(w, quadrant, hardware);
-
-      let tier: PriorityTier = "P2";
-      let reason = "主交互 / 核心视图";
-      const isCorePrimaryView =
-        sec.role === "primary_workspace" &&
-        (w.componentType === "timeline_schedule" ||
-          w.componentType === "comparison_table" ||
-          w.componentType === "bar_line_chart" ||
-          w.componentType === "donut_breakdown_chart" ||
-          w.componentType === "map_route_placeholder" ||
-          w.componentType === "calendar_agenda" ||
-          w.componentType === "item_card_grid");
-
-      if (
-        w.componentType === "header_summary" ||
-        w.componentType === "alert_callout" ||
-        w.componentType === "kpi_metric_row" ||
-        w.componentType === "gauge_activity_ring" ||
-        (w.priority === "primary" && slot.emphasis === "hero")
-      ) {
-        tier = "P1";
-        reason =
-          w.componentType === "alert_callout"
-            ? "关键风险 / 核心判定前置"
-            : w.componentType === "kpi_metric_row" ||
-                w.componentType === "gauge_activity_ring"
-              ? "一眼直达量化指标"
-              : w.componentType === "header_summary"
-                ? "任务锚点与结论标题"
-                : "主工作区 Hero 核心模块";
-      } else if (
-        w.componentType === "action_bar" ||
-        w.componentType === "disclosure_sheet" ||
-        sec.role === "footer_actions"
-      ) {
-        tier = "P3";
-        reason =
-          w.componentType === "action_bar"
-            ? "底部快捷操作 / 导出"
-            : "渐进披露明细（按需展开）";
-      } else if (
-        w.interactionRole === "input" ||
-        w.interactionRole === "navigation" ||
-        sec.role === "controls"
-      ) {
-        tier = "P2";
-        reason = "核心决策控参 / 视图切换";
-      } else if (isCorePrimaryView || w.priority !== "supporting") {
-        tier = "P2";
-        reason = "主工作区核心数据 / 对比视图";
-      } else {
-        tier = "P3";
-        reason = "辅助说明 / 备查参考";
-      }
+      const { tier, reason } = classifyWidgetPriorityTier(
+        w,
+        sec.role,
+        slot.emphasis,
+      );
 
       result[w.id] = {
         widgetId: w.id,
@@ -470,6 +598,80 @@ export function computeWidgetPriorityMap(
   }
 
   return result;
+}
+
+/**
+ * Filters out all P3 widgets from the Live UI canvas (showing only P1 & P2)
+ * and automatically reflows surviving 12-col rows so removing a P3 sibling
+ * never leaves an awkward blank column gap.
+ */
+export function filterVisiblePrioritySections(
+  sections: LayoutPlanResult["sections"],
+  priorityMap: Record<string, WidgetPriorityMeta>,
+  isSingleColumn: boolean,
+): {
+  visibleSections: LayoutPlanResult["sections"];
+  hiddenP3Count: number;
+} {
+  let hiddenP3Count = 0;
+  const visibleSections: LayoutPlanResult["sections"] = [];
+
+  for (const sec of sections) {
+    const rows = isSingleColumn
+      ? sec.slots.map((s) => [s])
+      : groupSlotsIntoRows(sec.slots);
+    const nextSlots: LayoutSlot[] = [];
+
+    for (const row of rows) {
+      const kept = row.filter((slot) => {
+        const isP3 = priorityMap[slot.widgetId]?.tier === "P3";
+        if (isP3) {
+          hiddenP3Count += 1;
+          return false;
+        }
+        return true;
+      });
+      if (kept.length === 0) continue;
+
+      if (isSingleColumn) {
+        nextSlots.push(...kept);
+      } else if (kept.length === row.length) {
+        nextSlots.push(...kept);
+      } else if (kept.length === 1) {
+        // Lone surviving sibling expands cleanly to full 12 columns
+        nextSlots.push({ ...kept[0], colSpan: 12 });
+      } else {
+        // Proportionally scale surviving siblings so the row sums cleanly to 12 columns
+        const totalSpan = kept.reduce(
+          (acc, s) => acc + Math.max(1, s.colSpan),
+          0,
+        );
+        let assigned = 0;
+        kept.forEach((slot, idx) => {
+          const span =
+            idx === kept.length - 1
+              ? Math.max(1, 12 - assigned)
+              : Math.max(1, Math.round((slot.colSpan / totalSpan) * 12));
+          assigned += span;
+          nextSlots.push({ ...slot, colSpan: span });
+        });
+      }
+    }
+
+    if (nextSlots.length > 0) {
+      visibleSections.push({
+        ...sec,
+        slots: nextSlots,
+      });
+    }
+  }
+
+  // Defensive safeguard: never return an empty canvas if every slot were somehow P3
+  if (visibleSections.length === 0 && sections.length > 0) {
+    return { visibleSections: sections, hiddenP3Count: 0 };
+  }
+
+  return { visibleSections, hiddenP3Count };
 }
 
 function extractRequiredInfoTokens(intent: IntentResult): string[] {

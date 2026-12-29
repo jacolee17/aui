@@ -16,6 +16,7 @@ import { extractLayoutFactQueries } from "@/lib/pipeline/fact-check-agent";
 import {
   computeWidgetPriorityMap,
   enforceUniversalPriorityLayout,
+  filterVisiblePrioritySections,
   sortWidgetPayloadByPriority,
 } from "@/lib/pipeline/priority-engine";
 import {
@@ -670,5 +671,88 @@ describe("v0.5 — 5-Platform Deterministic Priority Engine & Right-Track Web Fa
     const serialized = JSON.stringify(fallbackTrack.widgetData);
     expect(serialized).toContain("厦门");
     expect(serialized).toContain("12~17°C");
+  });
+
+  it("guarantees P3 NEVER precedes P2 on any hardware platform and omits P3 from visible Live UI sections with clean 12-col reflow", () => {
+    const bp = buildWaveBlueprint("wave_q2_dali");
+    // Construct a glasses HUD layout where a P3 supporting disclosure/brief was mistakenly placed ABOVE P2 controls & timeline
+    const glassesIntent = structuredClone(bp.intent);
+    glassesIntent.hardwareAdaptation.hardware = "ai_glasses_rgb";
+    const mixedWp = {
+      ...bp.widgetPlan,
+      widgets: [
+        { ...bp.widgetPlan.widgets[0], id: "w_h", componentType: "header_summary" as const, priority: "primary" as const, interactionRole: "display" as const },
+        { ...bp.widgetPlan.widgets[0], id: "w_p3_disc", componentType: "disclosure_sheet" as const, priority: "supporting" as const, interactionRole: "display" as const },
+        { ...bp.widgetPlan.widgets[0], id: "w_p3_brief", componentType: "markdown_brief" as const, priority: "supporting" as const, interactionRole: "display" as const },
+        { ...bp.widgetPlan.widgets[0], id: "w_p2_ctrl", componentType: "stepper_toggle_group" as const, priority: "supporting" as const, interactionRole: "input" as const },
+        { ...bp.widgetPlan.widgets[0], id: "w_p2_gallery", componentType: "media_gallery" as const, priority: "supporting" as const, interactionRole: "display" as const },
+        { ...bp.widgetPlan.widgets[0], id: "w_p1_kpi", componentType: "kpi_metric_row" as const, priority: "primary" as const, interactionRole: "display" as const },
+      ],
+    };
+    const scrambledHud: LayoutPlanResult = {
+      ...bp.layoutPlan,
+      sections: [
+        {
+          id: "sec_hud",
+          title: "HUD",
+          role: "primary_workspace",
+          layoutType: "stack",
+          slots: [
+            { widgetId: "w_p3_disc", colSpan: 12, rowSpan: 1, minHeight: "sm", emphasis: "subtle", notes: "" },
+            { widgetId: "w_p3_brief", colSpan: 12, rowSpan: 1, minHeight: "sm", emphasis: "subtle", notes: "" },
+            { widgetId: "w_p2_gallery", colSpan: 12, rowSpan: 1, minHeight: "md", emphasis: "normal", notes: "" },
+            { widgetId: "w_p2_ctrl", colSpan: 12, rowSpan: 1, minHeight: "sm", emphasis: "normal", notes: "" },
+            { widgetId: "w_p1_kpi", colSpan: 12, rowSpan: 1, minHeight: "sm", emphasis: "hero", notes: "" },
+            { widgetId: "w_h", colSpan: 12, rowSpan: 1, minHeight: "sm", emphasis: "normal", notes: "" },
+          ],
+        },
+      ],
+    };
+
+    const sortedHud = enforceUniversalPriorityLayout(glassesIntent, mixedWp, scrambledHud);
+    const prioMap = computeWidgetPriorityMap(glassesIntent, mixedWp, sortedHud);
+    const tierSeq = sortedHud.sections[0].slots.map((s) => prioMap[s.widgetId].tier);
+
+    // Strictly monotonic: P1... -> P2... -> P3... (no P3 ever before P2!)
+    const rankNum = (t: string) => (t === "P1" ? 1 : t === "P2" ? 2 : 3);
+    for (let i = 1; i < tierSeq.length; i += 1) {
+      expect(rankNum(tierSeq[i])).toBeGreaterThanOrEqual(rankNum(tierSeq[i - 1]));
+    }
+    expect(prioMap.w_p2_gallery.tier).toBe("P2");
+    expect(prioMap.w_p3_disc.tier).toBe("P3");
+    expect(prioMap.w_p3_brief.tier).toBe("P3");
+
+    // Live UI filtering removes ALL P3 slots cleanly
+    const { visibleSections, hiddenP3Count } = filterVisiblePrioritySections(
+      sortedHud.sections,
+      prioMap,
+      true,
+    );
+    expect(hiddenP3Count).toBe(2);
+    const visibleTiers = visibleSections
+      .flatMap((s) => s.slots)
+      .map((s) => prioMap[s.widgetId].tier);
+    expect(visibleTiers).not.toContain("P3");
+
+    // Desktop 12-col reflow: a 7+5 row whose 5-col sibling is P3 expands the surviving P2 sibling cleanly to colSpan 12!
+    const desktopRowReflow = filterVisiblePrioritySections(
+      [
+        {
+          id: "sec_pair",
+          title: "配对测试",
+          role: "primary_workspace",
+          layoutType: "grid",
+          slots: [
+            { widgetId: "w_p2_ctrl", colSpan: 7, rowSpan: 1, minHeight: "md", emphasis: "normal", notes: "" },
+            { widgetId: "w_p3_brief", colSpan: 5, rowSpan: 1, minHeight: "md", emphasis: "subtle", notes: "" },
+          ],
+        },
+      ],
+      prioMap,
+      false,
+    );
+    expect(desktopRowReflow.hiddenP3Count).toBe(1);
+    expect(desktopRowReflow.visibleSections[0].slots).toHaveLength(1);
+    expect(desktopRowReflow.visibleSections[0].slots[0].colSpan).toBe(12);
   });
 });

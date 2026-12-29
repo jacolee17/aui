@@ -77,7 +77,10 @@ import {
   type PreviewDeviceMode,
 } from "@/lib/catalog/hardware";
 import { QUADRANT_SHELLS } from "@/lib/catalog/quadrants";
-import { computeWidgetPriorityMap } from "@/lib/pipeline/priority-engine";
+import {
+  computeWidgetPriorityMap,
+  filterVisiblePrioritySections,
+} from "@/lib/pipeline/priority-engine";
 import {
   computeLiveWidgetDataWithMeta,
   parseStateMap,
@@ -3142,7 +3145,12 @@ export function LiveUiRenderer({
   const isSingleColumn =
     device === "mobile" || isOpticalHud || isInlineCard;
 
-  const sections = blueprint.layoutPlan.sections;
+  const { visibleSections: sections, hiddenP3Count } =
+    filterVisiblePrioritySections(
+      blueprint.layoutPlan.sections,
+      priorityMap,
+      isSingleColumn,
+    );
   const hasLeadingHeader = sections[0]?.role === "header";
   const primarySectionIdx = sections.findIndex(
     (s) => s.role === "primary_workspace",
@@ -3225,6 +3233,15 @@ export function LiveUiRenderer({
                 ? `左轨: dynamic_js 回退 (${computeOutcome.error.slice(0, 24)})`
                 : `左轨: ${blueprint.dataTrack.engine}`}
           </span>
+          {hiddenP3Count > 0 ? (
+            <span
+              id="live-hidden-p3-badge"
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-white px-2 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]"
+              title="按优先级策略仅展示 P1/P2 核心控件，低优先级 P3 辅助控件已隐藏"
+            >
+              仅展 P1/P2 · 已隐藏 {hiddenP3Count} 个 P3
+            </span>
+          ) : null}
           {blueprint.factVerification ? (
             <span
               id="live-fact-verification-badge"
