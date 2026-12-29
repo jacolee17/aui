@@ -26,6 +26,7 @@ import type {
   PipelineRunRequestInput,
   PipelineStreamEvent,
   PromptPair,
+  PrunedWidgetNotice,
   PublicStudioConfig,
   ReasoningEffort,
   ResolvedProvider,
@@ -73,6 +74,8 @@ import {
 import { buildMarkdownSpec } from "./markdown-spec";
 import {
   enforceUniversalPriorityLayout,
+  pruneP3WidgetPlanOnly,
+  pruneP3WidgetsBeforeDownstream,
   sortWidgetPayloadByPriority,
 } from "./priority-engine";
 import { validatePipelineIntegrity } from "./validator";
@@ -700,6 +703,7 @@ export async function runPipelineStream(
   let dataTrack!: DataTrackPayload;
   let polish!: ThemePolish;
   let customSlot: CustomSlotPayload | undefined;
+  let prunedP3Widgets: PrunedWidgetNotice[] = [];
   let dataTrackTelemetry: StageTelemetry | undefined;
   let polishTelemetry: StageTelemetry | undefined;
   let customSlotTelemetry: StageTelemetry | undefined;
@@ -1452,10 +1456,18 @@ export async function runPipelineStream(
         fetchImpl: options.fetchImpl,
       });
       let hydrated = hydrateTurboWire(turboRes.data, hardwareScenario, req.prompt);
+      let pruned = pruneP3WidgetsBeforeDownstream(
+        hydrated.intent,
+        hydrated.widgetPlan,
+        hydrated.layoutPlan,
+      );
       intent = hydrated.intent;
-      widgetPlan = hydrated.widgetPlan;
-      layoutPlan = hydrated.layoutPlan;
-      integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan);
+      widgetPlan = pruned.widgetPlan;
+      layoutPlan = pruned.layoutPlan;
+      prunedP3Widgets = pruned.prunedWidgets;
+      integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan, {
+        prunedP3Count: prunedP3Widgets.length,
+      });
 
       // Self-healing: escalate to minimal thinking ONLY if hard integrity errors occurred
       if (!integrity.valid && adaptiveThinking) {
@@ -1492,10 +1504,18 @@ export async function runPipelineStream(
           },
         };
         hydrated = hydrateTurboWire(turboRes.data, hardwareScenario, req.prompt);
+        pruned = pruneP3WidgetsBeforeDownstream(
+          hydrated.intent,
+          hydrated.widgetPlan,
+          hydrated.layoutPlan,
+        );
         intent = hydrated.intent;
-        widgetPlan = hydrated.widgetPlan;
-        layoutPlan = hydrated.layoutPlan;
-        integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan);
+        widgetPlan = pruned.widgetPlan;
+        layoutPlan = pruned.layoutPlan;
+        prunedP3Widgets = pruned.prunedWidgets;
+        integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan, {
+          prunedP3Count: prunedP3Widgets.length,
+        });
       }
 
       telemetryMap.intent = {
@@ -1680,13 +1700,22 @@ export async function runPipelineStream(
           apiKey: options.apiKey,
           fetchImpl: options.fetchImpl,
         });
-        widgetPlan = mergedRes.data.widgetPlan;
-        layoutPlan = enforceUniversalPriorityLayout(
+        const sortedMergedLayout = enforceUniversalPriorityLayout(
           intent,
-          widgetPlan,
+          mergedRes.data.widgetPlan,
           mergedRes.data.layoutPlan,
         );
-        integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan);
+        let prunedMerged = pruneP3WidgetsBeforeDownstream(
+          intent,
+          mergedRes.data.widgetPlan,
+          sortedMergedLayout,
+        );
+        widgetPlan = prunedMerged.widgetPlan;
+        layoutPlan = prunedMerged.layoutPlan;
+        prunedP3Widgets = prunedMerged.prunedWidgets;
+        integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan, {
+          prunedP3Count: prunedP3Widgets.length,
+        });
 
         // Self-healing: escalate to minimal thinking ONLY if hard integrity errors occurred
         if (!integrity.valid && adaptiveThinking) {
@@ -1720,13 +1749,22 @@ export async function runPipelineStream(
               repairedByRetry: true,
             },
           };
-          widgetPlan = mergedRes.data.widgetPlan;
-          layoutPlan = enforceUniversalPriorityLayout(
+          const retrySortedLayout = enforceUniversalPriorityLayout(
             intent,
-            widgetPlan,
+            mergedRes.data.widgetPlan,
             mergedRes.data.layoutPlan,
           );
-          integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan);
+          prunedMerged = pruneP3WidgetsBeforeDownstream(
+            intent,
+            mergedRes.data.widgetPlan,
+            retrySortedLayout,
+          );
+          widgetPlan = prunedMerged.widgetPlan;
+          layoutPlan = prunedMerged.layoutPlan;
+          prunedP3Widgets = prunedMerged.prunedWidgets;
+          integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan, {
+            prunedP3Count: prunedP3Widgets.length,
+          });
         }
 
         telemetryMap.widgets = {
@@ -1841,7 +1879,13 @@ export async function runPipelineStream(
                 effectiveHardware,
               );
 
-        widgetPlan = res.data;
+        if (provider === "ark") {
+          const prunedStage2 = pruneP3WidgetPlanOnly(res.data);
+          widgetPlan = prunedStage2.widgetPlan;
+          prunedP3Widgets = prunedStage2.prunedWidgets;
+        } else {
+          widgetPlan = res.data;
+        }
         telemetryMap.widgets = res.telemetry;
         if (res.reasoningContent) reasoningMap.widgets = res.reasoningContent;
 
@@ -1905,6 +1949,26 @@ export async function runPipelineStream(
       customSlot = slotRes.slot;
       customSlotTelemetry = slotRes.telemetry;
 
+      if (provider === "ark") {
+        const prunedStage3 = pruneP3WidgetsBeforeDownstream(
+          intent,
+          widgetPlan,
+          layoutPlan,
+        );
+        if (prunedStage3.prunedWidgets.length > 0) {
+          widgetPlan = prunedStage3.widgetPlan;
+          layoutPlan = prunedStage3.layoutPlan;
+          prunedP3Widgets = [...prunedP3Widgets, ...prunedStage3.prunedWidgets];
+          const keptIds = new Set(widgetPlan.widgets.map((w) => w.id));
+          dataTrack = {
+            ...dataTrack,
+            widgetData: dataTrack.widgetData.filter((d) =>
+              keptIds.has(d.widgetId),
+            ),
+          };
+        }
+      }
+
       onEvent({
         type: "stage_complete",
         stage: "layout",
@@ -1914,7 +1978,9 @@ export async function runPipelineStream(
         promptPair: layoutPrompt,
       });
 
-      integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan);
+      integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan, {
+        prunedP3Count: prunedP3Widgets.length,
+      });
       startParallelWebEvidence(intent, widgetPlan, layoutPlan);
       const polishRes = await runPolishPass(intent, widgetPlan, layoutPlan, integrity);
       polish = polishRes.polish;
@@ -1987,6 +2053,7 @@ export async function runPipelineStream(
     dataTrack,
     polish,
     customSlot,
+    prunedP3Widgets: prunedP3Widgets.length > 0 ? prunedP3Widgets : undefined,
     liveDataSources: activeLiveSources,
     sharedFactAnchor,
     markdownSpec,

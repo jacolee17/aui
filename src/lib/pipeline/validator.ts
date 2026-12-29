@@ -30,6 +30,7 @@ export function validatePipelineIntegrity(
   intent: IntentResult,
   widgetPlan: WidgetPlanResult,
   layoutPlan: LayoutPlanResult,
+  options?: { prunedP3Count?: number },
 ): IntegrityReport {
   const errors: IntegrityIssue[] = [];
   const warnings: IntegrityIssue[] = [];
@@ -68,7 +69,10 @@ export function validatePipelineIntegrity(
   }
 
   const [minW, maxW] = shell.recommendedWidgetRange;
-  const effectiveMinW = isOpticalHud ? 1 : minW;
+  const prunedP3Count = Math.max(0, options?.prunedP3Count ?? 0);
+  const effectiveMinW = isOpticalHud
+    ? 1
+    : Math.max(1, minW - prunedP3Count);
   const effectiveMaxW = isOpticalHud
     ? 12
     : Math.min(maxW, hwSpec.maxRecommendedWidgets);

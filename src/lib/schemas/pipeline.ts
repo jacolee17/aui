@@ -108,6 +108,13 @@ export interface PromptPair {
 export const EXECUTION_MODES = ["fast_merged", "turbo_2hop", "debug_staged"] as const;
 export type ExecutionMode = (typeof EXECUTION_MODES)[number];
 
+export interface PrunedWidgetNotice {
+  id: string;
+  title: string;
+  componentType: string;
+  reason: string;
+}
+
 export interface UiBlueprint {
   version: "0.2.0";
   generatedAt: string;
@@ -128,6 +135,7 @@ export interface UiBlueprint {
   dataTrack: DataTrackPayload;
   polish: ThemePolish;
   customSlot?: CustomSlotPayload;
+  prunedP3Widgets?: PrunedWidgetNotice[];
   liveDataSources?: LiveDataSourceTrace[];
   sharedFactAnchor?: SharedFactAnchor;
   factVerification?: FactVerificationReport;

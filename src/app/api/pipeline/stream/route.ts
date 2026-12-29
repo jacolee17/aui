@@ -75,7 +75,7 @@ export async function POST(request: Request) {
           streamWebFactCheck: parsed.data.enableWebFactCheck,
         });
         console.info(
-          `[AUI][stream][hw=${hw}] done in ${Date.now() - startedAt}ms | widgets=${bp.widgetPlan.widgets.length} | score=${bp.integrity.score} | data=${bp.assemblyTelemetry?.model ?? bp.dataTrack.engine}`,
+          `[AUI][stream][hw=${hw}] done in ${Date.now() - startedAt}ms | widgets=${bp.widgetPlan.widgets.length} | prunedP3=${bp.prunedP3Widgets?.length ?? 0} | score=${bp.integrity.score} | data=${bp.assemblyTelemetry?.model ?? bp.dataTrack.engine}`,
         );
       } catch (err) {
         if (err instanceof ArkApiError) {

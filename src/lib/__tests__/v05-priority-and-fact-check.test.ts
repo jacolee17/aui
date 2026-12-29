@@ -17,8 +17,10 @@ import {
   computeWidgetPriorityMap,
   enforceUniversalPriorityLayout,
   filterVisiblePrioritySections,
+  pruneP3WidgetsBeforeDownstream,
   sortWidgetPayloadByPriority,
 } from "@/lib/pipeline/priority-engine";
+import { buildTurboPlanPrompt } from "@/lib/prompts/turbo-plan-prompt";
 import {
   runPipeline,
   synthesizeGroundedFallbackDataTrack,
@@ -754,5 +756,317 @@ describe("v0.5 — 5-Platform Deterministic Priority Engine & Right-Track Web Fa
     expect(desktopRowReflow.hiddenP3Count).toBe(1);
     expect(desktopRowReflow.visibleSections[0].slots).toHaveLength(1);
     expect(desktopRowReflow.visibleSections[0].slots[0].colSpan).toBe(12);
+  });
+
+  it("prunes P3 widgets, cascade-orphaned controls, stateModel keys, and reflows 12-col grid upstream with score=100", () => {
+    const bp = buildWaveBlueprint("wave_q1_tax");
+    const customWp = {
+      ...bp.widgetPlan,
+      stateModel: [
+        ...bp.widgetPlan.stateModel,
+        {
+          key: "onlyForP3Filter",
+          label: "仅P3筛选",
+          valueType: "string" as const,
+          defaultValue: "all",
+          description: "仅控制 P3 折叠抽屉",
+        },
+      ],
+      dataContract: {
+        ...bp.widgetPlan.dataContract,
+        outputFields: [
+          ...bp.widgetPlan.dataContract.outputFields,
+          {
+            key: "p3_disc_data",
+            label: "折叠明细",
+            shape: "object",
+            consumedByWidgets: ["w_p3_disc"],
+          },
+        ],
+      },
+      widgets: [
+        ...bp.widgetPlan.widgets.map((w) =>
+          w.id === "w_brief" ? { ...w, priority: "supporting" as const } : w,
+        ),
+        {
+          id: "w_p3_only_ctrl",
+          componentType: "filter_bar" as const,
+          title: "折叠筛选",
+          purpose: "筛选 P3 抽屉",
+          priority: "secondary" as const,
+          interactionRole: "input" as const,
+          sizeHint: "full" as const,
+          readsState: ["onlyForP3Filter"],
+          writesState: ["onlyForP3Filter"],
+          propsSummary: [{ key: "facets", value: "all" }],
+        },
+        {
+          id: "w_p3_disc",
+          componentType: "disclosure_sheet" as const,
+          title: "次要说明抽屉",
+          purpose: "低优先级说明",
+          priority: "supporting" as const,
+          interactionRole: "display" as const,
+          sizeHint: "medium" as const,
+          readsState: ["onlyForP3Filter"],
+          writesState: [],
+          propsSummary: [{ key: "groups", value: "1" }],
+        },
+        {
+          id: "w_p3_action",
+          componentType: "action_bar" as const,
+          title: "底部导出条",
+          purpose: "复制分享",
+          priority: "supporting" as const,
+          interactionRole: "action" as const,
+          sizeHint: "full" as const,
+          readsState: [],
+          writesState: [],
+          propsSummary: [{ key: "actions", value: "复制" }],
+        },
+      ],
+    };
+
+    const rawSections: LayoutPlanResult["sections"] = [
+      ...bp.layoutPlan.sections,
+      {
+        id: "sec_p3_mix",
+        title: "次要区",
+        role: "secondary_insights",
+        layoutType: "grid",
+        slots: [
+          { widgetId: "w_p3_only_ctrl", colSpan: 6, rowSpan: 1, minHeight: "sm", emphasis: "normal", notes: "" },
+          { widgetId: "w_p3_disc", colSpan: 6, rowSpan: 1, minHeight: "sm", emphasis: "subtle", notes: "" },
+        ],
+      },
+      {
+        id: "sec_footer",
+        title: "底部操作",
+        role: "footer_actions",
+        layoutType: "stack",
+        slots: [
+          { widgetId: "w_p3_action", colSpan: 12, rowSpan: 1, minHeight: "sm", emphasis: "subtle", notes: "" },
+        ],
+      },
+    ];
+    const customLayout: LayoutPlanResult = {
+      ...bp.layoutPlan,
+      sections: rawSections.filter((s) => s.slots.length > 0),
+    };
+
+    const pruned = pruneP3WidgetsBeforeDownstream(bp.intent, customWp, customLayout);
+    const prunedIds = pruned.prunedWidgets.map((w) => w.id);
+    expect(prunedIds).toContain("w_brief");
+    expect(prunedIds).toContain("w_p3_disc");
+    expect(prunedIds).toContain("w_p3_action");
+    // Filter bar whose ONLY reader was pruned P3 disclosure_sheet is cascade-pruned too!
+    expect(prunedIds).toContain("w_p3_only_ctrl");
+
+    const keptIds = pruned.widgetPlan.widgets.map((w) => w.id);
+    expect(keptIds).not.toContain("w_brief");
+    expect(keptIds).not.toContain("w_p3_disc");
+    expect(keptIds).not.toContain("w_p3_action");
+    expect(keptIds).not.toContain("w_p3_only_ctrl");
+    expect(pruned.widgetPlan.stateModel.map((s) => s.key)).not.toContain("onlyForP3Filter");
+    expect(
+      pruned.widgetPlan.dataContract.outputFields.some((f) =>
+        f.consumedByWidgets.includes("w_p3_disc"),
+      ),
+    ).toBe(false);
+
+    // Surviving w_compare sibling auto-expands from colSpan=6 to colSpan=12 with zero grid gaps!
+    const compareSlot = pruned.layoutPlan.sections
+      .flatMap((s) => s.slots)
+      .find((s) => s.widgetId === "w_compare");
+    expect(compareSlot?.colSpan).toBe(12);
+
+    const integrity = validatePipelineIntegrity(
+      bp.intent,
+      pruned.widgetPlan,
+      pruned.layoutPlan,
+      { prunedP3Count: pruned.prunedWidgets.length },
+    );
+    expect(integrity.valid).toBe(true);
+    expect(integrity.score).toBe(100);
+  });
+
+  it("skips ALL downstream Hop 2 LLM inference (Data Track & Polish) for pruned P3 widgets in turbo_2hop ark mode", async () => {
+    const turboPrompt = buildTurboPlanPrompt(
+      "明天去厦门出差，看下厦门天气和鼓浪屿周边安排",
+      "ai_glasses_rgb",
+    );
+    expect(turboPrompt.system).toContain("源头省略 P3");
+    expect(turboPrompt.system).toContain("action_bar");
+    expect(turboPrompt.system).toContain("disclosure_sheet");
+
+    const capturedPrompts: string[] = [];
+    const mockArkFetch: typeof fetch = async (_url, init) => {
+      const bodyStr = String(init?.body ?? "");
+      capturedPrompts.push(bodyStr);
+      const callIdx = capturedPrompts.length;
+
+      // Call 1: Hop 1 TurboWire deliberately emits 3 P1/P2 widgets + 2 P3 widgets (disclosure_sheet & action_bar)
+      if (callIdx === 1) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    intent: {
+                      uiNeeded: true,
+                      primaryIntent: "plan_itinerary",
+                      taskDomain: "商旅出行",
+                      taskTitle: "厦门商旅天气与鼓浪屿",
+                      coreProblem: "掌握厦门天气与鼓浪屿半日高效安排",
+                      nextActions: ["抬眼看天气与带伞判定", "按船班时间前往鼓浪屿"],
+                      decisions: [],
+                      requiredInfo: ["厦门气温降水", "鼓浪屿船票与路线"],
+                      acq: [
+                        {
+                          n: "厦门实时天气",
+                          ch: "tool_or_api",
+                          rt: "external_api",
+                          d: "实时天气接口",
+                        },
+                      ],
+                      hw: {
+                        inputs: ["Neural Band 捏合"],
+                        sensors: [],
+                        constraint: "600x600 单列 HUD",
+                        shift: "主动视觉全显 P1/P2",
+                      },
+                      runtime: "static_json",
+                      eff: 3,
+                      cnt: 7,
+                      quadrant: "Q3_BRIEF",
+                      rationale: "以实时天气与日程为主",
+                    },
+                    state: [],
+                    widgets: [
+                      { id: "w_head", type: "header_summary", title: "厦门天气与鼓浪屿", reads: [], writes: [], hint: "摘要" },
+                      { id: "w_kpi", type: "kpi_metric_row", title: "核心天气指标", reads: [], writes: [], hint: "气温/降水" },
+                      { id: "w_timeline", type: "timeline_schedule", title: "鼓浪屿日程", reads: [], writes: [], hint: "船班与动线" },
+                      { id: "w_p3_disc", type: "disclosure_sheet", title: "冗余折叠明细", reads: [], writes: [], hint: "P3 不应进 Hop2" },
+                      { id: "w_p3_actions", type: "action_bar", title: "冗余底部操作", reads: [], writes: [], hint: "P3 不应进 Hop2" },
+                    ],
+                    layout: {
+                      archetype: "single_column_flow",
+                      sections: [
+                        {
+                          role: "primary_workspace",
+                          title: "HUD",
+                          type: "stack",
+                          slots: [
+                            { w: "w_head", span: 12, emp: "normal" },
+                            { w: "w_kpi", span: 12, emp: "hero" },
+                            { w: "w_timeline", span: 12, emp: "normal" },
+                            { w: "w_p3_disc", span: 12, emp: "subtle" },
+                            { w: "w_p3_actions", span: 12, emp: "subtle" },
+                          ],
+                        },
+                      ],
+                    },
+                  }),
+                },
+                finish_reason: "stop",
+              },
+            ],
+            usage: { prompt_tokens: 100, completion_tokens: 120, total_tokens: 220 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      // Call 2 or 3: Hop 2 Data Track OR Polish (runs in parallel)
+      if (bodyStr.includes("widgetData") || bodyStr.includes("aui_data_track") || bodyStr.includes("左轨")) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    engine: "static_json",
+                    computeProfile: "none",
+                    initialState: {},
+                    widgetData: [
+                      { widgetId: "w_head", payload: { title: "厦门出差助手", subtitle: "明日 14~20°C 晴转多云", tags: ["厦门"] } },
+                      { widgetId: "w_kpi", payload: { metrics: [{ label: "气温", value: "14~20°C", tone: "accent" }] } },
+                      { widgetId: "w_timeline", payload: { items: [{ time: "09:00", title: "厦鼓码头乘船", location: "邮轮中心" }] } },
+                    ],
+                    computeScript: "",
+                    pythonScript: "",
+                    pythonOutputNote: "",
+                  }),
+                },
+                finish_reason: "stop",
+              },
+            ],
+            usage: { prompt_tokens: 80, completion_tokens: 90, total_tokens: 170 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      // Polish response
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  accent: "cobalt",
+                  density: "compact",
+                  surfaceTone: "crisp",
+                  emphasisWidgetId: "w_kpi",
+                  polishNotes: ["HUD 精简 P1/P2 优先"],
+                }),
+              },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 50, completion_tokens: 30, total_tokens: 80 },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const bp = await runPipeline(
+      {
+        prompt: "明天去厦门出差，看下厦门天气和鼓浪屿周边安排",
+        provider: "ark",
+        hardwareScenario: "ai_glasses_rgb",
+        executionMode: "turbo_2hop",
+        llmPolish: true,
+        enableWebFactCheck: false,
+      },
+      { apiKey: "test-key", fetchImpl: mockArkFetch },
+    );
+
+    // 1. Downstream Hop 2 prompts (Data Track & Polish) MUST NOT receive pruned P3 widget IDs!
+    const hop2Prompts = capturedPrompts.slice(1);
+    expect(hop2Prompts.length).toBeGreaterThanOrEqual(2);
+    for (const p of hop2Prompts) {
+      expect(p).not.toContain("w_p3_disc");
+      expect(p).not.toContain("w_p3_actions");
+    }
+
+    // 2. Blueprint only carries P1/P2 widgets & data, and cleanly reports the 2 upstream-pruned P3 widgets
+    expect(bp.widgetPlan.widgets.map((w) => w.id)).toEqual([
+      "w_head",
+      "w_kpi",
+      "w_timeline",
+    ]);
+    expect(bp.dataTrack.widgetData.map((d) => d.widgetId)).toEqual([
+      "w_head",
+      "w_kpi",
+      "w_timeline",
+    ]);
+    expect(bp.prunedP3Widgets?.map((w) => w.id)).toEqual([
+      "w_p3_disc",
+      "w_p3_actions",
+    ]);
+    expect(bp.integrity.valid).toBe(true);
+    expect(bp.integrity.score).toBe(100);
   });
 });

@@ -43,18 +43,21 @@ ${shellSection}
 ## 标准组件目录（仅允许使用下列 componentType）
 ${catalogMarkdown}
 
-## 全平台高信息密度 & 零冗余铁律
+## 全平台高信息密度 · 仅规划 P1/P2 · 零冗余铁律
 1. **严格白名单**：\`widgets[].componentType\` 必须严格来自上方枚举。
-2. **禁止无效/重复控件（全硬件通用！）**：
+2. **源头省略 P3 提速铁律（极重要！）**：
+   - 终端画布**只展示 P1（标题/判定告警/核心 KPI/进度环）与 P2（核心交互控参/主数据视图/地图/图表/对比表/实拍画廊/核心日程）**，低优先级 P3 不会被展示！
+   - 为节省后续数据与渲染推理耗时，**严禁规划 \`action_bar\`、\`disclosure_sheet\` 以及 \`priority:"supporting"\` 的凑数说明/无联动纯备查清单**；关键信息请直接合并进 P1/P2 控件中，不再单独拆出 P3。
+3. **禁止无效/重复控件（全硬件通用！）**：
    - **严禁摆放无下游联动的 \`tab_switcher\` / \`segmented_toggle\` / \`filter_bar\` / 滑块**：每个交互控件必须写入 \`stateModel\` 中至少 1 个状态键，且必须被 ≥1 个展示控件通过 \`readsState\` 消费！若任务没有真正多视图/多档位切换需求，绝不强行加 Tab！
-   - **严禁添加无实际进度的装饰性 \`checklist_panel\`**：只有当任务确实需要用户逐项勾选核对（如行前/备料/执行清单）时才放，且尽量写入 \`stateModel\` 键供 KPI/进度环实时联动勾选完成率。
-   - **合并同类信息提升密度**：多个指标合并进 1 个 \`kpi_metric_row\` 或 \`gauge_activity_ring\`（严禁拆成多个零散 KPI 行）；多个数量增减和布尔开关合并进 1 个 \`stepper_toggle_group\`；次要说明收入 \`disclosure_sheet\`；涉及景点/美食/实拍参考/商品展示时优先使用 \`media_gallery\`（系统会自动接入 Web 实景搜索图源并支持联动切换）。
-3. **按五问优先级排序输出 \`widgets\`**：\`header_summary\` → 即时判定/提醒(\`alert_callout\`) → 核心控制/主指标 → 主视图(图表/地图/实拍画廊/对比表) → 行动清单/日程 → 补充明细(\`key_value_details\`/\`disclosure_sheet\`) → \`action_bar\`。
-4. **双轨数据契约（dataContract）**：
+   - **严禁添加无实际联动的装饰性 \`checklist_panel\`**：只有当任务确实需要用户逐项勾选核对（如行前/备料/执行清单）且写入 \`stateModel\` 键供 KPI/进度环实时联动勾选完成率时才放。
+   - **合并同类信息提升密度**：多个指标合并进 1 个 \`kpi_metric_row\` 或 \`gauge_activity_ring\`（严禁拆成多个零散 KPI 行）；多个数量增减和布尔开关合并进 1 个 \`stepper_toggle_group\`；涉及景点/美食/实拍参考/商品展示时优先使用 \`media_gallery\`（系统会自动接入 Web 实景搜索图源并支持联动切换）。
+4. **按 P1 → P2 优先级排序输出 \`widgets\`**：\`header_summary\` → 即时判定/提醒(\`alert_callout\`) → 核心指标(\`kpi_metric_row\`/\`gauge_activity_ring\`) → 核心控制 → 主视图(图表/地图/实拍画廊/对比表/日程/核心参数明细)。
+5. **双轨数据契约（dataContract）**：
    - \`computeEngine\` 根据阶段 1 的 \`acquisitionPlan\` 选择：\`none\`（静态）/ \`browser_js\`（前端实时试算）/ \`python_sandbox\`（重建模与优化）。
    - \`outputFields\` 声明左轨将向右侧 UI 注入的纯数据字段及消费它们的 \`widgetId\`（必须存在于 \`widgets[].id\`）。
-5. **响应式状态闭环**：所有 \`readsState\` / \`writesState\` 引用必须存在于 \`stateModel[].key\` 中。
-6. **窄槽位文案规范**：当 \`segmented_toggle\` 计划放入 \`colSpan <= 4\` 且含 ≥3 个选项时，每个选项文案控制在 **2~3 个汉字**。`;
+6. **响应式状态闭环**：所有 \`readsState\` / \`writesState\` 引用必须存在于 \`stateModel[].key\` 中。
+7. **窄槽位文案规范**：当 \`segmented_toggle\` 计划放入 \`colSpan <= 4\` 且含 ≥3 个选项时，每个选项文案控制在 **2~3 个汉字**。`;
 }
 
 export function buildWidgetsPrompt(
@@ -71,6 +74,6 @@ ${userPrompt}
 ${JSON.stringify(intent, null, 2)}
 \`\`\`
 
-请输出阶段 2 的高信息密度控件清单、状态模型与左右双轨 dataContract（杜绝冗余无联动 Tab/Checkbox）。`,
+请输出阶段 2 的高信息密度 P1/P2 控件清单、状态模型与左右双轨 dataContract（源头省略不展示的 P3 控件，杜绝冗余无联动 Tab/Checkbox）。`,
   };
 }

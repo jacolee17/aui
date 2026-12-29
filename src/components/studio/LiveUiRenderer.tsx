@@ -3233,15 +3233,47 @@ export function LiveUiRenderer({
                 ? `左轨: dynamic_js 回退 (${computeOutcome.error.slice(0, 24)})`
                 : `左轨: ${blueprint.dataTrack.engine}`}
           </span>
-          {hiddenP3Count > 0 ? (
-            <span
-              id="live-hidden-p3-badge"
-              className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-white px-2 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]"
-              title="按优先级策略仅展示 P1/P2 核心控件，低优先级 P3 辅助控件已隐藏"
-            >
-              仅展 P1/P2 · 已隐藏 {hiddenP3Count} 个 P3
-            </span>
-          ) : null}
+          {(() => {
+            const upstreamPruned = blueprint.prunedP3Widgets ?? [];
+            if (upstreamPruned.length > 0) {
+              const skippedNames = upstreamPruned
+                .map((w) => w.title)
+                .join("、");
+              return (
+                <span
+                  id="live-hidden-p3-badge"
+                  className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-800"
+                  title={`已前置跳过 ${upstreamPruned.length} 个 P3（${skippedNames}），未进入后续数据/润色/核验推理以节省时间`}
+                >
+                  仅推理 P1/P2 · 已前置跳过 {upstreamPruned.length} 个 P3
+                  {hiddenP3Count > 0 ? ` (+隐藏 ${hiddenP3Count})` : ""}
+                </span>
+              );
+            }
+            if (hiddenP3Count > 0) {
+              return (
+                <span
+                  id="live-hidden-p3-badge"
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-white px-2 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]"
+                  title="按优先级策略仅展示 P1/P2 核心控件，低优先级 P3 辅助控件已隐藏"
+                >
+                  仅展 P1/P2 · 已隐藏 {hiddenP3Count} 个 P3
+                </span>
+              );
+            }
+            if (blueprint.provider === "ark") {
+              return (
+                <span
+                  id="live-hidden-p3-badge"
+                  className="inline-flex items-center gap-1 rounded-full border border-emerald-200/80 bg-emerald-50/70 px-2 py-0.5 font-mono text-[10px] text-emerald-800"
+                  title="上游规划阶段已严格省略 P3 控件，全链路仅推理 P1/P2 核心模块"
+                >
+                  仅推理 P1/P2 · 零 P3 冗余
+                </span>
+              );
+            }
+            return null;
+          })()}
           {blueprint.factVerification ? (
             <span
               id="live-fact-verification-badge"

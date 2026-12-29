@@ -96,7 +96,7 @@ export const HARDWARE_SCENARIOS: Record<
     phase1PromptGuidance:
       "目标硬件为【默认桌面 Web】：支持宽屏多栏布局、滑块精细调参、多维对照表与长结构阅读，按标准 2×2 象限打分即可；无前置物理传感器，\`sensorInputs\` 保持 \`[]\`，严禁臆造摄像头或定位采集。",
     planningPromptGuidance:
-      "目标硬件为【默认桌面 Web】：按桌面 12 栅格高密度排布，优先把同类指标/参数合并进复合控件（如 \`kpi_metric_row\` / \`stepper_toggle_group\` / \`comparison_table\`），严格按五问优先级（结论→核心控制→主数据/可视化→明细/操作）排序，绝不添加无下游联动的冗余 Tab 或 Checkbox。",
+      "目标硬件为【默认桌面 Web】：按桌面 12 栅格高密度排布，优先把同类指标/参数合并进复合控件（如 `kpi_metric_row` / `stepper_toggle_group` / `comparison_table`），仅规划展示的 P1/P2 控件（严禁输出 `action_bar`/`disclosure_sheet` 等不展示的 P3），严格按 P1→P2 优先级排序，绝不添加无下游联动的冗余 Tab 或 Checkbox。",
   },
 
   ai_glasses_rgb: {
@@ -136,7 +136,6 @@ export const HARDWARE_SCENARIOS: Record<
       "timeline_schedule",
       "checklist_panel",
       "key_value_details",
-      "disclosure_sheet",
       "markdown_brief",
     ],
     phase1PromptGuidance: `目标硬件为【Meta Ray-Ban Display + Neural Band 及 Meta 官方 UI Toolkit (@wearables-ui-toolkit/mrbd)】，Phase 1 推理必须严格遵守：
@@ -145,7 +144,7 @@ export const HARDWARE_SCENARIOS: Record<
 3. **Focus is the Cursor · 四向焦点导航 + Neural Band sEMG**：无触屏无悬停，交互仅靠四向焦点 + 捏合确认 + 旋腕微调；\`nextActions\` 体现「抬眼直接看清全部判定与关键数据」及「如需微调，用 Neural Band 轻捏/旋腕」。
 4. **光学加色显示 + 不限数量但高密度合并**：纯黑=透明，深灰卡+微光描边；**先完整覆盖所有必要信息（不设 ≤4 硬上限）**，再按“可合并就合并”原则提升信息密度，\`contentScore\` 按真实信息复杂度如实打分。`,
     planningPromptGuidance:
-      "目标硬件为【Meta Ray-Ban Display（主动视觉全显 · 高密度合并版）】：① **先不限控件数量**：完整覆盖所有决策必需信息，**严禁默认用户会语音追问**；② **再合并同类控件提升信息密度**（多数值→1个 `kpi_metric_row`/`gauge_activity_ring`；多步进与开关→1个 `stepper_toggle_group`；多参数/判定→1个 `key_value_details`/`alert_callout`；次要细节→1个 `disclosure_sheet`；严禁冗余无联动 Tab/Checkbox）；③ **全部按优先级单列排序**（`single_column_flow`，`colSpan: 12`）：`header_summary` → `alert_callout` → `kpi_metric_row`/`gauge_activity_ring` → `media_gallery` → 合并快捷操控 → `step_progress`/`timeline_schedule`/`checklist_panel`/图表 → `key_value_details`/`disclosure_sheet`/`markdown_brief` → `action_bar`。禁用 `comparison_table`、`form_group`、`calendar_agenda`。",
+      "目标硬件为【Meta Ray-Ban Display（主动视觉全显 · 仅规划 P1/P2 高密度版）】：① **完整覆盖所有必要决策信息**，**严禁默认用户会语音追问**；② **合并同类控件提升信息密度**（多数值→1个 `kpi_metric_row`/`gauge_activity_ring`；多步进与开关→1个 `stepper_toggle_group`；多参数/判定→1个 `key_value_details`/`alert_callout`；**严禁输出不展示的 P3 控件如 `disclosure_sheet`/`action_bar`**，严禁冗余无联动 Tab/Checkbox）；③ **全部按 P1→P2 优先级单列排序**（`single_column_flow`，`colSpan: 12`）：`header_summary` → `alert_callout` → `kpi_metric_row`/`gauge_activity_ring` → `media_gallery` → 合并快捷操控 → `step_progress`/`timeline_schedule`/图表 → `key_value_details`。禁用 `comparison_table`、`form_group`、`calendar_agenda`。",
   },
 
   android_xr_glasses: {
@@ -185,7 +184,6 @@ export const HARDWARE_SCENARIOS: Record<
       "timeline_schedule",
       "checklist_panel",
       "key_value_details",
-      "disclosure_sheet",
       "markdown_brief",
     ],
     phase1PromptGuidance: `目标硬件为【Android XR AI Glasses — 严格对照 Google 官方 Jetpack Compose Glimmer 与 Jetpack Projected 规范】，Phase 1 推理必须严格遵守：
@@ -194,7 +192,7 @@ export const HARDWARE_SCENARIOS: Record<
 3. **Jetpack Glimmer 焦点交互模型（Tap/Swipe + Outline Focus）**：眼镜无屏内触控、禁用点击水波纹，交互依托「镜腿触控板滑动切换翡翠青轮廓焦点 + 轻点确认」及「Gemini 语音直达」；\`nextActions\` 体现「抬眼扫读 Glimmer 卡片核心结论」及「镜腿滑选/轻点切换档位或勾选」。
 4. **Glimmer 高对比合并与全量呈现**：纯黑=透明、深灰透明 Surface + 宽字距字体（≥14dp）+ 目标间距 ≥8dp；先完整覆盖所有必要信息再合并同类控件提升信息密度，禁用超宽 \`comparison_table\` / \`form_group\` / \`calendar_agenda\`。`,
     planningPromptGuidance:
-      "目标硬件为【Android XR AI Glasses（Jetpack Compose Glimmer 规范）】：① 主动视觉全显、不假设用户语音追问；② 合并同类控件提升信息密度（对应 Glimmer TitleChip / Card / ListItem / ToggleButton），绝不堆砌无用或重复 Tab/Checkbox；③ 单列按优先级排布（`single_column_flow`，`colSpan: 12`）：`header_summary` → `alert_callout` → `kpi_metric_row`/`gauge_activity_ring` → `media_gallery` → 合并微操控件 → `step_progress`/`timeline_schedule`/`checklist_panel`/图表 → `key_value_details`/`disclosure_sheet`/`markdown_brief` → `action_bar`。禁用 `comparison_table`、`form_group`、`calendar_agenda`。",
+      "目标硬件为【Android XR AI Glasses（Jetpack Compose Glimmer · 仅规划 P1/P2 规范）】：① 主动视觉全显、不假设用户语音追问；② 合并同类控件提升信息密度（对应 Glimmer TitleChip / Card / ListItem / ToggleButton），**省略不展示的 P3 控件（`disclosure_sheet`/`action_bar`）**，绝不堆砌无用或重复 Tab/Checkbox；③ 单列按 P1→P2 优先级排布（`single_column_flow`，`colSpan: 12`）：`header_summary` → `alert_callout` → `kpi_metric_row`/`gauge_activity_ring` → `media_gallery` → 合并微操控件 → `step_progress`/`timeline_schedule`/图表 → `key_value_details`。禁用 `comparison_table`、`form_group`、`calendar_agenda`。",
   },
 
   pico_os_6: {
@@ -234,16 +232,14 @@ export const HARDWARE_SCENARIOS: Record<
       "donut_breakdown_chart",
       "map_route_placeholder",
       "media_gallery",
-      "disclosure_sheet",
       "checklist_panel",
-      "action_bar",
     ],
     phase1PromptGuidance: `目标硬件为【PICO OS 6 空间计算 MR — 对标 PICO Space Pro ("Project Swan") + Cloud Crystal 设计语言与 PICO Spatial UI】，Phase 1 推理必须严格遵守：
 1. **空间传感器严格按需启用**：PICO OS 6 支持 12ms 彩色透视与 SensePack 房间建图，但**仅当任务涉及真实物理空间/尺寸布局/3D 物体/现场环境叠加时**才启用 \`device_sensor\` / \`camera_vision\`；如果是数据分析、财税计算、行程规划或方案横评，重点发挥 **PanoScreen 360° 宽画布 + 45 PPD 文字锐度** 优势，\`sensorInputs\` 可为 \`[]\`，严禁强行编造“扫描房间”。
 2. **眼手注视捏合 + 键鼠多模态无缝切换（重写 Q2）**：主操作适配「眼动注视高亮 + 指尖轻捏切换/勾选/拖拽」及「PanoScreen 桌面键鼠精控」；\`nextActions\` 体现宽空间多窗并行对照与眼手快选，避免无谓的繁琐弹窗。
 3. **Cloud Crystal 高信息密度多栏承载（Window + Subwindow + Stage）**：凭借 40~45 PPD 对标桌面显示器的文字清晰度，**完整支持 12 栅格多栏工作台、横评对比表、双图并排与大画幅媒体画廊**；按五问核心优先级组织主窗与辅助面板，合并重复指标、杜绝冗余 Tab 与无效 Checkbox。`,
     planningPromptGuidance:
-      "目标硬件为【PICO OS 6（Cloud Crystal 空间毛玻璃 12 栅格窗口）】：充分发挥 40~45 PPD 超清宽画布与 Shared Space 多区并行优势，支持完整 12 栅格分栏（主区 7~8 列 + 侧栏/附窗 4~5 列）与全部 25 个标准组件；严控信息密度与优先级，将同类指标/参数合并进复合控件，禁止放置无下游联动的冗余 Tab、Checkbox 或重复 KPI。",
+      "目标硬件为【PICO OS 6（Cloud Crystal 空间毛玻璃 12 栅格窗口）】：充分发挥 40~45 PPD 超清宽画布与 Shared Space 多区并行优势，支持完整 12 栅格分栏（主区 7~8 列 + 侧栏/附窗 4~5 列）；仅规划展示的 P1/P2 高密度模块（省略不展示的 `disclosure_sheet`/`action_bar` 等 P3 控件），禁止放置无下游联动的冗余 Tab、Checkbox 或重复 KPI。",
   },
 
   smartphone: {
@@ -279,10 +275,8 @@ export const HARDWARE_SCENARIOS: Record<
       "gauge_activity_ring",
       "item_card_grid",
       "media_gallery",
-      "disclosure_sheet",
       "checklist_panel",
       "tab_switcher",
-      "action_bar",
     ],
     phase1PromptGuidance: `目标硬件为【手机 — 对照 iPhone 18 Pro（2nm A20 Pro · 6.3" XDR · 48MP 三摄 + LiDAR + 缩小版灵动岛）】，Phase 1 推理必须严格遵守：
 1. **传感器严格按需启用（不要硬塞 LiDAR / 摄像头！）**：
@@ -294,7 +288,7 @@ export const HARDWARE_SCENARIOS: Record<
    - \`nextActions\` 结合单手快调、勾选进度或将关键状态挂起到灵动岛 Live Activity / 一键分享。
 3. **6.3 英寸竖屏高信噪比排布**：控制在 3~7 个高信息密度紧凑卡片（禁用 \`calendar_agenda\`），严格按五问优先级从上到下排序，绝不堆叠冗余无用 Tab 或重复信息块。`,
     planningPromptGuidance:
-      "目标硬件为【iPhone 18 Pro 6.3\" 竖屏】：控件总数控制在 **3~7 个高密度合并卡片**，单列拇指友好、严格按五问优先级排序，禁用 `calendar_agenda`；同类参数合并进 `stepper_toggle_group` / `parameter_slider`，次要明细收入 `disclosure_sheet`，杜绝无下游联动的冗余 Tab 或 Checkbox。",
+      "目标硬件为【iPhone 18 Pro 6.3\" 竖屏】：仅规划展示的 **3~6 个 P1/P2 高密度合并卡片**，单列拇指友好、严格按 P1→P2 优先级排序，禁用 `calendar_agenda` 并省略不展示的 `disclosure_sheet`/`action_bar`；同类参数合并进 `stepper_toggle_group` / `parameter_slider`，杜绝无下游联动的冗余 Tab 或 Checkbox。",
   },
 };
 

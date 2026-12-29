@@ -257,11 +257,13 @@ export function classifyWidgetPriorityTier(
     };
   }
 
-  // Supporting checklist in secondary_insights is P3; active controls/navigation are P2
+  // Supporting passive checklist in secondary_insights is P3; primary_workspace or reactive checklists are P2
   if (
     widget.componentType === "checklist_panel" &&
     widget.priority === "supporting" &&
-    sectionRole !== "controls"
+    sectionRole === "secondary_insights" &&
+    widget.writesState.length === 0 &&
+    widget.readsState.length === 0
   ) {
     return {
       tier: "P3",
@@ -290,13 +292,25 @@ export function classifyWidgetPriorityTier(
     widget.componentType === "item_card_grid" ||
     widget.componentType === "media_gallery";
 
-  if (isCoreVisualOrDataView || widget.priority !== "supporting") {
+  const isReactiveOrPrimaryChecklist =
+    widget.componentType === "checklist_panel" &&
+    (sectionRole === "primary_workspace" ||
+      widget.readsState.length > 0 ||
+      widget.writesState.length > 0);
+
+  if (
+    isCoreVisualOrDataView ||
+    isReactiveOrPrimaryChecklist ||
+    widget.priority !== "supporting"
+  ) {
     return {
       tier: "P2",
       reason:
         widget.componentType === "media_gallery"
           ? "实景视觉参考视图"
-          : "主工作区核心数据 / 对比视图",
+          : isReactiveOrPrimaryChecklist
+            ? "主区 / 联动执行清单"
+            : "主工作区核心数据 / 对比视图",
     };
   }
 
@@ -672,6 +686,314 @@ export function filterVisiblePrioritySections(
   }
 
   return { visibleSections, hiddenP3Count };
+}
+
+export interface PrunedP3WidgetSummary {
+  id: string;
+  title: string;
+  componentType: WidgetType;
+  reason: string;
+}
+
+const INTERACTIVE_PRUNE_CHECK_TYPES = new Set<WidgetType>([
+  "tab_switcher",
+  "segmented_toggle",
+  "filter_bar",
+  "parameter_slider",
+  "stepper_toggle_group",
+  "date_time_picker",
+  "form_group",
+]);
+
+function buildPrunedWidgetPlan(
+  widgetPlan: WidgetPlanResult,
+  initialKept: WidgetSpec[],
+  initialPruned: Array<{ widget: WidgetSpec; reason: string }>,
+): {
+  widgetPlan: WidgetPlanResult;
+  keptIdSet: Set<string>;
+  prunedWidgets: PrunedP3WidgetSummary[];
+} {
+  let keptWidgets = [...initialKept];
+  let prunedEntries = [...initialPruned];
+
+  // Never leave a header-only canvas if we can keep a non-action/disclosure content card
+  const hasBodyContent = keptWidgets.some(
+    (w) => w.componentType !== "header_summary",
+  );
+  if (!hasBodyContent && prunedEntries.length > 0) {
+    const rescueIdx = prunedEntries.findIndex(
+      (entry) =>
+        entry.widget.componentType !== "action_bar" &&
+        entry.widget.componentType !== "disclosure_sheet",
+    );
+    const pickIdx = rescueIdx >= 0 ? rescueIdx : 0;
+    const [rescued] = prunedEntries.splice(pickIdx, 1);
+    if (rescued) {
+      keptWidgets.push(rescued.widget);
+    }
+  }
+
+  if (prunedEntries.length === 0 || keptWidgets.length === 0) {
+    return {
+      widgetPlan,
+      keptIdSet: new Set(widgetPlan.widgets.map((w) => w.id)),
+      prunedWidgets: [],
+    };
+  }
+
+  // Cascade-prune any interactive control whose SOLE reader(s) were among the pruned P3 widgets
+  const prunedReadKeys = new Set(
+    prunedEntries.flatMap((entry) => entry.widget.readsState),
+  );
+  if (prunedReadKeys.size > 0 && keptWidgets.length > 2) {
+    const cascadeDropped: Array<{ widget: WidgetSpec; reason: string }> = [];
+    const nextKept: WidgetSpec[] = [];
+    for (const w of keptWidgets) {
+      if (
+        INTERACTIVE_PRUNE_CHECK_TYPES.has(w.componentType) &&
+        w.writesState.length > 0
+      ) {
+        const consumedBySurviving = keptWidgets.some(
+          (other) =>
+            other.id !== w.id &&
+            other.readsState.some((rk) => w.writesState.includes(rk)),
+        );
+        const onlyDrovePrunedP3 =
+          !consumedBySurviving &&
+          w.writesState.some((wk) => prunedReadKeys.has(wk));
+        if (onlyDrovePrunedP3) {
+          cascadeDropped.push({
+            widget: w,
+            reason: "所驱动的 P3 展示控件已前置跳过，级联跳过无效控制",
+          });
+          continue;
+        }
+      }
+      nextKept.push(w);
+    }
+    if (
+      cascadeDropped.length > 0 &&
+      nextKept.some((w) => w.componentType !== "header_summary")
+    ) {
+      keptWidgets = nextKept;
+      prunedEntries = [...prunedEntries, ...cascadeDropped];
+    }
+  }
+
+  const keptIdSet = new Set(keptWidgets.map((w) => w.id));
+
+  // Keep only stateModel keys still referenced by at least one surviving widget
+  const referencedStateKeys = new Set<string>();
+  for (const w of keptWidgets) {
+    for (const k of w.readsState) referencedStateKeys.add(k);
+    for (const k of w.writesState) referencedStateKeys.add(k);
+  }
+  const nextStateModel = widgetPlan.stateModel.filter((s) =>
+    referencedStateKeys.has(s.key),
+  );
+  const validStateKeySet = new Set(nextStateModel.map((s) => s.key));
+
+  const cleanedWidgets = keptWidgets.map((w) => ({
+    ...w,
+    readsState: w.readsState.filter((k) => validStateKeySet.has(k)),
+    writesState: w.writesState.filter((k) => validStateKeySet.has(k)),
+  }));
+
+  // Clean dataContract.outputFields so no dangling consumer widget IDs remain
+  let cleanedOutputFields = widgetPlan.dataContract.outputFields
+    .map((field) => ({
+      ...field,
+      consumedByWidgets: field.consumedByWidgets.filter((id) =>
+        keptIdSet.has(id),
+      ),
+    }))
+    .filter((field) => field.consumedByWidgets.length > 0);
+
+  if (cleanedOutputFields.length === 0 && cleanedWidgets.length > 0) {
+    const primaryTarget =
+      cleanedWidgets.find(
+        (w) =>
+          w.interactionRole === "display" &&
+          w.componentType !== "header_summary",
+      ) ?? cleanedWidgets[0];
+    cleanedOutputFields = [
+      {
+        key: `${primaryTarget.id}_data`,
+        label: primaryTarget.title,
+        shape: "structured_widget_payload",
+        consumedByWidgets: [primaryTarget.id],
+      },
+    ];
+  }
+
+  const stillHasInteractiveControl = cleanedWidgets.some(
+    (w) =>
+      INTERACTIVE_PRUNE_CHECK_TYPES.has(w.componentType) ||
+      w.componentType === "checklist_panel",
+  );
+  const nextComputeEngine =
+    !stillHasInteractiveControl && nextStateModel.length === 0
+      ? ("none" as const)
+      : widgetPlan.dataContract.computeEngine;
+
+  const prunedWidgets: PrunedP3WidgetSummary[] = prunedEntries.map((entry) => ({
+    id: entry.widget.id,
+    title: entry.widget.title,
+    componentType: entry.widget.componentType,
+    reason: entry.reason,
+  }));
+
+  const skipNote = `已前置跳过 ${prunedWidgets.length} 个 P3 控件（${prunedWidgets
+    .map((w) => w.title)
+    .join("、")}），不进入后续数据、润色与核验推理以节省时间。`;
+
+  const nextWidgetPlan: WidgetPlanResult = {
+    ...widgetPlan,
+    stateModel: nextStateModel,
+    dataContract: {
+      computeEngine: nextComputeEngine,
+      outputFields: cleanedOutputFields,
+    },
+    widgets: cleanedWidgets,
+    omittedConsiderations: [...widgetPlan.omittedConsiderations, skipNote],
+  };
+
+  return {
+    widgetPlan: nextWidgetPlan,
+    keptIdSet,
+    prunedWidgets,
+  };
+}
+
+/**
+ * Stage-2-only upstream P3 pruning (used in `debug_staged` before Stage 3 Layout + Data Track + Route B run in parallel)
+ * so guaranteed-P3 widgets never enter layout planning or Hop 2 inference.
+ */
+export function pruneP3WidgetPlanOnly(widgetPlan: WidgetPlanResult): {
+  widgetPlan: WidgetPlanResult;
+  prunedWidgets: PrunedP3WidgetSummary[];
+} {
+  const initialKept: WidgetSpec[] = [];
+  const initialPruned: Array<{ widget: WidgetSpec; reason: string }> = [];
+
+  for (const w of widgetPlan.widgets) {
+    const classified = classifyWidgetPriorityTier(
+      w,
+      w.interactionRole === "input" || w.interactionRole === "navigation"
+        ? "controls"
+        : "secondary_insights",
+      "normal",
+    );
+    if (classified.tier === "P3") {
+      initialPruned.push({ widget: w, reason: classified.reason });
+    } else {
+      initialKept.push(w);
+    }
+  }
+
+  if (initialPruned.length === 0) {
+    return { widgetPlan, prunedWidgets: [] };
+  }
+
+  const res = buildPrunedWidgetPlan(widgetPlan, initialKept, initialPruned);
+  return {
+    widgetPlan: res.widgetPlan,
+    prunedWidgets: res.prunedWidgets,
+  };
+}
+
+/**
+ * Upstream P3 pruning gate executed immediately after Hop 1 (`turbo_2hop` / `fast_merged`)
+ * or Stage 3 Layout (`debug_staged`), BEFORE Hop 2 (`Data Track`, `Polish`, `Route B Custom UI`,
+ * `Web Fact-Check`, and `Live Grounding`) runs.
+ * Strips all P3 widgets from `widgetPlan` & `layoutPlan`, cleans orphaned states/contracts,
+ * and auto-reflows surviving 12-col rows so downstream agents spend 0 tokens on undisplayed widgets.
+ */
+export function pruneP3WidgetsBeforeDownstream(
+  intent: IntentResult,
+  widgetPlan: WidgetPlanResult,
+  layoutPlan: LayoutPlanResult,
+): {
+  widgetPlan: WidgetPlanResult;
+  layoutPlan: LayoutPlanResult;
+  prunedWidgets: PrunedP3WidgetSummary[];
+} {
+  const priorityMap = computeWidgetPriorityMap(intent, widgetPlan, layoutPlan);
+  const initialKept: WidgetSpec[] = [];
+  const initialPruned: Array<{ widget: WidgetSpec; reason: string }> = [];
+
+  for (const w of widgetPlan.widgets) {
+    const meta = priorityMap[w.id];
+    if (meta?.tier === "P3") {
+      initialPruned.push({ widget: w, reason: meta.reason });
+    } else {
+      initialKept.push(w);
+    }
+  }
+
+  if (initialPruned.length === 0) {
+    return { widgetPlan, layoutPlan, prunedWidgets: [] };
+  }
+
+  const {
+    widgetPlan: nextWidgetPlan,
+    keptIdSet,
+    prunedWidgets,
+  } = buildPrunedWidgetPlan(widgetPlan, initialKept, initialPruned);
+
+  if (prunedWidgets.length === 0) {
+    return { widgetPlan, layoutPlan, prunedWidgets: [] };
+  }
+
+  const hardware = intent.hardwareAdaptation?.hardware ?? "default";
+  const isSingleColumn =
+    isOpticalHudHardware(hardware) ||
+    hardware === "smartphone" ||
+    layoutPlan.viewport === "inline_card";
+
+  // Build effective tier map marking both direct P3 and any cascade-pruned controls as P3 for clean 12-col row reflow
+  const effectiveTierMap: Record<string, WidgetPriorityMeta> = {
+    ...priorityMap,
+  };
+  for (const w of widgetPlan.widgets) {
+    if (!keptIdSet.has(w.id)) {
+      effectiveTierMap[w.id] = {
+        widgetId: w.id,
+        rank: priorityMap[w.id]?.rank ?? 99,
+        tier: "P3",
+        score: priorityMap[w.id]?.score ?? 999,
+        reason: "前置跳过 P3",
+      };
+    } else if (effectiveTierMap[w.id]?.tier === "P3") {
+      // Rescued body content widget stays visible
+      effectiveTierMap[w.id] = {
+        ...effectiveTierMap[w.id],
+        tier: "P2",
+      };
+    }
+  }
+
+  const { visibleSections } = filterVisiblePrioritySections(
+    layoutPlan.sections,
+    effectiveTierMap,
+    isSingleColumn,
+  );
+
+  const reflowedLayout = enforceUniversalPriorityLayout(
+    intent,
+    nextWidgetPlan,
+    {
+      ...layoutPlan,
+      sections: visibleSections,
+    },
+  );
+
+  return {
+    widgetPlan: nextWidgetPlan,
+    layoutPlan: reflowedLayout,
+    prunedWidgets,
+  };
 }
 
 function extractRequiredInfoTokens(intent: IntentResult): string[] {
