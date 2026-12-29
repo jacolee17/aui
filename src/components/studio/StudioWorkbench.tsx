@@ -13,6 +13,9 @@ import {
   Monitor,
   Smartphone,
   Glasses,
+  ScanEye,
+  Box,
+  ShieldCheck,
   LayoutGrid,
   Eye,
   CheckCircle2,
@@ -28,6 +31,11 @@ import {
 import { QUADRANT_SHELLS } from "@/lib/catalog/quadrants";
 import { EVAL_WAVES, type EvalWaveId } from "@/lib/eval/simulated-waves";
 import { validatePipelineIntegrity } from "@/lib/pipeline/validator";
+import {
+  auditCrossHardwareConsistency,
+  type CrossHardwareConsistencyReport,
+  type SharedFactAnchor,
+} from "@/lib/pipeline/fact-audit";
 import type { IntentResult } from "@/lib/schemas/intent";
 import type { LayoutPlanResult } from "@/lib/schemas/layout";
 import type { WidgetPlanResult } from "@/lib/schemas/widgets";
@@ -138,6 +146,9 @@ export function StudioWorkbench({
     HardwareScenarioId,
     MultiHardwareRunEntry
   > | null>(null);
+  const [multiHwAnchor, setMultiHwAnchor] = useState<SharedFactAnchor | null>(null);
+  const [multiHwConsistency, setMultiHwConsistency] =
+    useState<CrossHardwareConsistencyReport | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [blueprint, setBlueprint] = useState<UiBlueprint>(initialBlueprint);
   const [statuses, setStatuses] = useState<Record<StageName, StageStatus>>({
@@ -760,7 +771,8 @@ export function StudioWorkbench({
       cancelMultiHardwareRuns();
 
       const controllers = HARDWARE_SCENARIO_IDS.map(() => new AbortController());
-      multiAbortControllersRef.current = controllers;
+      const anchorController = new AbortController();
+      multiAbortControllersRef.current = [anchorController, ...controllers];
 
       const wallStartedAt = Date.now();
       setErrorMsg(null);
@@ -768,11 +780,18 @@ export function StudioWorkbench({
       setIsRunning(false);
       setIsMultiHwRunning(true);
       setMultiHwWallMs(0);
-      setMultiHwRuns({
-        default: { status: "running", stageLabel: "阶段 01 推理中…", latencyMs: 0 },
-        ai_glasses_rgb: { status: "running", stageLabel: "阶段 01 推理中…", latencyMs: 0 },
-        smartphone: { status: "running", stageLabel: "阶段 01 推理中…", latencyMs: 0 },
-      });
+      setMultiHwAnchor(null);
+      setMultiHwConsistency(null);
+
+      const makeInitialRuns = (label: string) =>
+        Object.fromEntries(
+          HARDWARE_SCENARIO_IDS.map((hwId) => [
+            hwId,
+            { status: "running" as const, stageLabel: label, latencyMs: 0 },
+          ]),
+        ) as Record<HardwareScenarioId, MultiHardwareRunEntry>;
+
+      setMultiHwRuns(makeInitialRuns("锁定跨端权威事实基线…"));
 
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
@@ -781,6 +800,36 @@ export function StudioWorkbench({
       if (browserApiKey.trim()) {
         headers["x-ark-api-key"] = browserApiKey.trim();
       }
+
+      // Step 0: Build ONE shared canonical fact anchor before fanning out all 5 hardware platforms
+      let sharedAnchor: SharedFactAnchor | undefined;
+      try {
+        const anchorRes = await fetch("/api/pipeline/fact-anchor", {
+          method: "POST",
+          headers,
+          signal: anchorController.signal,
+          body: JSON.stringify({
+            prompt: trimmed,
+            provider: providerMode,
+            model: dataModel,
+          }),
+        });
+        if (anchorRes.ok) {
+          const anchorJson = (await anchorRes.json()) as {
+            ok?: boolean;
+            anchor?: SharedFactAnchor;
+          };
+          if (anchorJson.ok && anchorJson.anchor) {
+            sharedAnchor = anchorJson.anchor;
+            setMultiHwAnchor(anchorJson.anchor);
+          }
+        }
+      } catch {
+        if (anchorController.signal.aborted) return;
+      }
+
+      if (anchorController.signal.aborted) return;
+      setMultiHwRuns(makeInitialRuns("阶段 01 推理中…"));
 
       const runOneHardware = async (
         hwId: HardwareScenarioId,
@@ -861,6 +910,7 @@ export function StudioWorkbench({
               adaptiveThinking,
               llmPolish,
               dataModel,
+              sharedFactAnchor: sharedAnchor,
               startFrom: "intent",
               stageConfigs,
             }),
@@ -930,8 +980,18 @@ export function StudioWorkbench({
             runOneHardware(hwId, controllers[idx]),
           ),
         );
-        if (multiAbortControllersRef.current === controllers) {
+        if (multiAbortControllersRef.current[0] === anchorController) {
           setMultiHwWallMs(Math.max(1, Date.now() - wallStartedAt));
+          const bpMap: Partial<Record<HardwareScenarioId, UiBlueprint>> = {};
+          HARDWARE_SCENARIO_IDS.forEach((hwId, idx) => {
+            if (results[idx]) bpMap[hwId] = results[idx]!;
+          });
+          if (Object.keys(bpMap).length > 0) {
+            setMultiHwConsistency(
+              auditCrossHardwareConsistency(bpMap, sharedAnchor),
+            );
+          }
+
           const activeIdx = HARDWARE_SCENARIO_IDS.indexOf(
             hardwareScenarioRef.current,
           );
@@ -946,11 +1006,11 @@ export function StudioWorkbench({
             setDevice(HARDWARE_SCENARIOS[targetHw].defaultPreviewDevice);
             applyCompletedBlueprint(preferredBp);
           } else {
-            setErrorMsg("三端并行生成均未返回结果，请检查模型配置或网络。");
+            setErrorMsg("多端并行生成均未返回结果，请检查模型配置或网络。");
           }
         }
       } finally {
-        if (multiAbortControllersRef.current === controllers) {
+        if (multiAbortControllersRef.current[0] === anchorController) {
           multiAbortControllersRef.current = [];
           setIsMultiHwRunning(false);
         }
@@ -1178,7 +1238,7 @@ export function StudioWorkbench({
           >
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[11.5px] font-semibold text-[var(--ink-primary)]">
-                硬件场景（Phase 1 推理）:
+                目标硬件（决定生成内容）:
               </span>
               <div className="flex flex-wrap items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-muted)] p-0.5">
                 {HARDWARE_SCENARIO_IDS.map((hwId) => {
@@ -1194,14 +1254,22 @@ export function StudioWorkbench({
                         active
                           ? hwId === "ai_glasses_rgb"
                             ? "bg-white text-[#047857] shadow-xs ring-1 ring-[#a7f3d0]"
-                            : hwId === "smartphone"
-                              ? "bg-white text-[var(--accent-cobalt)] shadow-xs ring-1 ring-[var(--accent-cobalt-border)]"
-                              : "bg-white text-[var(--ink-primary)] shadow-xs"
+                            : hwId === "android_xr_glasses"
+                              ? "bg-white text-teal-700 shadow-xs ring-1 ring-teal-300"
+                              : hwId === "pico_os_6"
+                                ? "bg-white text-sky-700 shadow-xs ring-1 ring-sky-300"
+                                : hwId === "smartphone"
+                                  ? "bg-white text-[var(--accent-cobalt)] shadow-xs ring-1 ring-[var(--accent-cobalt-border)]"
+                                  : "bg-white text-[var(--ink-primary)] shadow-xs"
                           : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                       }`}
                     >
                       {hwId === "ai_glasses_rgb" ? (
                         <Glasses className="h-3.5 w-3.5" />
+                      ) : hwId === "android_xr_glasses" ? (
+                        <ScanEye className="h-3.5 w-3.5" />
+                      ) : hwId === "pico_os_6" ? (
+                        <Box className="h-3.5 w-3.5" />
                       ) : hwId === "smartphone" ? (
                         <Smartphone className="h-3.5 w-3.5" />
                       ) : (
@@ -1309,7 +1377,7 @@ export function StudioWorkbench({
                   }
                 }}
                 rows={2}
-                placeholder="输入任意需求，切换上方硬件场景（默认 / AI 眼镜·Meta / 手机·iPhone 18 Pro），点击运行体验硬件感知的 Phase 1 推理…"
+                placeholder="输入任意需求，切换上方硬件场景（默认 / Meta 眼镜 / Android XR / PICO OS 6 / iPhone 18 Pro），点击运行或 5 端并行对比…"
                 className="w-full resize-none rounded-lg border border-[var(--border-strong)] bg-[var(--surface-canvas)] px-3.5 py-2.5 text-[13.5px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent-cobalt)] focus:bg-white focus:outline-none"
               />
             </div>
@@ -1341,17 +1409,17 @@ export function StudioWorkbench({
                 disabled={isRunning || isMultiHwRunning}
                 onClick={() => void executeAllHardwareParallel(prompt)}
                 className="inline-flex h-[46px] items-center justify-center gap-2 rounded-lg border border-[var(--accent-cobalt-border)] bg-[var(--accent-cobalt-soft)] px-4 text-[13px] font-medium text-[var(--accent-cobalt)] transition hover:bg-blue-100/80 disabled:opacity-60"
-                title="同时并发执行 默认桌面 / Meta Ray-Ban Display / iPhone 18 Pro 三端管线并分别统计耗时"
+                title="先锁定 1 份跨端权威事实基线，再同时并发执行 5 大硬件平台（默认 / Meta / Android XR / PICO OS 6 / iPhone 18 Pro）并复核一致性"
               >
                 {isMultiHwRunning ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    三端并行中 {(multiHwWallMs / 1000).toFixed(1)}s
+                    5 端并行中 {(multiHwWallMs / 1000).toFixed(1)}s
                   </>
                 ) : (
                   <>
                     <Layers className="h-4 w-4" />
-                    三端并行对比
+                    5 端并行对比（同源事实）
                   </>
                 )}
               </button>
@@ -1362,7 +1430,7 @@ export function StudioWorkbench({
         {multiHwRuns ? (
           <section
             id="multi-hardware-results-bar"
-            aria-label="三端硬件并行耗时统计"
+            aria-label="5 端硬件并行耗时与事实一致性复核"
             className="rounded-xl border border-[var(--accent-cobalt-border)] bg-[var(--surface-card)] p-3.5 shadow-[0_1px_2px_rgba(23,23,23,0.03)]"
           >
             {(() => {
@@ -1370,9 +1438,9 @@ export function StudioWorkbench({
                 id,
                 entry: multiHwRuns[id],
               }));
-              const doneEntries = entries.filter((x) => x.entry.status === "done");
+              const doneEntries = entries.filter((x) => x.entry?.status === "done");
               const serialSumMs = doneEntries.reduce(
-                (acc, x) => acc + x.entry.latencyMs,
+                (acc, x) => acc + (x.entry?.latencyMs ?? 0),
                 0,
               );
               const speedup =
@@ -1385,7 +1453,7 @@ export function StudioWorkbench({
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--ink-primary)]">
                         <Layers className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" />
-                        三端并行耗时对照（点击卡片即时切换画布与检视器）
+                        5 端并行耗时对照（点击卡片即时切换画布与检视器）
                       </span>
                       <span
                         id="multi-hw-wall-badge"
@@ -1395,18 +1463,73 @@ export function StudioWorkbench({
                       </span>
                       {speedup ? (
                         <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-mono text-[10.5px] text-emerald-700">
-                          三端累计 {(serialSumMs / 1000).toFixed(2)}s · 并行提速 {speedup}×
+                          累计 {(serialSumMs / 1000).toFixed(2)}s · 提速 {speedup}×
+                        </span>
+                      ) : null}
+                      {multiHwConsistency ? (
+                        <span
+                          id="multi-hw-consistency-badge"
+                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[10.5px] font-semibold ${
+                            multiHwConsistency.discrepancies.length === 0
+                              ? "border-emerald-300 bg-emerald-50 text-emerald-700"
+                              : "border-amber-300 bg-amber-50 text-amber-800"
+                          }`}
+                        >
+                          <ShieldCheck className="h-3 w-3" />
+                          跨硬件事实一致性 {multiHwConsistency.consistencyScore}/100
                         </span>
                       ) : null}
                     </div>
                     <span className="font-mono text-[10.5px] text-[var(--ink-muted)]">
-                      已完成 {doneEntries.length}/3 端 · 当前查看：
+                      已完成 {doneEntries.length}/{HARDWARE_SCENARIO_IDS.length} 端 · 当前查看：
                       {HARDWARE_SCENARIOS[hardwareScenario].shortLabel}
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+                  {multiHwAnchor || multiHwConsistency ? (
+                    <div
+                      id="multi-hw-fact-audit-panel"
+                      className="mb-2.5 flex flex-col gap-1.5 rounded-lg border border-emerald-200/80 bg-emerald-50/45 px-3 py-2 text-[11px]"
+                    >
+                      {multiHwAnchor ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 font-semibold text-emerald-900">
+                            <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                            共享权威基线（{multiHwAnchor.asOfDate} · {multiHwAnchor.latencyMs}ms）：
+                          </span>
+                          <span className="text-emerald-900">
+                            {multiHwAnchor.coreVerdict}
+                          </span>
+                          {multiHwAnchor.canonicalFacts.slice(0, 5).map((f) => (
+                            <span
+                              key={f.key}
+                              className="rounded-full border border-emerald-200 bg-white px-2 py-0.5 font-mono text-[10px] text-emerald-800"
+                            >
+                              {f.label}: {f.value}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                      {multiHwConsistency ? (
+                        <div className="flex flex-wrap items-center gap-2 text-[10.5px]">
+                          {multiHwConsistency.matchedFacts.map((m, i) => (
+                            <span key={`m-${i}`} className="text-emerald-700">
+                              ✓ {m}
+                            </span>
+                          ))}
+                          {multiHwConsistency.discrepancies.map((d, i) => (
+                            <span key={`d-${i}`} className="font-medium text-amber-800">
+                              ⚠ {d}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
                     {entries.map(({ id, entry }) => {
+                      if (!entry) return null;
                       const spec = HARDWARE_SCENARIOS[id];
                       const isActive = hardwareScenario === id;
                       const bp = entry.blueprint;
@@ -1416,26 +1539,30 @@ export function StudioWorkbench({
                           id={`multi-hw-card-${id}`}
                           type="button"
                           onClick={() => handleSelectHardwareScenario(id)}
-                          className={`flex flex-col gap-1.5 rounded-lg border px-3 py-2.5 text-left transition ${
+                          className={`flex flex-col gap-1.5 rounded-lg border px-2.5 py-2 text-left transition ${
                             isActive
                               ? "border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)]/55 ring-1 ring-[var(--accent-cobalt)]/30"
                               : "border-[var(--border-hairline)] bg-[var(--surface-canvas)] hover:border-[var(--border-strong)]"
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--ink-primary)]">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[var(--ink-primary)]">
                               {id === "ai_glasses_rgb" ? (
                                 <Glasses className="h-3.5 w-3.5 text-[#047857]" />
+                              ) : id === "android_xr_glasses" ? (
+                                <ScanEye className="h-3.5 w-3.5 text-teal-600" />
+                              ) : id === "pico_os_6" ? (
+                                <Box className="h-3.5 w-3.5 text-sky-600" />
                               ) : id === "smartphone" ? (
                                 <Smartphone className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" />
                               ) : (
                                 <Monitor className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
                               )}
-                              {spec.shortLabel}
+                              <span className="truncate">{spec.shortLabel}</span>
                             </span>
                             <span
                               data-multi-hw-latency={id}
-                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold ${
+                              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
                                 entry.status === "done"
                                   ? "bg-[var(--status-ok-soft)] text-[var(--status-ok)]"
                                   : entry.status === "error"
@@ -1444,11 +1571,11 @@ export function StudioWorkbench({
                               }`}
                             >
                               {entry.status === "running" ? (
-                                <Loader2 className="h-3 w-3 animate-spin" />
+                                <Loader2 className="h-2.5 w-2.5 animate-spin" />
                               ) : entry.status === "done" ? (
-                                <CheckCircle2 className="h-3 w-3" />
+                                <CheckCircle2 className="h-2.5 w-2.5" />
                               ) : (
-                                <AlertTriangle className="h-3 w-3" />
+                                <AlertTriangle className="h-2.5 w-2.5" />
                               )}
                               {entry.latencyMs > 0
                                 ? `${(entry.latencyMs / 1000).toFixed(2)}s`
@@ -1456,14 +1583,19 @@ export function StudioWorkbench({
                             </span>
                           </div>
 
-                          <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-[10.5px] text-[var(--ink-muted)]">
+                          <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-[10px] text-[var(--ink-muted)]">
                             {bp ? (
                               <>
                                 <span>
                                   {bp.intent.quadrantAssessment.quadrant} ·{" "}
-                                  {bp.widgetPlan.widgets.length} 控件 · {bp.llmHops} 跳
+                                  {bp.widgetPlan.widgets.length} 控件
                                 </span>
-                                <span>校验 {bp.integrity.score}分</span>
+                                <span>
+                                  校验 {bp.integrity.score}
+                                  {bp.factVerification
+                                    ? ` · 准确 ${bp.factVerification.score}`
+                                    : ""}
+                                </span>
                               </>
                             ) : entry.error ? (
                               <span className="truncate text-[var(--status-err)]">
@@ -1618,46 +1750,107 @@ export function StudioWorkbench({
                   )}
                 </div>
 
-                <div className="flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--surface-muted)] p-0.5">
-                  <button
-                    id="viewport-desktop-btn"
-                    type="button"
-                    onClick={() => setDevice("desktop")}
-                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
-                      device === "desktop"
-                        ? "bg-white text-[var(--ink-primary)] shadow-xs"
-                        : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                    }`}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    id="preview-viewport-label"
+                    className="text-[10.5px] font-medium text-[var(--ink-muted)]"
+                    title="仅切换当前画布外壳尺寸与光学/空间渲染样式，不修改蓝图内容、不重调大模型"
                   >
-                    <Monitor className="h-3.5 w-3.5" />
-                    桌面
-                  </button>
-                  <button
-                    id="viewport-glasses-btn"
-                    type="button"
-                    onClick={() => setDevice("glasses")}
-                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
-                      device === "glasses"
-                        ? "bg-white text-[#047857] shadow-xs"
-                        : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                    }`}
+                    预览视口（仅换框）:
+                  </span>
+                  <div
+                    className="flex flex-wrap items-center rounded-md border border-[var(--border-hairline)] bg-[var(--surface-muted)] p-0.5"
+                    role="group"
+                    aria-label="预览视口画框切换（不重新生成内容）"
                   >
-                    <Glasses className="h-3.5 w-3.5" />
-                    Meta 眼镜
-                  </button>
-                  <button
-                    id="viewport-mobile-btn"
-                    type="button"
-                    onClick={() => setDevice("mobile")}
-                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
-                      device === "mobile"
-                        ? "bg-white text-[var(--accent-cobalt)] shadow-xs"
-                        : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                    }`}
-                  >
-                    <Smartphone className="h-3.5 w-3.5" />
-                    iPhone 18 Pro
-                  </button>
+                    <button
+                      id="viewport-desktop-btn"
+                      type="button"
+                      title="仅切宽屏 12 栅格画框，不重新生成蓝图"
+                      onClick={() => setDevice("desktop")}
+                      className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
+                        device === "desktop"
+                          ? "bg-white text-[var(--ink-primary)] shadow-xs"
+                          : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      <Monitor className="h-3.5 w-3.5" />
+                      宽屏
+                    </button>
+                    <button
+                      id="viewport-glasses-btn"
+                      type="button"
+                      title="仅切 Meta Ray-Ban Display 光学波导画框，不重新生成蓝图"
+                      onClick={() => setDevice("glasses")}
+                      className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
+                        device === "glasses"
+                          ? "bg-white text-[#047857] shadow-xs"
+                          : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      <Glasses className="h-3.5 w-3.5" />
+                      Meta HUD
+                    </button>
+                    <button
+                      id="viewport-android-xr-btn"
+                      type="button"
+                      title="仅切 Android XR Jetpack Glimmer 光学镜片画框，不重新生成蓝图"
+                      onClick={() => setDevice("android_xr")}
+                      className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
+                        device === "android_xr"
+                          ? "bg-white text-teal-700 shadow-xs"
+                          : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      <ScanEye className="h-3.5 w-3.5" />
+                      Android XR
+                    </button>
+                    <button
+                      id="viewport-spatial-mr-btn"
+                      type="button"
+                      title="仅切 PICO OS 6 Cloud Crystal 空间毛玻璃窗口画框，不重新生成蓝图"
+                      onClick={() => setDevice("spatial_mr")}
+                      className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
+                        device === "spatial_mr"
+                          ? "bg-white text-sky-700 shadow-xs"
+                          : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      <Box className="h-3.5 w-3.5" />
+                      PICO MR
+                    </button>
+                    <button
+                      id="viewport-mobile-btn"
+                      type="button"
+                      title="仅切 iPhone 18 Pro 竖屏画框，不重新生成蓝图"
+                      onClick={() => setDevice("mobile")}
+                      className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
+                        device === "mobile"
+                          ? "bg-white text-[var(--accent-cobalt)] shadow-xs"
+                          : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      <Smartphone className="h-3.5 w-3.5" />
+                      竖屏壳
+                    </button>
+                  </div>
+                  {(() => {
+                    const bpHw =
+                      blueprint.hardwareScenario ??
+                      blueprint.intent.hardwareAdaptation?.hardware ??
+                      "default";
+                    const expectedDev = HARDWARE_SCENARIOS[bpHw].defaultPreviewDevice;
+                    if (device === expectedDev) return null;
+                    return (
+                      <span
+                        id="viewport-mismatch-badge"
+                        className="rounded-full border border-[#fde68a] bg-[#fffbeb] px-2 py-0.5 text-[10px] font-medium text-[#b45309]"
+                        title="当前画框与蓝图生成时的目标硬件不同；若需按新硬件重新推理生成内容，请使用上方「硬件场景」并点击运行"
+                      >
+                        当前为「{HARDWARE_SCENARIOS[bpHw].shortLabel}」蓝图套壳预览
+                      </span>
+                    );
+                  })()}
                 </div>
               </div>
 

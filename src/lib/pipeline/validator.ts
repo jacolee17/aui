@@ -1,4 +1,7 @@
-import { HARDWARE_SCENARIOS } from "@/lib/catalog/hardware";
+import {
+  HARDWARE_SCENARIOS,
+  isOpticalHudHardware,
+} from "@/lib/catalog/hardware";
 import {
   QUADRANT_SHELLS,
   resolveQuadrantFromScores,
@@ -8,9 +11,20 @@ import type { WidgetPlanResult } from "@/lib/schemas/widgets";
 import type { LayoutPlanResult } from "@/lib/schemas/layout";
 import type { IntegrityIssue, IntegrityReport } from "@/lib/schemas/pipeline";
 
+const INTERACTIVE_SOURCE_WIDGETS = new Set([
+  "tab_switcher",
+  "segmented_toggle",
+  "filter_bar",
+  "parameter_slider",
+  "stepper_toggle_group",
+  "date_time_picker",
+  "form_group",
+]);
+
 /**
  * Validate cross-stage referential integrity, grid sanity, state bindings,
- * 2x2 quadrant score consistency, allowed macro-shell archetypes, hardware ergonomics, and data contract refs.
+ * 2x2 quadrant score consistency, allowed macro-shell archetypes, hardware ergonomics,
+ * dead interactive controls, redundant widget overlap, and data contract refs.
  */
 export function validatePipelineIntegrity(
   intent: IntentResult,
@@ -22,6 +36,7 @@ export function validatePipelineIntegrity(
 
   const hardware = intent.hardwareAdaptation?.hardware ?? "default";
   const hwSpec = HARDWARE_SCENARIOS[hardware];
+  const isOpticalHud = isOpticalHudHardware(hardware);
 
   // Quadrant score & macro-shell conformance
   const q = intent.quadrantAssessment;
@@ -39,10 +54,10 @@ export function validatePipelineIntegrity(
   }
 
   const shell = QUADRANT_SHELLS[q.quadrant];
-  const glassesSingleColAllowed =
-    hardware === "ai_glasses_rgb" && layoutPlan.archetype === "single_column_flow";
+  const hudSingleColAllowed =
+    isOpticalHud && layoutPlan.archetype === "single_column_flow";
   if (
-    !glassesSingleColAllowed &&
+    !hudSingleColAllowed &&
     !shell.allowedArchetypes.includes(layoutPlan.archetype)
   ) {
     warnings.push({
@@ -53,8 +68,10 @@ export function validatePipelineIntegrity(
   }
 
   const [minW, maxW] = shell.recommendedWidgetRange;
-  const effectiveMinW = hardware === "ai_glasses_rgb" ? 1 : minW;
-  const effectiveMaxW = Math.min(maxW, hwSpec.maxRecommendedWidgets);
+  const effectiveMinW = isOpticalHud ? 1 : minW;
+  const effectiveMaxW = isOpticalHud
+    ? 12
+    : Math.min(maxW, hwSpec.maxRecommendedWidgets);
   if (
     widgetPlan.widgets.length < effectiveMinW ||
     widgetPlan.widgets.length > effectiveMaxW
@@ -132,6 +149,53 @@ export function validatePipelineIntegrity(
         });
       }
     }
+  }
+
+  // Detect dead / unconsumed interactive controls (useless tabs, filters, sliders)
+  for (const w of widgetPlan.widgets) {
+    if (!INTERACTIVE_SOURCE_WIDGETS.has(w.componentType)) continue;
+    if (w.writesState.length === 0) {
+      warnings.push({
+        code: "DEAD_INTERACTIVE_CONTROL",
+        severity: "warning",
+        widgetId: w.id,
+        message: `交互控件 ${w.id}（${w.componentType} · ${w.title}）未写入任何 stateModel 键，可能导致点击无响应或多余冗余。`,
+      });
+      continue;
+    }
+    const consumedByOther = widgetPlan.widgets.some(
+      (other) =>
+        other.id !== w.id &&
+        other.readsState.some((rk) => w.writesState.includes(rk)),
+    );
+    if (!consumedByOther) {
+      warnings.push({
+        code: "DEAD_INTERACTIVE_CONTROL",
+        severity: "warning",
+        widgetId: w.id,
+        message: `交互控件 ${w.id}（${w.title}）写入状态 [${w.writesState.join(", ")}]，但无任何下游展示控件读取，建议绑定联动或移除。`,
+      });
+    }
+  }
+
+  // Detect redundant widget duplication that hurts information density
+  const typeCounts = new Map<string, number>();
+  for (const w of widgetPlan.widgets) {
+    typeCounts.set(w.componentType, (typeCounts.get(w.componentType) ?? 0) + 1);
+  }
+  if ((typeCounts.get("header_summary") ?? 0) > 1) {
+    warnings.push({
+      code: "REDUNDANT_WIDGET_OVERLAP",
+      severity: "warning",
+      message: "检测到多个 header_summary 顶部摘要，建议合并为 1 个高信噪比标题卡片。",
+    });
+  }
+  if ((typeCounts.get("kpi_metric_row") ?? 0) > 1) {
+    warnings.push({
+      code: "REDUNDANT_WIDGET_OVERLAP",
+      severity: "warning",
+      message: "检测到多个 kpi_metric_row 指标行，建议合并进 1 个指标卡提升信息密度。",
+    });
   }
 
   let totalPlaced = 0;

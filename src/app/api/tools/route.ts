@@ -7,6 +7,7 @@ import {
   resolveConnectorCredentials,
   sanitizeProxyUrl,
 } from "@/lib/connectors/live-apis";
+import { searchWebImages } from "@/lib/connectors/image-search";
 import type {
   ConnectorCredentials,
   RouteTravelMode,
@@ -66,6 +67,7 @@ async function handleToolAction(
               "OpenStreetMap Nominatim 真实 POI",
               "OSRM 真实道路导航",
               "Open Exchange Rates 实时汇率",
+              "Wikipedia / Wikimedia Web 图片搜索",
             ],
           },
         },
@@ -146,12 +148,30 @@ async function handleToolAction(
       );
     }
 
+    case "images": {
+      const query = String(params.query ?? params.q ?? "").trim();
+      if (!query) {
+        return NextResponse.json(
+          { ok: false, code: "MISSING_QUERY", message: "请提供图片搜索关键词 query" },
+          { status: 400 },
+        );
+      }
+      const data = await searchWebImages({
+        query,
+        limit: parseOptionalNumber(params.limit) ?? 4,
+      });
+      return NextResponse.json(
+        { ok: true, action, latencyMs: Date.now() - startedAt, data },
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
     default:
       return NextResponse.json(
         {
           ok: false,
           code: "UNSUPPORTED_ACTION",
-          message: `不支持的 action: ${action}（可选: status | weather | places | route | fx）`,
+          message: `不支持的 action: ${action}（可选: status | weather | places | route | fx | images）`,
         },
         { status: 400 },
       );

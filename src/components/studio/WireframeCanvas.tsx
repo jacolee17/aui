@@ -56,7 +56,8 @@ export function WireframeCanvas({
   onSelectWidget,
   integrity,
 }: WireframeCanvasProps) {
-  const isSingleColumn = device === "mobile" || device === "glasses";
+  const isSingleColumn =
+    device === "mobile" || device === "glasses" || device === "android_xr";
 
   if (!blueprint) {
     return (
@@ -127,9 +128,13 @@ export function WireframeCanvas({
           <span className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-muted)] px-2 py-1 font-mono text-[10.5px] text-[var(--ink-secondary)]">
             {device === "glasses"
               ? "Meta HUD 单栏"
-              : device === "mobile"
-                ? "移动单栏"
-                : "桌面 12 列"}
+              : device === "android_xr"
+                ? "Android XR 单栏"
+                : device === "spatial_mr"
+                  ? "PICO MR 12 列"
+                  : device === "mobile"
+                    ? "移动单栏"
+                    : "桌面 12 列"}
           </span>
         </div>
       </div>

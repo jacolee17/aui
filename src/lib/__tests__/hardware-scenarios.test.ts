@@ -50,7 +50,13 @@ describe("Hardware scenarios — Phase 1 reasoning & constraints", () => {
 
     const parsedReq = PipelineRunRequestSchema.parse({ prompt: "测试烤羊肉" });
     expect(parsedReq.hardwareScenario).toBe("default");
-    expect(HARDWARE_SCENARIO_IDS).toEqual(["default", "ai_glasses_rgb", "smartphone"]);
+    expect(HARDWARE_SCENARIO_IDS).toEqual([
+      "default",
+      "ai_glasses_rgb",
+      "android_xr_glasses",
+      "pico_os_6",
+      "smartphone",
+    ]);
   });
 
   it("injects distinct Meta Ray-Ban Display & iPhone 18 Pro Phase 1 reasoning guidance into Intent & Turbo prompts", () => {
@@ -155,32 +161,42 @@ describe("Hardware scenarios — Phase 1 reasoning & constraints", () => {
     expect(glassesBp.hardwareScenario).toBe("ai_glasses_rgb");
     expect(phoneBp.hardwareScenario).toBe("smartphone");
 
-    // AI Glasses: RGB camera vision + edge_vlm, <=4 widgets, no avoidWidgets, single_column_flow, 100/100
+    // AI Glasses: RGB camera vision + edge_vlm, unrestricted widget count (no <=4 truncation), avoidWidgets converted, single_column_flow, priority-sorted, 100/100
     expect(glassesBp.intent.hardwareAdaptation.hardware).toBe("ai_glasses_rgb");
     expect(glassesBp.intent.hardwareAdaptation.sensorInputs.length).toBeGreaterThan(0);
+    expect(glassesBp.intent.fiveQuestions.nextActions.join(" ")).toContain("无需语音追问");
     expect(
       glassesBp.intent.fiveQuestions.acquisitionPlan.some(
         (a) => a.channel === "camera_vision" && a.runtime === "edge_vlm",
       ),
     ).toBe(true);
-    expect(glassesBp.widgetPlan.widgets.length).toBeLessThanOrEqual(4);
+    expect(glassesBp.widgetPlan.widgets.length).toBe(desktopBp.widgetPlan.widgets.length);
     for (const w of glassesBp.widgetPlan.widgets) {
       expect(HARDWARE_SCENARIOS.ai_glasses_rgb.avoidWidgets).not.toContain(w.componentType);
     }
+    const glassesSlotTypes = glassesBp.layoutPlan.sections[0].slots.map((s) => {
+      return glassesBp.widgetPlan.widgets.find((w) => w.id === s.widgetId)!.componentType;
+    });
+    expect(glassesSlotTypes[0]).toBe("header_summary");
+    expect(glassesSlotTypes.indexOf("kpi_metric_row")).toBeLessThan(
+      glassesSlotTypes.indexOf("key_value_details"),
+    );
     expect(glassesBp.layoutPlan.archetype).toBe("single_column_flow");
     expect(glassesBp.layoutPlan.viewport).toBe("inline_card");
     expect(glassesBp.integrity.valid).toBe(true);
     expect(glassesBp.integrity.score).toBe(100);
-    expect(glassesBp.markdownSpec).toContain("带 RGB Camera 的 AI 眼镜");
+    expect(glassesBp.markdownSpec).toContain("Meta AI 眼镜");
 
-    // Smartphone: device_sensor, <=6 widgets, 100/100
+    // Smartphone: task-driven camera_vision (Visual Intelligence without fabricating GPS/LiDAR), <=6 widgets, 100/100
     expect(phoneBp.intent.hardwareAdaptation.hardware).toBe("smartphone");
     expect(
       phoneBp.intent.fiveQuestions.acquisitionPlan.some(
-        (a) => a.channel === "device_sensor",
+        (a) => a.channel === "camera_vision" || a.channel === "device_sensor",
       ),
     ).toBe(true);
-    expect(phoneBp.widgetPlan.widgets.length).toBeLessThanOrEqual(6);
+    expect(phoneBp.widgetPlan.widgets.length).toBeLessThanOrEqual(
+      HARDWARE_SCENARIOS.smartphone.maxRecommendedWidgets,
+    );
     expect(phoneBp.integrity.valid).toBe(true);
     expect(phoneBp.integrity.score).toBe(100);
 
@@ -190,8 +206,10 @@ describe("Hardware scenarios — Phase 1 reasoning & constraints", () => {
       runPipeline({ prompt: schedulePrompt, provider: "mock", hardwareScenario: "ai_glasses_rgb" }, { mockDelayMs: 0 }),
       runPipeline({ prompt: schedulePrompt, provider: "mock", hardwareScenario: "smartphone" }, { mockDelayMs: 0 }),
     ]);
-    expect(schedGlasses.intent.quadrantAssessment.quadrant).not.toBe("Q2_WORKBENCH");
-    expect(schedGlasses.widgetPlan.widgets.length).toBeLessThanOrEqual(4);
+    expect(
+      schedGlasses.widgetPlan.widgets.some((w) => w.componentType === "calendar_agenda"),
+    ).toBe(false);
+    expect(schedGlasses.widgetPlan.widgets.length).toBeGreaterThanOrEqual(4);
     expect(schedGlasses.integrity.score).toBe(100);
     expect(
       schedPhone.widgetPlan.widgets.some((w) => w.componentType === "calendar_agenda"),
@@ -199,7 +217,7 @@ describe("Hardware scenarios — Phase 1 reasoning & constraints", () => {
     expect(schedPhone.integrity.score).toBe(100);
   });
 
-  it("emits HARDWARE_WIDGET_UNSUITABLE warning when desktop-heavy widgets are placed on AI Glasses", async () => {
+  it("emits HARDWARE_WIDGET_UNSUITABLE warning (without widget-count penalty) when desktop-heavy widgets are placed on AI Glasses", async () => {
     const desktopBp = await runPipeline(
       { prompt: "我要准备烤羊肉，但不确定准备多少料", provider: "mock", hardwareScenario: "default" },
       { mockDelayMs: 0 },
@@ -218,7 +236,66 @@ describe("Hardware scenarios — Phase 1 reasoning & constraints", () => {
     ).toBe(true);
     expect(
       report.warnings.some((w) => w.code === "QUADRANT_WIDGET_BUDGET"),
-    ).toBe(true);
+    ).toBe(false);
+  });
+
+  it("sorts AI glasses TurboWire widgets by canonical information priority and includes proactive visual rules in prompts", () => {
+    const glassesIntentPrompt = buildIntentPrompt("现在能拍吗", "ai_glasses_rgb");
+    expect(glassesIntentPrompt.system).toContain("主动视觉全显");
+    expect(glassesIntentPrompt.system).toContain("严禁默认用户会语音追问");
+
+    const wire = TurboWireSchema.parse({
+      intent: {
+        uiNeeded: true,
+        primaryIntent: "monitor_check",
+        taskDomain: "摄影决策",
+        taskTitle: "拍摄条件 HUD",
+        coreProblem: "判断当前光线与构图是否可直接拍摄",
+        nextActions: ["抬眼查看判定与参数", "必要时轻捏切换模式"],
+        decisions: [{ k: "mode", q: "拍摄模式", range: "人像/风景" }],
+        requiredInfo: ["能否拍摄判定", "光线与风险", "推荐参数"],
+        acq: [
+          { n: "环境光线与构图", ch: "camera_vision", rt: "edge_vlm", d: "12MP镜头实时检测" },
+        ],
+        hw: {
+          inputs: ["RGB 镜头实时检测", "Neural Band 切换"],
+          sensors: ["12MP RGB 自动测光与逆光识别"],
+          constraint: "主动视觉全显单列 HUD",
+          shift: "先不限控件再合并同类按优先级排序",
+        },
+        runtime: "none",
+        eff: 6,
+        cnt: 5,
+        quadrant: "Q1_TOOL",
+        rationale: "主动视觉直出拍摄判定",
+      },
+      state: [{ k: "mode", label: "模式", t: "string", def: "人像" }],
+      widgets: [
+        { id: "w_kv", type: "key_value_details", title: "完整条件明细", reads: [], writes: [], hint: "光线/逆光/风速" },
+        { id: "w_toggle", type: "segmented_toggle", title: "拍摄模式", reads: ["mode"], writes: ["mode"], hint: "人像/风景" },
+        { id: "w_alert", type: "alert_callout", title: "现在能拍吗", reads: [], writes: [], hint: "可直接拍" },
+        { id: "w_head", type: "header_summary", title: "拍摄状态", reads: [], writes: [], hint: "实时检测" },
+      ],
+      layout: {
+        archetype: "single_column_flow",
+        sections: [
+          {
+            role: "primary_workspace",
+            title: "主区",
+            type: "stack",
+            slots: [
+              { w: "w_kv", span: 12, emp: "normal" },
+              { w: "w_toggle", span: 12, emp: "normal" },
+              { w: "w_alert", span: 12, emp: "hero" },
+              { w: "w_head", span: 12, emp: "normal" },
+            ],
+          },
+        ],
+      },
+    });
+    const hydrated = hydrateTurboWire(wire, "ai_glasses_rgb");
+    const orderedIds = hydrated.layoutPlan.sections[0].slots.map((s) => s.widgetId);
+    expect(orderedIds).toEqual(["w_head", "w_alert", "w_toggle", "w_kv"]);
   });
 
   it("auto-selects contextual POV photos for Meta Display optical blend HUD and ships all backdrop assets", () => {

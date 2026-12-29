@@ -1,6 +1,8 @@
 import {
   HARDWARE_SCENARIOS,
   getDefaultHardwareAdaptation,
+  getGlassesWidgetPriority,
+  promptNeedsPhysicalSensor,
   type HardwareScenarioId,
 } from "@/lib/catalog/hardware";
 import {
@@ -777,75 +779,127 @@ function adaptBundleForHardware(
   }
 
   const hwSpec = HARDWARE_SCENARIOS[hardware];
+  const sensorNeed = promptNeedsPhysicalSensor(prompt);
 
-  if (hardware === "ai_glasses_rgb") {
+  if (hardware === "ai_glasses_rgb" || hardware === "android_xr_glasses") {
+    const isAndroidXr = hardware === "android_xr_glasses";
     const sensorDesc = inferGlassesSensorDetail(prompt);
-    const oldQuadrant = bundle.intent.quadrantAssessment.quadrant;
-    const trimmedDecisions = bundle.intent.fiveQuestions.decisionsToMake.slice(0, 1);
+    const trimmedDecisions = bundle.intent.fiveQuestions.decisionsToMake;
     const hasDecision = trimmedDecisions.length > 0;
     const newEff = hasDecision
       ? Math.min(7, Math.max(6, bundle.intent.quadrantAssessment.efficiencyScore))
       : Math.min(4, bundle.intent.quadrantAssessment.efficiencyScore);
-    const newCnt = Math.min(4, bundle.intent.quadrantAssessment.contentScore);
-    const newQuadrant = resolveQuadrantFromScores(newEff, newCnt, hasDecision);
+    const realCnt = bundle.intent.quadrantAssessment.contentScore;
+    const newQuadrant = resolveQuadrantFromScores(newEff, realCnt, hasDecision);
 
-    bundle.intent.hardwareAdaptation = {
-      hardware: "ai_glasses_rgb",
-      primaryInputModalities: [
-        "12MP RGB 镜头扫视/3x 变焦",
-        "Meta Neural Band sEMG 肌电微手势",
-        "6 麦空间语音指令",
-      ],
-      sensorInputs: [sensorDesc, "Meta Neural Band 肌电捏合/滑动/旋腕 + 6 麦语音定向播报"],
-      displayConstraint: "右眼单目 600×600 · 20° FOV 平面私密 HUD（≤4 模块，5000 nits）",
-      quadrantShiftNote: `对照 Meta Ray-Ban Display 单目 HUD 压低内容密度并以 RGB 视觉替代手填，从 ${oldQuadrant} 收敛为 ${newQuadrant}`,
-    };
-    bundle.intent.fiveQuestions.nextActions = [
-      "12MP 镜头扫一眼确认 RGB 视觉识别初值",
-      "Neural Band 轻捏/指尖滑动或语音一句微调核心项",
-    ];
+    const dynamicSensorInputs: string[] = [];
+    if (sensorNeed.needsCamera) {
+      dynamicSensorInputs.push(
+        isAndroidXr
+          ? "Jetpack Projected RGB 镜头 + Gemini Live 实景识别与 OCR"
+          : sensorDesc,
+      );
+    }
+    if (sensorNeed.needsLocation || sensorNeed.needsSpatialDepth) {
+      dynamicSensorInputs.push(
+        isAndroidXr
+          ? "ARCore for Jetpack XR 空间定位与运动追踪"
+          : "协同手机实时定位与空间方向感知",
+      );
+    }
+
+    bundle.intent.hardwareAdaptation = isAndroidXr
+      ? {
+          hardware: "android_xr_glasses",
+          primaryInputModalities: [
+            "镜腿触控板滑动/轻点（Glimmer 翡翠青轮廓焦点）",
+            "Gemini Live 语音指令（辅助微调）",
+            ...(sensorNeed.needsCamera ? ["Jetpack Projected 第一视角识图"] : []),
+          ],
+          sensorInputs: dynamicSensorInputs,
+          displayConstraint:
+            "Android XR 光学透视 Glimmer · 黑底全透明 · 合并高密度单列 HUD（不限控件数）",
+          quadrantShiftNote:
+            "对照 Jetpack Compose Glimmer 主动视觉直出全部关键信息（不依赖语音追问），按需启用传感器并合并高密度卡片",
+        }
+      : {
+          hardware: "ai_glasses_rgb",
+          primaryInputModalities: [
+            "Meta Neural Band sEMG 肌电微手势",
+            "6 麦空间语音指令（辅助微调）",
+            ...(sensorNeed.needsCamera ? ["12MP RGB 第一视角扫视/3x 变焦"] : []),
+          ],
+          sensorInputs: dynamicSensorInputs,
+          displayConstraint:
+            "右眼单目 600×600 · 主动视觉全显 · 合并高密度单列 HUD（不限控件数）",
+          quadrantShiftNote:
+            "对照 Meta Ray-Ban Display 主动视觉直出全部判定与关键数据（不默认用户语音追问），先不限控件再合并同类按优先级排布",
+        };
+
+    bundle.intent.fiveQuestions.nextActions = isAndroidXr
+      ? [
+          "抬眼在 Glimmer 光学卡片直接看清全部判定、指标与风险（无需语音追问）",
+          "如需微调，轻滑镜腿触控板切焦轻点，或语音唤起 Gemini 辅助",
+        ]
+      : [
+          "抬眼即可直接看清全部判定、关键指标与风险提示（无需语音追问）",
+          "如需调整，用 Neural Band 轻捏/旋腕或语音微调核心选项",
+        ];
     bundle.intent.fiveQuestions.decisionsToMake = trimmedDecisions;
-    bundle.intent.fiveQuestions.acquisitionPlan = [
-      {
-        infoName: "第一视角场景与实物特征",
-        channel: "camera_vision",
-        runtime: "edge_vlm",
-        detail: sensorDesc,
-      },
-      ...bundle.intent.fiveQuestions.acquisitionPlan
-        .filter((a) => a.channel !== "camera_vision")
-        .slice(0, 2),
-    ];
+
+    if (sensorNeed.needsCamera) {
+      bundle.intent.fiveQuestions.acquisitionPlan = [
+        {
+          infoName: "第一视角场景与实物特征",
+          channel: "camera_vision",
+          runtime: "edge_vlm",
+          detail: isAndroidXr
+            ? "Jetpack Projected 镜头 + Gemini Live 实景 OCR/识物"
+            : sensorDesc,
+        },
+        ...bundle.intent.fiveQuestions.acquisitionPlan
+          .filter((a) => a.channel !== "camera_vision")
+          .slice(0, 2),
+      ];
+    }
+
     bundle.intent.quadrantAssessment = {
       efficiencyScore: newEff,
       efficiencyReason: hasDecision
-        ? "保留 1 项 Neural Band 肌电手势/语音快调变量，其余由 12MP RGB 自动感知。"
-        : "右眼单目 HUD 免手扫读直出结论，无需手动调参。",
-      contentScore: newCnt,
-      contentReason: "Meta Ray-Ban Display 600×600 · 20° FOV 平面 HUD 严控信息密度。",
+        ? isAndroidXr
+          ? "同类微操合并后以镜腿滑选/轻点快调，Glimmer 轮廓清晰聚焦。"
+          : "同类微操合并后以 Neural Band 手势/语音快调。"
+        : "光学透视 HUD 主动视觉直出全部结论与关键条件。",
+      contentScore: realCnt,
+      contentReason: "按任务真实必要信息量如实评估，不因眼镜小屏人为隐去关键信息。",
       quadrant: newQuadrant,
-      quadrantRationale: `按 Meta Ray-Ban Display 单目 HUD 约束收敛至 ${newQuadrant}（≤4 轻量模块）。`,
+      quadrantRationale: isAndroidXr
+        ? `按 Jetpack Compose Glimmer 光学规范保留全部必要信息，合并同类后单列排布（${newQuadrant}）。`
+        : `按 Meta Ray-Ban Display 主动视觉全显规范保留全部必要信息，合并同类后单列排布（${newQuadrant}）。`,
     };
-    bundle.intentReasoning = `[Meta Ray-Ban Display] ${sensorDesc}；效率 ${newEff} × 内容 ${newCnt} → 收敛至 ${newQuadrant} 单目 HUD。`;
+    bundle.intentReasoning = isAndroidXr
+      ? `[Android XR Glimmer] ${sensorNeed.needsCamera ? "按需启用实景视觉" : "无需强制摄像头"}；主动视觉全显 + 合并高密度单列 HUD → ${newQuadrant}。`
+      : `[Meta Ray-Ban Display] ${sensorNeed.needsCamera ? sensorDesc : "纯计算/信息场景无需强制摄像头"}；主动视觉全显 + 不限控件合并排布 → ${newQuadrant}。`;
 
-    // Keep at most 4 (or 3 for Q4_CARD) HUD-safe widgets without avoidWidgets
-    const maxHud = newQuadrant === "Q4_CARD" ? 3 : 4;
-    const safeWidgets = bundle.widgetPlan.widgets.filter(
-      (w) => !hwSpec.avoidWidgets.includes(w.componentType),
-    );
-    const prioritized = [...safeWidgets].sort((a, b) => {
-      const rank = (type: string) => {
-        if (type === "header_summary") return 0;
-        if (type === "kpi_metric_row") return 1;
-        if (type === "segmented_toggle") return 2;
-        if (type === "alert_callout" || type === "step_progress") return 3;
-        if (type === "checklist_panel" || type === "key_value_details") return 4;
-        if (type === "parameter_slider") return 5;
-        return 6;
-      };
-      return rank(a.componentType) - rank(b.componentType);
+    // Convert avoidWidgets into HUD-compliant high-density equivalents instead of dropping info
+    const convertedWidgets = bundle.widgetPlan.widgets.map((w) => {
+      if (w.componentType === "comparison_table") {
+        return { ...w, componentType: "key_value_details" as const };
+      }
+      if (w.componentType === "form_group") {
+        return { ...w, componentType: "stepper_toggle_group" as const };
+      }
+      if (w.componentType === "calendar_agenda") {
+        return { ...w, componentType: "timeline_schedule" as const };
+      }
+      return w;
     });
-    const keptWidgets = prioritized.slice(0, Math.max(1, maxHud));
+
+    const keptWidgets = [...convertedWidgets].sort(
+      (a, b) =>
+        getGlassesWidgetPriority(a.componentType) -
+        getGlassesWidgetPriority(b.componentType),
+    );
     const keptIds = new Set(keptWidgets.map((w) => w.id));
     const usedStateKeys = new Set<string>();
     for (const w of keptWidgets) {
@@ -869,11 +923,13 @@ function adaptBundleForHardware(
           consumedByWidgets: f.consumedByWidgets.filter((id) => keptIds.has(id)),
         }))
         .filter((f) => f.consumedByWidgets.length > 0);
-    bundle.widgetPlan.summary = `Meta Ray-Ban Display 单目 600×600 HUD 轻卡，仅保留 ${keptWidgets.length} 个免手扫读模块。`;
+    bundle.widgetPlan.summary = isAndroidXr
+      ? `Android XR Glimmer 主动视觉 HUD（共 ${keptWidgets.length} 个合并模块，按优先级单列排序）。`
+      : `Meta Ray-Ban Display 主动视觉全显 HUD（共 ${keptWidgets.length} 个合并模块，按信息优先级单列排序）。`;
     bundle.widgetPlan.omittedConsiderations = [
-      "已按 Meta Ray-Ban Display 20° FOV 单目 HUD 剔除宽表、手填表单与多栏复杂图，改用 12MP RGB 视觉与 Neural Band 肌电微手势。",
+      "未删减任何必要决策信息；已将宽表/打字表单/周历等非眼镜规范组件无损替换为高密度键值卡/步进开关/时间轴。",
     ];
-    bundle.widgetReasoning = `[Meta Ray-Ban Display] 裁剪为 ${keptWidgets.length} 个 HUD 适配件，避开 ${hwSpec.avoidWidgets.join("/")}。`;
+    bundle.widgetReasoning = `[${hwSpec.shortLabel}] 保留全部 ${keptWidgets.length} 个信息模块（转换 ${hwSpec.avoidWidgets.join("/")}），按优先级排序呈现。`;
 
     bundle.layoutPlan = {
       archetype: "single_column_flow",
@@ -881,8 +937,10 @@ function adaptBundleForHardware(
       gridColumns: 12,
       sections: [
         {
-          id: "sec_glasses_hud",
-          title: "Meta Ray-Ban Display 单目 HUD",
+          id: isAndroidXr ? "sec_android_xr_hud" : "sec_glasses_hud",
+          title: isAndroidXr
+            ? "Android XR Glimmer 主动视觉 HUD（按优先级排序）"
+            : "Meta Display 主动视觉 HUD（按优先级排序）",
           role: "primary_workspace",
           layoutType: "stack",
           slots: keptWidgets.map((w, idx) => ({
@@ -890,59 +948,131 @@ function adaptBundleForHardware(
             colSpan: 12,
             rowSpan: 1,
             minHeight: "sm",
-            emphasis: idx === 1 ? "hero" : "normal",
+            emphasis: idx <= 2 ? "hero" : "normal",
             notes: w.title,
           })),
         },
       ],
-      designNotes: "Meta Ray-Ban Display 右眼单目 600×600 HUD 单栏轻卡排布，一眼扫读、用完即隐。",
-      responsiveRules: ["Meta Ray-Ban Display 单目 600×600 · 20° HUD：单栏高对比轻卡，Neural Band 肌电微手势与 6 麦语音免手操作"],
+      designNotes: isAndroidXr
+        ? "Android XR Jetpack Compose Glimmer：黑底全透明、翡翠青轮廓焦点、合并高密度单列堆叠。"
+        : "Meta Ray-Ban Display 主动视觉全显：不限控件数、合并同类提升密度，按信息优先级与交互规范单列堆叠。",
+      responsiveRules: [
+        isAndroidXr
+          ? "Android XR OST 光学镜片：黑底全透明、目标间距≥8dp、镜腿滑动切焦与轻点确认"
+          : "Meta Ray-Ban Display 600×600 · 主动视觉全显：全部必要信息直接展示，Neural Band 肌电微手势与语音仅作辅助微调",
+      ],
     };
-    bundle.layoutReasoning = `[Meta Ray-Ban Display] 锁定 single_column_flow + inline_card 单目 HUD。`;
+    bundle.layoutReasoning = `[${hwSpec.shortLabel}] 锁定 single_column_flow + 按信息优先级全量展示。`;
     return bundle;
   }
 
-  // smartphone (iPhone 18 Pro)
+  if (hardware === "pico_os_6") {
+    const spatialSensors: string[] = [];
+    if (sensorNeed.needsSpatialDepth || sensorNeed.needsCamera) {
+      spatialSensors.push("PICO Space Pro 12ms 彩色透视 + SensePack 房间网格/空间锚点");
+    }
+    bundle.intent.hardwareAdaptation = {
+      hardware: "pico_os_6",
+      primaryInputModalities: [
+        "眼手协同（注视目标 + 捏合确认）",
+        "PanoScreen 360° 空间多窗 / 蓝牙键鼠",
+        "Cloud Crystal 自适应毛玻璃窗口",
+      ],
+      sensorInputs: spatialSensors,
+      displayConstraint:
+        "PICO OS 6 Cloud Crystal · 40~45 PPD 超清 12 栅格空间毛玻璃多栏工作台",
+      quadrantShiftNote:
+        "对照 PICO Space Pro (40+ PPD) 完整保留 12 栅格高密度多栏布局，按需启用空间透视感知",
+    };
+    bundle.intent.fiveQuestions.nextActions = [
+      "眼动注视高频控件轻捏微调，在 Cloud Crystal 多栏窗并行核对指标与图表",
+      "按需将辅助明细展开到 360dp 侧附窗（Subwindow）或结合键鼠深入编辑",
+    ];
+    if (sensorNeed.needsSpatialDepth) {
+      bundle.intent.fiveQuestions.acquisitionPlan = [
+        {
+          infoName: "空间深度与房间透视参考",
+          channel: "device_sensor",
+          runtime: "none",
+          detail: "PICO 12ms 彩色透视 + SensePack 空间建图按需采集",
+        },
+        ...bundle.intent.fiveQuestions.acquisitionPlan.slice(0, 2),
+      ];
+    }
+    bundle.intentReasoning = `[PICO OS 6] ${bundle.intentReasoning} 依托 40~45 PPD Cloud Crystal 空间毛玻璃窗口承载高密度 12 栅格多栏工作台。`;
+    bundle.widgetPlan.summary = `PICO OS 6 Cloud Crystal 空间多栏看板（共 ${bundle.widgetPlan.widgets.length} 个高密度模块，适配眼手捏合与键鼠）。`;
+    bundle.layoutPlan.designNotes = `PICO OS 6 Cloud Crystal 12 栅格空间毛玻璃排布（40~45 PPD），支持眼手注视捏合与 PanoScreen 多窗并行。`;
+    bundle.layoutPlan.responsiveRules = [
+      "PICO OS 6 Shared Space：主窗保持 12 栅格高密度多栏，辅助明细可停靠 360dp 侧附窗 Subwindow",
+    ];
+    return bundle;
+  }
+
+  // smartphone (iPhone 18 Pro) — task-driven sensors only!
+  const mobileSensors: string[] = [];
+  if (sensorNeed.needsCamera) {
+    mobileSensors.push("iPhone 18 Pro 全 48MP 三摄 Visual Intelligence 实景识图/OCR");
+  }
+  if (sensorNeed.needsSpatialDepth) {
+    mobileSensors.push("LiDAR 激光雷达测距与体积估算");
+  }
+  if (sensorNeed.needsLocation) {
+    mobileSensors.push("双频 GPS + U2 超宽带精准定位");
+  }
   bundle.intent.hardwareAdaptation = {
     hardware: "smartphone",
     primaryInputModalities: [
       "6.3\" ProMotion 单手拇指触控",
-      "Camera Control / Action Button 视觉智能",
       "缩小版灵动岛（3 项 Live Activities）",
+      ...(sensorNeed.needsCamera
+        ? ["Camera Control 视觉智能"]
+        : ["系统一键分享 / A20 Pro 端侧重算"]),
     ],
-    sensorInputs: [
-      "iPhone 18 Pro 全 48MP 三摄（可变光圈+微距+4x/8x 长焦）Visual Intelligence",
-      "LiDAR 激光雷达测距/体积估算 + 双频 GPS + U2 超宽带",
-    ],
-    displayConstraint: "6.3\" Super Retina XDR 竖屏单列紧凑卡片（3~6 模块，460 ppi · 120Hz）",
-    quadrantShiftNote: "对照 iPhone 18 Pro 依托 A20 Pro 2nm 端侧算力与 LiDAR/48MP 视觉，收口为单手竖屏卡片流",
+    sensorInputs: mobileSensors,
+    displayConstraint: "6.3\" Super Retina XDR 竖屏单列高密度卡片（3~7 模块，460 ppi · 120Hz）",
+    quadrantShiftNote: "对照 iPhone 18 Pro 依托 A20 Pro 端侧算力按需调用传感器，收口为高信噪比单手竖屏卡片流",
   };
-  bundle.intent.fiveQuestions.nextActions = [
-    "按 Camera Control 一键 Visual Intelligence 拍图或 LiDAR 测距",
-    "单手滑块微调并将进度挂起到灵动岛 Live Activity / 一键分享",
-  ];
-  bundle.intent.fiveQuestions.acquisitionPlan = [
-    {
-      infoName: "LiDAR 空间尺寸与双频 GPS 上下文",
-      channel: "device_sensor",
-      runtime: "none",
-      detail: "iPhone 18 Pro LiDAR 测距/体积与双频 GPS 自动获取",
-    },
-    {
-      infoName: "48MP Visual Intelligence 包装/实物识图",
-      channel: "camera_vision",
-      runtime: "edge_vlm",
-      detail: "Camera Control 触发 A20 Pro 端侧视觉智能 OCR",
-    },
-    ...bundle.intent.fiveQuestions.acquisitionPlan
-      .filter((a) => a.channel !== "device_sensor" && a.channel !== "camera_vision")
-      .slice(0, 1),
-  ];
-  bundle.intentReasoning = `[iPhone 18 Pro] ${bundle.intentReasoning} 结合 48MP Visual Intelligence、LiDAR 测距与 6.3" ProMotion 单手竖屏精简卡片。`;
+  bundle.intent.fiveQuestions.nextActions = sensorNeed.needsCamera
+    ? [
+        "按 Camera Control 一键 Visual Intelligence 拍图核对或测距",
+        "单手微调核心参数并将关键进度挂起到灵动岛 Live Activity",
+      ]
+    : [
+        "单手拇指滑动/切换核心参数，实时查看重算结果与建议",
+        "勾选进度清单，将核心结论一键分享或挂起到灵动岛 Live Activity",
+      ];
+  if (sensorNeed.needsCamera || sensorNeed.needsSpatialDepth || sensorNeed.needsLocation) {
+    const mobileAcq = [];
+    if (sensorNeed.needsSpatialDepth || sensorNeed.needsLocation) {
+      mobileAcq.push({
+        infoName: sensorNeed.needsSpatialDepth ? "LiDAR 空间尺寸" : "双频 GPS 定位上下文",
+        channel: "device_sensor" as const,
+        runtime: "none" as const,
+        detail: sensorNeed.needsSpatialDepth
+          ? "iPhone 18 Pro LiDAR 按需测距与体积估算"
+          : "双频 GPS 自动获取当前位置与周边距离",
+      });
+    }
+    if (sensorNeed.needsCamera) {
+      mobileAcq.push({
+        infoName: "48MP Visual Intelligence 包装/实物识图",
+        channel: "camera_vision" as const,
+        runtime: "edge_vlm" as const,
+        detail: "Camera Control 触发 A20 Pro 端侧视觉智能 OCR",
+      });
+    }
+    bundle.intent.fiveQuestions.acquisitionPlan = [
+      ...mobileAcq,
+      ...bundle.intent.fiveQuestions.acquisitionPlan
+        .filter((a) => a.channel !== "device_sensor" && a.channel !== "camera_vision")
+        .slice(0, Math.max(1, 3 - mobileAcq.length)),
+    ];
+  }
+  bundle.intentReasoning = `[iPhone 18 Pro] ${bundle.intentReasoning} 按需启用传感器，结合 6.3" ProMotion 单手竖屏精简高密度卡片。`;
 
   const shell = QUADRANT_SHELLS[bundle.intent.quadrantAssessment.quadrant];
   const maxMobile = Math.min(shell.recommendedWidgetRange[1], hwSpec.maxRecommendedWidgets);
-  // Replace avoidWidgets (calendar_agenda -> timeline_schedule) so widget count never drops below quadrant min
+  // Replace avoidWidgets (calendar_agenda -> timeline_schedule) and keep canonical priority ordering
   const adaptedWidgets = bundle.widgetPlan.widgets
     .map((w) =>
       hwSpec.avoidWidgets.includes(w.componentType)
@@ -971,7 +1101,7 @@ function adaptBundleForHardware(
         consumedByWidgets: f.consumedByWidgets.filter((id) => keptIds.has(id)),
       }))
       .filter((f) => f.consumedByWidgets.length > 0);
-  bundle.widgetPlan.summary = `iPhone 18 Pro 6.3\" 竖屏紧凑卡片（共 ${adaptedWidgets.length} 个模块），适配单手拇指操作与灵动岛挂起。`;
+  bundle.widgetPlan.summary = `iPhone 18 Pro 6.3\" 竖屏高密度卡片（共 ${adaptedWidgets.length} 个模块），适配单手拇指操作与灵动岛挂起。`;
   bundle.widgetReasoning = `[iPhone 18 Pro] 精简至 ${adaptedWidgets.length} 个 6.3\" 竖屏友好控件。`;
 
   bundle.layoutPlan = {

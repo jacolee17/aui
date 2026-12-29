@@ -4,12 +4,19 @@ import type { WidgetType } from "./components";
 export const HARDWARE_SCENARIO_IDS = [
   "default",
   "ai_glasses_rgb",
+  "android_xr_glasses",
+  "pico_os_6",
   "smartphone",
 ] as const;
 
 export type HardwareScenarioId = (typeof HARDWARE_SCENARIO_IDS)[number];
 
-export type PreviewDeviceMode = "desktop" | "glasses" | "mobile";
+export type PreviewDeviceMode =
+  | "desktop"
+  | "glasses"
+  | "android_xr"
+  | "spatial_mr"
+  | "mobile";
 
 export interface HardwareScenarioSpec {
   id: HardwareScenarioId;
@@ -29,6 +36,44 @@ export interface HardwareScenarioSpec {
   planningPromptGuidance: string;
 }
 
+export function isOpticalHudHardware(hw: HardwareScenarioId): boolean {
+  return hw === "ai_glasses_rgb" || hw === "android_xr_glasses";
+}
+
+export function isOpticalHudDevice(device: PreviewDeviceMode): boolean {
+  return device === "glasses" || device === "android_xr";
+}
+
+export function isSpatialMrDevice(device: PreviewDeviceMode): boolean {
+  return device === "spatial_mr";
+}
+
+/**
+ * Determines whether a prompt genuinely benefits from physical device sensors
+ * (camera OCR/vision, LiDAR/spatial depth, or GPS location), preventing models
+ * and mock adapters from fabricating irrelevant sensor usage on pure knowledge/math prompts.
+ */
+export function promptNeedsPhysicalSensor(prompt: string): {
+  needsCamera: boolean;
+  needsSpatialDepth: boolean;
+  needsLocation: boolean;
+} {
+  const text = prompt.trim();
+  const needsCamera =
+    /拍照|拍摄|构图|逆光|光线|货架|价签|配料表|包装|扫码|OCR|路牌|菜单|食材|羊肉|做饭|菜谱|穿搭|实拍|看眼前|识别|成分表|超市|冷柜|摆盘|颜色|镜片/i.test(
+      text,
+    );
+  const needsSpatialDepth =
+    /测量|尺寸|面积|体积|摆放|装修|家具|空间|房间|布局|3D|模型|展台|高度|距离|货架|LiDAR|空间锚点/i.test(
+      text,
+    );
+  const needsLocation =
+    /附近|周边|怎么走|导航|路线|探店|打卡|行程|旅行|出行|出发|景点|餐厅|咖啡|天气|带伞|穿衣|户外|自驾|骑行|步行|城市/i.test(
+      text,
+    );
+  return { needsCamera, needsSpatialDepth, needsLocation };
+}
+
 export const HARDWARE_SCENARIOS: Record<
   HardwareScenarioId,
   HardwareScenarioSpec
@@ -38,86 +83,190 @@ export const HARDWARE_SCENARIOS: Record<
     shortLabel: "默认",
     benchmarkDevice: "桌面宽屏 / 通用 Web",
     labelZh: "默认（桌面 / 通用 Web）",
-    tagline: "桌面宽屏 12 栅格 · 键鼠精确调参 · 全象限自由发挥",
+    tagline: "桌面宽屏 12 栅格 · 键鼠精确调参 · 高密度多栏看板",
     defaultPreviewDevice: "desktop",
     sensors: ["键鼠精准输入", "桌面浏览器算力"],
     inputModalities: ["键盘输入", "鼠标精准拖拽", "多标签切换"],
-    displayConstraints: "宽屏多栏画布（12 栅格），适合左参右果、对比矩阵与多图表并排。",
+    displayConstraints:
+      "宽屏多栏画布（12 栅格），适合左参右果、对比矩阵与多图表并排；强调高信息密度、按五问优先级自上而下排布，严禁堆砌无作用或重复控件。",
     maxRecommendedWidgets: 10,
     preferredQuadrants: ["Q1_TOOL", "Q2_WORKBENCH", "Q3_BRIEF", "Q4_CARD"],
     avoidWidgets: [],
     preferredWidgets: [],
     phase1PromptGuidance:
-      "目标硬件为【默认桌面 Web】：支持宽屏多栏布局、滑块精细调参、多维对照表与长结构阅读，按标准 2×2 象限打分即可，无需假设前置视觉摄像头或移动传感器。",
+      "目标硬件为【默认桌面 Web】：支持宽屏多栏布局、滑块精细调参、多维对照表与长结构阅读，按标准 2×2 象限打分即可；无前置物理传感器，\`sensorInputs\` 保持 \`[]\`，严禁臆造摄像头或定位采集。",
     planningPromptGuidance:
-      "目标硬件为【默认桌面 Web】：按桌面 12 栅格正常排布，支持左参右果、对比表与复合工作台。",
+      "目标硬件为【默认桌面 Web】：按桌面 12 栅格高密度排布，优先把同类指标/参数合并进复合控件（如 \`kpi_metric_row\` / \`stepper_toggle_group\` / \`comparison_table\`），严格按五问优先级（结论→核心控制→主数据/可视化→明细/操作）排序，绝不添加无下游联动的冗余 Tab 或 Checkbox。",
   },
+
   ai_glasses_rgb: {
     id: "ai_glasses_rgb",
-    shortLabel: "AI 眼镜 · Meta",
+    shortLabel: "Meta 眼镜",
     benchmarkDevice: "Meta Ray-Ban Display + Neural Band",
-    labelZh: "带 RGB Camera 的 AI 眼镜（对照 Meta Ray-Ban Display）",
+    labelZh: "Meta AI 眼镜（对照 Meta Ray-Ban Display）",
     tagline:
-      "Meta Ray-Ban Display · 12MP RGB 3x · 右眼 600×600 20° HUD (5000nits) · Neural Band sEMG 肌电微手势 + 6 麦语音",
+      "Meta Ray-Ban Display · 12MP RGB 3x · 右眼 600×600 20° HUD (5000nits) · Neural Band sEMG 微手势 + 6 麦语音",
     defaultPreviewDevice: "glasses",
     sensors: [
-      "12MP 超广角 RGB Camera（3x 变焦 + 镜内实时取景框，第一视角识物/估重/OCR/读价签）",
-      "Meta Neural Band（sEMG 肌电腕带，隐蔽捏合/指尖滑动/旋腕微调 + 触觉反馈）",
-      "6 麦克风空间阵列 + 开放式定向扬声器（语音指令/实时双语字幕/私密播报）",
+      "12MP 超广角 RGB Camera（3x 变焦，按需用于实景识物/估重/OCR/读价签）",
+      "Meta Neural Band（sEMG 肌电腕带，捏合/滑动/旋腕微调 + 触觉反馈）",
+      "6 麦克风空间阵列 + 开放式定向扬声器（语音指令/私密播报）",
       "协同手机算力与定位（69g 镜框 · 单次约 6h 综合续航）",
     ],
     inputModalities: [
-      "12MP RGB 第一视角扫视/3x 变焦拍照",
       "Meta Neural Band sEMG 肌电微手势（捏合/滑动/旋腕）",
-      "6 麦自然语音指令 + 实时字幕",
+      "6 麦自然语音指令（辅助微调）",
+      "12MP RGB 第一视角扫视（仅实景任务按需启用）",
     ],
     displayConstraints:
-      "右眼单目全彩光学加色显示 2D HUD（600×600px · 20° FOV · 42 PPD · 5000 nits，对标官方 @wearables-ui-toolkit/mrbd）：纯黑 #000000 即完全透明，有界卡片仅用低亮度深灰表面 + 描边微光（严禁白底大卡片与黑色投影）；无触控无悬停，纯四向焦点导航 + Neural Band 捏合/旋腕；Noto Sans ≥16px，单屏单任务、控件严控 2~4 个。",
-    maxRecommendedWidgets: 4,
-    preferredQuadrants: ["Q4_CARD", "Q1_TOOL"],
+      "右眼单目全彩光学加色显示 2D HUD（600×600px · 20° FOV · 42 PPD · 5000 nits，对标 @wearables-ui-toolkit/mrbd）：纯黑 #000000 即完全透明，有界卡片仅用低亮度深灰表面 + 描边微光（严禁白底大卡片与黑色投影）；无触控无悬停，纯四向焦点导航 + Neural Band 捏合；Noto Sans ≥16px；**所有必要信息主动视觉直出**（不假设用户会语音追问），**先不限控件 → 合并同类高密度呈现 → 按信息优先级全量展示**。",
+    maxRecommendedWidgets: 10,
+    preferredQuadrants: ["Q4_CARD", "Q1_TOOL", "Q3_BRIEF"],
     avoidWidgets: ["comparison_table", "form_group", "calendar_agenda"],
+    preferredWidgets: [
+      "header_summary",
+      "alert_callout",
+      "kpi_metric_row",
+      "gauge_activity_ring",
+      "media_gallery",
+      "segmented_toggle",
+      "stepper_toggle_group",
+      "date_time_picker",
+      "step_progress",
+      "timeline_schedule",
+      "checklist_panel",
+      "key_value_details",
+      "disclosure_sheet",
+      "markdown_brief",
+    ],
+    phase1PromptGuidance: `目标硬件为【Meta Ray-Ban Display + Neural Band 及 Meta 官方 UI Toolkit (@wearables-ui-toolkit/mrbd)】，Phase 1 推理必须严格遵守：
+1. **传感器按需启用（严禁强行凑摄像头！）**：仅当任务涉及眼前实物/食材/价签/配料表/构图光线/实景地标时，才启用 12MP RGB 镜头（\`channel:"camera_vision"\`, \`runtime:"edge_vlm"\`）；若是纯算税、预算建模、天气查讯或知识规划，\`sensorInputs\` 仅列实际用到的定位或填 \`[]\`，不要编造“拍照识物”。
+2. **主动视觉全显（Proactive Glanceable Visuals — 严禁默认用户会语音追问！）**：绝不能隐藏关键信息等待用户开口问（例如**严禁默认用户会语音问“现在能拍吗”“还要等多久”“能吃吗”**）！即时可执行性判定、核心数值、风险阈值、时间窗口与关键结论都必须在镜内视觉上主动、完整地呈现；语音与 Neural Band 仅作为进一步微调入口。
+3. **Focus is the Cursor · 四向焦点导航 + Neural Band sEMG**：无触屏无悬停，交互仅靠四向焦点 + 捏合确认 + 旋腕微调；\`nextActions\` 体现「抬眼直接看清全部判定与关键数据」及「如需微调，用 Neural Band 轻捏/旋腕」。
+4. **光学加色显示 + 不限数量但高密度合并**：纯黑=透明，深灰卡+微光描边；**先完整覆盖所有必要信息（不设 ≤4 硬上限）**，再按“可合并就合并”原则提升信息密度，\`contentScore\` 按真实信息复杂度如实打分。`,
+    planningPromptGuidance:
+      "目标硬件为【Meta Ray-Ban Display（主动视觉全显 · 高密度合并版）】：① **先不限控件数量**：完整覆盖所有决策必需信息，**严禁默认用户会语音追问**；② **再合并同类控件提升信息密度**（多数值→1个 `kpi_metric_row`/`gauge_activity_ring`；多步进与开关→1个 `stepper_toggle_group`；多参数/判定→1个 `key_value_details`/`alert_callout`；次要细节→1个 `disclosure_sheet`；严禁冗余无联动 Tab/Checkbox）；③ **全部按优先级单列排序**（`single_column_flow`，`colSpan: 12`）：`header_summary` → `alert_callout` → `kpi_metric_row`/`gauge_activity_ring` → `media_gallery` → 合并快捷操控 → `step_progress`/`timeline_schedule`/`checklist_panel`/图表 → `key_value_details`/`disclosure_sheet`/`markdown_brief` → `action_bar`。禁用 `comparison_table`、`form_group`、`calendar_agenda`。",
+  },
+
+  android_xr_glasses: {
+    id: "android_xr_glasses",
+    shortLabel: "Android XR 眼镜",
+    benchmarkDevice: "Android XR AI Glasses (Jetpack Glimmer · Gemini Live)",
+    labelZh: "Android XR AI 眼镜（对照 Jetpack Compose Glimmer 规范）",
+    tagline:
+      "Android XR OST 光学镜片 · Jetpack Compose Glimmer · 翡翠青描边焦点(无水波纹) · 镜腿触控板 + Gemini 语音",
+    defaultPreviewDevice: "android_xr",
+    sensors: [
+      "Jetpack Projected RGB 镜头（按需用于实景 OCR / Gemini 实时识物 / 翻译）",
+      "镜腿电容触控板（Tap 确认 / Swipe 切焦 / 长按呼出 Gemini）",
+      "ARCore for Jetpack XR 空间定位与运动追踪（仅导航/实景标注按需启用）",
+      "协同 Android 手机算力（Jetpack Projected 跨端投影渲染）",
+    ],
+    inputModalities: [
+      "镜腿触控板轻点 / 滑动切焦（Outline Focus 轮廓高亮，无水波纹）",
+      "Gemini Live 多模态语音指令（辅助微调）",
+      "配套手机算力与通知协同（Jetpack Projected）",
+    ],
+    displayConstraints:
+      "光学透视（OST）加色显示（对标 Google Jetpack Compose Glimmer）：纯黑 #000000 即完全透明；采用精简 3 强调色 + 6 中性深表面色板（翡翠青 #34d399 轮廓焦点代替水波纹，5 级微阴影分层，Google Sans Flex ≥14dp 宽字距，交互目标间距 ≥8dp）；**主动视觉全显（不假设用户语音追问）**，先不限控件 → 合并同类高密度卡片（TitleChip / Card / ListItem / ToggleButton）→ 按优先级单列排布。",
+    maxRecommendedWidgets: 10,
+    preferredQuadrants: ["Q4_CARD", "Q1_TOOL", "Q3_BRIEF"],
+    avoidWidgets: ["comparison_table", "form_group", "calendar_agenda"],
+    preferredWidgets: [
+      "header_summary",
+      "alert_callout",
+      "kpi_metric_row",
+      "gauge_activity_ring",
+      "media_gallery",
+      "segmented_toggle",
+      "stepper_toggle_group",
+      "date_time_picker",
+      "step_progress",
+      "timeline_schedule",
+      "checklist_panel",
+      "key_value_details",
+      "disclosure_sheet",
+      "markdown_brief",
+    ],
+    phase1PromptGuidance: `目标硬件为【Android XR AI Glasses — 严格对照 Google 官方 Jetpack Compose Glimmer 与 Jetpack Projected 规范】，Phase 1 推理必须严格遵守：
+1. **传感器严格按需启用**：仅当任务确实需要眼前识物/OCR/实时翻译/地理导航时，才在 \`acquisitionPlan\` 中启用 \`camera_vision\`（Gemini 视觉）或 \`device_sensor\`（ARCore 空间定位）；纯计算、财务、知识规划类任务不要强行编造摄像头或 AR 锚点，\`sensorInputs\` 可为 \`[]\`。
+2. **主动视觉全显（Proactive OST Glanceability）**：在光学透视镜片上一次把核心结论、可执行性判定、关键指标、风险提示与步骤**主动完整呈现在视觉卡片中**，严禁隐藏信息等待用户语音追问 Gemini！
+3. **Jetpack Glimmer 焦点交互模型（Tap/Swipe + Outline Focus）**：眼镜无屏内触控、禁用点击水波纹，交互依托「镜腿触控板滑动切换翡翠青轮廓焦点 + 轻点确认」及「Gemini 语音直达」；\`nextActions\` 体现「抬眼扫读 Glimmer 卡片核心结论」及「镜腿滑选/轻点切换档位或勾选」。
+4. **Glimmer 高对比合并与全量呈现**：纯黑=透明、深灰透明 Surface + 宽字距字体（≥14dp）+ 目标间距 ≥8dp；先完整覆盖所有必要信息再合并同类控件提升信息密度，禁用超宽 \`comparison_table\` / \`form_group\` / \`calendar_agenda\`。`,
+    planningPromptGuidance:
+      "目标硬件为【Android XR AI Glasses（Jetpack Compose Glimmer 规范）】：① 主动视觉全显、不假设用户语音追问；② 合并同类控件提升信息密度（对应 Glimmer TitleChip / Card / ListItem / ToggleButton），绝不堆砌无用或重复 Tab/Checkbox；③ 单列按优先级排布（`single_column_flow`，`colSpan: 12`）：`header_summary` → `alert_callout` → `kpi_metric_row`/`gauge_activity_ring` → `media_gallery` → 合并微操控件 → `step_progress`/`timeline_schedule`/`checklist_panel`/图表 → `key_value_details`/`disclosure_sheet`/`markdown_brief` → `action_bar`。禁用 `comparison_table`、`form_group`、`calendar_agenda`。",
+  },
+
+  pico_os_6: {
+    id: "pico_os_6",
+    shortLabel: "PICO OS 6 · MR",
+    benchmarkDevice: "PICO Space Pro / Project Swan (PICO OS 6 · Cloud Crystal)",
+    labelZh: "PICO OS 6 空间 MR（对照 PICO Space Pro / Cloud Crystal 规范）",
+    tagline:
+      "PICO Space Pro · 4000PPI MicroOLED (40~45 PPD) · Cloud Crystal 毛玻璃空间窗 · PanoScreen 多窗 · 眼动注视+捏合 / 键鼠",
+    defaultPreviewDevice: "spatial_mr",
+    sensors: [
+      "双芯低延迟彩色透视（~12ms MR Passthrough，保持物理房间与桌面感知）",
+      "眼动追踪 + 裸手追踪（Look-to-target 注视定位 + 捏合确认）",
+      "SensePack 空间网格与持久空间锚点（仅空间测量/3D 场景按需启用）",
+      "支持 6DoF 手柄与蓝牙键鼠无缝切换（生产力办公工作流）",
+    ],
+    inputModalities: [
+      "眼手协同（Eyes & Hands：注视目标 + 捏合选择）",
+      "近距直接触控 / 6DoF 手柄精控",
+      "外接蓝牙键盘鼠标（PanoScreen 360° 空间生产力多窗）",
+    ],
+    displayConstraints:
+      "40~45 PPD 超高锐度 MicroOLED + Cloud Crystal 自适应环境光半透明玻璃窗口（Shared Space 支持 2D Window + 360dp 侧附窗 Subwindow + 底部 ToolBar + 3D Stage 共存）：**完整支持 12 栅格多栏高密度生产力看板**（含对比表、多图并排、地图与实拍画廊），需保持清晰视觉层级、适度留白与眼手捏合友好点击热区，避免无意义碎片控件与眩晕高频闪烁。",
+    maxRecommendedWidgets: 10,
+    preferredQuadrants: ["Q2_WORKBENCH", "Q1_TOOL", "Q3_BRIEF", "Q4_CARD"],
+    avoidWidgets: [],
     preferredWidgets: [
       "header_summary",
       "kpi_metric_row",
       "gauge_activity_ring",
-      "segmented_toggle",
+      "tab_switcher",
+      "parameter_slider",
       "stepper_toggle_group",
+      "segmented_toggle",
+      "comparison_table",
+      "bar_line_chart",
+      "donut_breakdown_chart",
+      "map_route_placeholder",
       "media_gallery",
-      "step_progress",
+      "disclosure_sheet",
       "checklist_panel",
-      "alert_callout",
-      "key_value_details",
+      "action_bar",
     ],
-    phase1PromptGuidance: `目标硬件为【带 RGB Camera 的 AI 眼镜 — 严格对标 Meta Ray-Ban Display + Neural Band 及 Meta 官方 UI Toolkit (@wearables-ui-toolkit/mrbd) 设计规范】，Phase 1 推理必须严格遵守以下硬件与设计铁律：
-1. **12MP RGB 镜头（3x 变焦 + 镜内取景框）主动感知（重写 Q3/Q5）**：眼前可见的物理信息（食材分量与肥瘦、在场人数、货架价签与营养配料表 OCR、外文菜单、路牌地标）**严禁让用户手填**！在 \`acquisitionPlan\` 中标注 \`channel:"camera_vision"\`、\`runtime:"edge_vlm"\`，由第一视角 12MP RGB 镜头自动识图/3x 变焦读小字/估重/计数；\`decisionsToMake\` 仅保留 0~2 个可单步快调的核心变量。
-2. **Focus is the Cursor · 四向焦点导航 + Neural Band sEMG + WebMCP 语音（重写 Q2 下一步）**：Meta Display 无触摸屏、无鼠标指针、无 hover！操作完全依赖「四向方向焦点移动 + 拇指捏合确认（Enter）+ 旋腕（RelativeOrientationSensor）微调数值」或「6 麦自然语音 / WebMCP 直达指令」；\`nextActions\` 必须体现「镜头扫一眼确认」「Neural Band 滑选/轻捏/旋腕」「一句话语音触发」，禁止出现“打字填表”“多滑块精拖”“点返回按钮”（返回由系统 Back 统一接管）。
-3. **光学加色显示（Additive-Light 600×600 · 20° FOV · 42 PPD · Noto Sans ≥16px）单任务极简屏（重写打分与象限）**：纯黑背景代表透明不发光，每多一个亮点都会遮挡现实视线并耗电；官方规范要求**一屏只做 1 个任务、1 个主内容区、页眉 ≤2 词、Tab 标签 1 词**。\`contentScore\` 必须压低（≤4），优先路由至 \`Q4_CARD\`（2~3 模块一眼扫读）或极简 \`Q1_TOOL\`（3~4 模块 + 最多 1 个 Neural Band 快捷切换），严禁落入 \`Q2_WORKBENCH\`；在 \`hardwareAdaptation.quadrantShiftNote\` 中明确说明如何按 Meta Display 加色单任务规范收敛。`,
+    phase1PromptGuidance: `目标硬件为【PICO OS 6 空间计算 MR — 对标 PICO Space Pro ("Project Swan") + Cloud Crystal 设计语言与 PICO Spatial UI】，Phase 1 推理必须严格遵守：
+1. **空间传感器严格按需启用**：PICO OS 6 支持 12ms 彩色透视与 SensePack 房间建图，但**仅当任务涉及真实物理空间/尺寸布局/3D 物体/现场环境叠加时**才启用 \`device_sensor\` / \`camera_vision\`；如果是数据分析、财税计算、行程规划或方案横评，重点发挥 **PanoScreen 360° 宽画布 + 45 PPD 文字锐度** 优势，\`sensorInputs\` 可为 \`[]\`，严禁强行编造“扫描房间”。
+2. **眼手注视捏合 + 键鼠多模态无缝切换（重写 Q2）**：主操作适配「眼动注视高亮 + 指尖轻捏切换/勾选/拖拽」及「PanoScreen 桌面键鼠精控」；\`nextActions\` 体现宽空间多窗并行对照与眼手快选，避免无谓的繁琐弹窗。
+3. **Cloud Crystal 高信息密度多栏承载（Window + Subwindow + Stage）**：凭借 40~45 PPD 对标桌面显示器的文字清晰度，**完整支持 12 栅格多栏工作台、横评对比表、双图并排与大画幅媒体画廊**；按五问核心优先级组织主窗与辅助面板，合并重复指标、杜绝冗余 Tab 与无效 Checkbox。`,
     planningPromptGuidance:
-      "目标硬件为【Meta Ray-Ban Display + Neural Band（官方 @wearables-ui-toolkit/mrbd 规范）】：控件总数**严控 2~4 个**；布局强制 `single_column_flow` 单轴单列（避免嵌套滚轴与纯白大块遮挡视线）；标题与标签极致简短（页眉 ≤2 词、选项 2~3 字、字号可读 ≥16px）；**禁用** `comparison_table`、`form_group`、`calendar_agenda`；优先 `header_summary` + `kpi_metric_row`/`gauge_activity_ring`（Numeral 大数字或进度环）+ 最多 1 个 `segmented_toggle`/`stepper_toggle_group`（适配 Neural Band 轻捏步进）+ `media_gallery`（12MP 抓拍回显）/`step_progress`/`checklist_panel`/`alert_callout`。",
+      "目标硬件为【PICO OS 6（Cloud Crystal 空间毛玻璃 12 栅格窗口）】：充分发挥 40~45 PPD 超清宽画布与 Shared Space 多区并行优势，支持完整 12 栅格分栏（主区 7~8 列 + 侧栏/附窗 4~5 列）与全部 25 个标准组件；严控信息密度与优先级，将同类指标/参数合并进复合控件，禁止放置无下游联动的冗余 Tab、Checkbox 或重复 KPI。",
   },
+
   smartphone: {
     id: "smartphone",
     shortLabel: "手机 · iPhone 18 Pro",
     benchmarkDevice: "iPhone 18 Pro (A20 Pro · iOS 27)",
     labelZh: "手机（对照 iPhone 18 Pro）",
     tagline:
-      "iPhone 18 Pro · 6.3\" 120Hz XDR + 3 项灵动岛 · A20 Pro 2nm · 全 48MP 可变光圈三摄 + LiDAR + Camera Control 视觉智能",
+      "iPhone 18 Pro · 6.3\" 120Hz XDR + 3 项灵动岛 · A20 Pro 2nm · 全 48MP 三摄 + LiDAR（按需启用）",
     defaultPreviewDevice: "mobile",
     sensors: [
-      "全 48MP Pro Fusion 三摄（物理可变光圈 ƒ/1.48–ƒ/4.0 主摄 + 13mm 微距超广角 + 4x/8x 光学品质长焦）+ 18MP Center Stage 双摄同录",
-      "LiDAR 激光雷达扫描仪（精准 3D 测距 / 物体体积与空间尺寸测量）",
-      "高精度双频 GPS（GPS/北斗/Galileo）+ Apple U2 超宽带（厘米级指向）+ 气压计 + HDR 陀螺仪",
-      "2nm Apple A20 Pro + 12GB 内存（端侧 Apple Intelligence / Visual Intelligence 隐私视觉与本地算力）",
+      "全 48MP Pro Fusion 三摄（仅实物/配料/价签/拍照任务按需启用 Visual Intelligence）",
+      "LiDAR 激光雷达 + 双频 GPS + U2 超宽带（仅空间测量/定位导航按需启用）",
+      "2nm Apple A20 Pro + 12GB 内存（端侧隐私计算与实时公式重算）",
     ],
     inputModalities: [
       "6.3\" 120Hz ProMotion 单手拇指触控 + Haptic Touch",
-      "Camera Control 相机控制键 / Action Button 一键 Visual Intelligence",
-      "缩小版灵动岛（同时展示最多 3 项 Live Activities 实时状态）",
-      "Siri AI 语音 + 系统一键分享 / Apple Pay",
+      "缩小版灵动岛（最多 3 项 Live Activities 实时状态挂起）",
+      "Camera Control / Siri 语音 / 系统一键分享",
     ],
     displayConstraints:
-      "6.3 英寸 Super Retina XDR OLED（2622×1206 @ 460 ppi · 1–120Hz · 3000 nits）+ 缩小版灵动岛，适合单手竖屏 3~6 个紧凑卡片与图表，拒绝桌面超宽多列矩阵与横排周历。",
-    maxRecommendedWidgets: 6,
+      "6.3 英寸 Super Retina XDR OLED（2622×1206 @ 460 ppi · 1–120Hz · 3000 nits）+ 缩小版灵动岛，适合单手竖屏 3~7 个高信息密度紧凑卡片（按五问优先级自上而下排布），拒绝横排周历与冗余无联动控件。",
+    maxRecommendedWidgets: 7,
     preferredQuadrants: ["Q1_TOOL", "Q4_CARD", "Q3_BRIEF", "Q2_WORKBENCH"],
     avoidWidgets: ["calendar_agenda"],
     preferredWidgets: [
@@ -135,23 +284,23 @@ export const HARDWARE_SCENARIOS: Record<
       "tab_switcher",
       "action_bar",
     ],
-    phase1PromptGuidance: `目标硬件为【手机 — 严格对照 iPhone 18 Pro（2nm A20 Pro · 6.3" XDR · 全 48MP 可变光圈三摄 + LiDAR + 缩小版灵动岛）】，Phase 1 推理必须充分结合其真实硬件能力：
-1. **全 48MP 变焦/微距视觉 + LiDAR 测距 + 双频 GPS/U2 多传感器采集（重写 Q5）**：
-   - 涉及商品包装营养表/远距离货架价签/微距小字/实物识别 → 通过 **Camera Control 相机控制键或 Action Button 一键呼出 Visual Intelligence（48MP 变焦/微距 + A20 Pro 端侧推理）**，标 \`channel:"camera_vision"\`、\`runtime:"edge_vlm"\`；
-   - 涉及**尺寸测量、物体体积/份量估计、空间面积、海拔气压、精准定位或近场寻物** → 充分利用 **LiDAR 激光雷达 / 双频 GPS / U2 超宽带 / 气压计**，标 \`channel:"device_sensor"\`、\`runtime:"none"\`；
-   - 涉及实时加权对比、配方/预算重算 → 凭借 **2nm A20 Pro + 12GB 内存**强端侧算力，标 \`channel:"compute"\`、\`runtime:"browser_js"\`。
-2. **单手拇指 + 缩小版灵动岛（最多 3 项 Live Activities）交互（重写 Q2/Q3）**：
-   - \`decisionsToMake\` 聚焦 1~3 个流畅的拇指可调参数（滑块 / 步进器开关 / 日期选择 / 分段切换）；
-   - \`nextActions\` 结合「按 Camera Control / Action Button 一键拍图或 LiDAR 测量」「将腌制倒计时/烹饪火候/行程下一站挂起到灵动岛 Live Activity」「一键勾选并分享给同行人」。
-3. **6.3 英寸 460ppi ProMotion 竖屏承载力（打分与象限）**：
-   - 相比 AI 眼镜 20° 窄 HUD，iPhone 18 Pro 可优雅承载 3~6 个高质感竖屏卡片（含图表、进度环、渐进抽屉、抓拍画廊、Tab 切换与清单），支持 \`Q1_TOOL\` / \`Q3_BRIEF\` / \`Q4_CARD\` 及分 Tab 竖屏 \`Q2_WORKBENCH\`；但拒绝桌面级超宽多列对照表与横排周历（\`calendar_agenda\`），并在 \`hardwareAdaptation.quadrantShiftNote\` 说明 iPhone 18 Pro 端侧传感器与竖屏适配策略。`,
+    phase1PromptGuidance: `目标硬件为【手机 — 对照 iPhone 18 Pro（2nm A20 Pro · 6.3" XDR · 48MP 三摄 + LiDAR + 缩小版灵动岛）】，Phase 1 推理必须严格遵守：
+1. **传感器严格按需启用（不要硬塞 LiDAR / 摄像头！）**：
+   - 仅当任务涉及实物/价签/营养表/菜单/拍照构图时，启用 Camera Control 呼出 48MP Visual Intelligence（\`channel:"camera_vision"\`, \`runtime:"edge_vlm"\`）；
+   - 仅当任务涉及尺寸测量、体积估算、精准定位或附近出行时，才启用 LiDAR / 双频 GPS（\`channel:"device_sensor"\`, \`runtime:"none"\`）；
+   - 若是纯财务试算、预算分析或知识简报，无需编造任何物理传感器，\`sensorInputs\` 填 \`[]\`，聚焦 A20 Pro 端侧 \`compute\`（\`browser_js\`）与单手流畅交互！
+2. **单手拇指高密度交互 + 灵动岛挂起（重写 Q2/Q3）**：
+   - \`decisionsToMake\` 聚焦真正影响结论的 1~3 个拇指可调参数，合并同类开关与步进器；
+   - \`nextActions\` 结合单手快调、勾选进度或将关键状态挂起到灵动岛 Live Activity / 一键分享。
+3. **6.3 英寸竖屏高信噪比排布**：控制在 3~7 个高信息密度紧凑卡片（禁用 \`calendar_agenda\`），严格按五问优先级从上到下排序，绝不堆叠冗余无用 Tab 或重复信息块。`,
     planningPromptGuidance:
-      "目标硬件为【iPhone 18 Pro 6.3\" 竖屏】：控件总数控制在 **3~6 个**，全部适配单列竖屏拇指操作，禁用 `calendar_agenda`，优先 `stepper_toggle_group`、`parameter_slider`、`date_time_picker`、`segmented_toggle`（≤3 项）、`kpi_metric_row`、`gauge_activity_ring`、`disclosure_sheet`、`media_gallery`、`item_card_grid`、`checklist_panel`、`tab_switcher` 与 `action_bar`。",
+      "目标硬件为【iPhone 18 Pro 6.3\" 竖屏】：控件总数控制在 **3~7 个高密度合并卡片**，单列拇指友好、严格按五问优先级排序，禁用 `calendar_agenda`；同类参数合并进 `stepper_toggle_group` / `parameter_slider`，次要明细收入 `disclosure_sheet`，杜绝无下游联动的冗余 Tab 或 Checkbox。",
   },
 };
 
 export function getDefaultHardwareAdaptation(
   hardware: HardwareScenarioId = "default",
+  prompt = "",
 ): {
   hardware: HardwareScenarioId;
   primaryInputModalities: string[];
@@ -160,48 +309,189 @@ export function getDefaultHardwareAdaptation(
   quadrantShiftNote: string;
 } {
   const spec = HARDWARE_SCENARIOS[hardware];
+  const sensorNeed = prompt
+    ? promptNeedsPhysicalSensor(prompt)
+    : { needsCamera: false, needsSpatialDepth: false, needsLocation: false };
+
   if (hardware === "ai_glasses_rgb") {
+    const sensorInputs: string[] = [];
+    if (sensorNeed.needsCamera) {
+      sensorInputs.push("Meta Ray-Ban Display 12MP RGB 摄像头（3x 变焦）第一视角识物/OCR");
+    }
+    if (sensorNeed.needsLocation) {
+      sensorInputs.push("协同手机实时定位与空间朝向感知");
+    }
     return {
       hardware,
       primaryInputModalities: [
-        "12MP RGB 镜头视觉识别",
-        "Neural Band sEMG 肌电微手势",
-        "6 麦自然语音指令",
+        "Meta Neural Band sEMG 肌电微手势",
+        "6 麦自然语音指令（辅助微调）",
+        ...(sensorNeed.needsCamera ? ["12MP RGB 第一视角扫视"] : []),
       ],
-      sensorInputs: [
-        "Meta Ray-Ban Display 12MP RGB 摄像头（3x 变焦 + 镜内取景器）自动识物/估重/OCR",
-      ],
-      displayConstraint: "右眼单目 600×600 · 20° FOV 平面私密 HUD（≤4 模块，5000 nits）",
+      sensorInputs,
+      displayConstraint:
+        "右眼单目 600×600 · 主动视觉全显 · 合并高密度单列 HUD（不限控件数）",
       quadrantShiftNote:
-        "对照 Meta Ray-Ban Display 单目 HUD 收敛重看板，以 RGB 视觉与 Neural Band 微手势替代手填表单",
+        "对照 Meta Ray-Ban Display 主动视觉直出全部必要判定与数据（不依赖语音追问），按优先级高密度单列排布",
     };
   }
+
+  if (hardware === "android_xr_glasses") {
+    const sensorInputs: string[] = [];
+    if (sensorNeed.needsCamera) {
+      sensorInputs.push("Jetpack Projected RGB 镜头 + Gemini Live 实景识别/OCR");
+    }
+    if (sensorNeed.needsLocation || sensorNeed.needsSpatialDepth) {
+      sensorInputs.push("ARCore for Jetpack XR 空间定位与运动追踪");
+    }
+    return {
+      hardware,
+      primaryInputModalities: [
+        "镜腿触控板轻点/滑动（Glimmer 轮廓焦点）",
+        "Gemini Live 语音指令（辅助微调）",
+        ...(sensorNeed.needsCamera ? ["Jetpack Projected 实景视觉"] : []),
+      ],
+      sensorInputs,
+      displayConstraint:
+        "Android XR 光学透视 Glimmer · 黑底全透明 · 翡翠青轮廓焦点高密度单列 HUD",
+      quadrantShiftNote:
+        "对照 Jetpack Compose Glimmer 主动视觉直出全部关键信息，按需启用传感器并合并高密度卡片",
+    };
+  }
+
+  if (hardware === "pico_os_6") {
+    const sensorInputs: string[] = [];
+    if (sensorNeed.needsSpatialDepth || sensorNeed.needsCamera) {
+      sensorInputs.push("PICO 12ms 彩色透视 + SensePack 空间深度/锚点感知");
+    }
+    return {
+      hardware,
+      primaryInputModalities: [
+        "眼手协同（注视目标 + 捏合确认）",
+        "PanoScreen 360° 空间多窗 / 键鼠精控",
+        "Cloud Crystal 自适应毛玻璃窗口",
+      ],
+      sensorInputs,
+      displayConstraint:
+        "PICO OS 6 Cloud Crystal · 40~45 PPD 超清 12 栅格空间毛玻璃多栏工作台",
+      quadrantShiftNote:
+        "对照 PICO Space Pro (40+ PPD) 完整保留 12 栅格高密度多栏布局，仅在空间任务时按需启用 MR 感知",
+    };
+  }
+
   if (hardware === "smartphone") {
+    const sensorInputs: string[] = [];
+    if (sensorNeed.needsCamera) {
+      sensorInputs.push("iPhone 18 Pro 48MP 三摄 Visual Intelligence 实景识图/OCR");
+    }
+    if (sensorNeed.needsSpatialDepth) {
+      sensorInputs.push("LiDAR 激光雷达精准测距与体积估算");
+    }
+    if (sensorNeed.needsLocation) {
+      sensorInputs.push("双频 GPS + U2 超宽带精准定位");
+    }
     return {
       hardware,
       primaryInputModalities: [
         "6.3\" ProMotion 单手拇指触控",
-        "Camera Control / Action Button 视觉智能",
-        "灵动岛 Live Activities + 一键分享",
+        "缩小版灵动岛 Live Activities 挂起",
+        ...(sensorNeed.needsCamera ? ["Camera Control 视觉智能"] : ["系统一键分享"]),
       ],
-      sensorInputs: [
-        "iPhone 18 Pro 全 48MP 三摄 Visual Intelligence + LiDAR 测距 + 双频 GPS",
-      ],
-      displayConstraint: "6.3\" XDR 竖屏单列紧凑卡片（3~6 模块），支持灵动岛多任务挂起",
+      sensorInputs,
+      displayConstraint:
+        "6.3\" XDR 竖屏单列高密度卡片（3~7 模块），按优先级排序",
       quadrantShiftNote:
-        "对照 iPhone 18 Pro 依托 A20 Pro 端侧算力与 LiDAR/48MP 视觉，收口为单手竖屏卡片流",
+        "对照 iPhone 18 Pro 依托 A20 Pro 端侧算力按需调用传感器，收口为高信噪比单手竖屏卡片流",
     };
   }
+
   return {
     hardware: "default",
     primaryInputModalities: spec.inputModalities.slice(0, 3),
     sensorInputs: [],
-    displayConstraint: "桌面 12 栅格宽画布，支持多栏对照与精细调参",
-    quadrantShiftNote: "默认桌面画布，按标准效率×内容二维阈值自由路由四象限",
+    displayConstraint: "桌面 12 栅格宽画布，支持高密度多栏对照与精细调参",
+    quadrantShiftNote: "默认桌面画布，按五问优先级与效率×内容二维阈值自由路由四象限",
   };
 }
 
-export const GLASSES_BG_SCENE_IDS = ["street", "shelf", "grill", "none"] as const;
+/**
+ * Canonical top-to-bottom priority order across ALL platforms (and optical HUDs).
+ * Ensures glanceable verdict & primary KPIs sit above controls, visualizations, schedules, and deep details.
+ */
+const CANONICAL_WIDGET_PRIORITY: Partial<Record<WidgetType, number>> = {
+  header_summary: 0,
+  alert_callout: 1,
+  kpi_metric_row: 2,
+  gauge_activity_ring: 3,
+  tab_switcher: 4,
+  segmented_toggle: 5,
+  filter_bar: 6,
+  parameter_slider: 7,
+  stepper_toggle_group: 8,
+  date_time_picker: 9,
+  form_group: 10,
+  media_gallery: 11,
+  map_route_placeholder: 12,
+  bar_line_chart: 13,
+  donut_breakdown_chart: 14,
+  comparison_table: 15,
+  item_card_grid: 16,
+  step_progress: 17,
+  timeline_schedule: 18,
+  calendar_agenda: 19,
+  checklist_panel: 20,
+  key_value_details: 21,
+  disclosure_sheet: 22,
+  markdown_brief: 23,
+  action_bar: 24,
+};
+
+const GLASSES_WIDGET_PRIORITY: Partial<Record<WidgetType, number>> = {
+  header_summary: 0,
+  alert_callout: 1,
+  kpi_metric_row: 2,
+  gauge_activity_ring: 3,
+  media_gallery: 4,
+  segmented_toggle: 5,
+  stepper_toggle_group: 6,
+  date_time_picker: 7,
+  tab_switcher: 8,
+  filter_bar: 9,
+  parameter_slider: 10,
+  step_progress: 11,
+  timeline_schedule: 12,
+  checklist_panel: 13,
+  map_route_placeholder: 14,
+  bar_line_chart: 15,
+  donut_breakdown_chart: 16,
+  item_card_grid: 17,
+  key_value_details: 18,
+  disclosure_sheet: 19,
+  markdown_brief: 20,
+  action_bar: 21,
+};
+
+export function getGlassesWidgetPriority(type: WidgetType): number {
+  return GLASSES_WIDGET_PRIORITY[type] ?? 19;
+}
+
+export function getCanonicalWidgetPriority(
+  type: WidgetType,
+  hardware: HardwareScenarioId = "default",
+): number {
+  if (isOpticalHudHardware(hardware)) {
+    return getGlassesWidgetPriority(type);
+  }
+  return CANONICAL_WIDGET_PRIORITY[type] ?? 22;
+}
+
+export const GLASSES_BG_SCENE_IDS = [
+  "street",
+  "shelf",
+  "grill",
+  "spatial_room",
+  "none",
+] as const;
 export type GlassesBgSceneId = (typeof GLASSES_BG_SCENE_IDS)[number];
 
 export interface GlassesBgSceneSpec {
@@ -230,6 +520,12 @@ export const GLASSES_BG_SCENES: Record<GlassesBgSceneId, GlassesBgSceneSpec> = {
     imageUrl: "/glasses-bg/grill.jpg",
     caption: "暮色炭烤备料台第一视角（适配烹饪 / 烤羊肉 / 饮食）",
   },
+  spatial_room: {
+    id: "spatial_room",
+    labelZh: "书房透视",
+    imageUrl: "/glasses-bg/spatial_room.jpg",
+    caption: "明亮书房与桌面彩色透视（适配 PICO OS 6 / 办公空间 MR）",
+  },
   none: {
     id: "none",
     labelZh: "纯黑光机",
@@ -254,7 +550,7 @@ export const GLASSES_BLEND_MODE_LABELS: Record<GlassesBlendMode, string> = {
 };
 
 /**
- * Picks the most contextually fitting first-person POV real-world photo for Meta Ray-Ban Display HUD preview.
+ * Picks the most contextually fitting first-person POV real-world photo for optical HUD preview.
  */
 export function detectGlassesBgScene(
   prompt: string,
@@ -266,6 +562,9 @@ export function detectGlassesBgScene(
   }
   if (/烤|羊肉|厨房|做饭|菜谱|食材|减脂餐|料理|煎|煮|露营|火锅|烧烤|备料/.test(text)) {
     return "grill";
+  }
+  if (/年终奖|个税|预算|ROI|投流|架构|选型|报告|周报|日程|办公|会议|工作/.test(text)) {
+    return "spatial_room";
   }
   return "street";
 }

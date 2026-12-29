@@ -524,6 +524,7 @@ function computePhoneRankData(
   base: Record<string, Record<string, unknown>>,
 ): Record<string, Record<string, unknown>> {
   const maxPrice = num(state.maxPrice, 7000);
+  const viewMode = str(state.viewMode, "table");
   const wCam = num(state.cameraWeight, 40);
   const wBat = num(state.batteryWeight, 35);
   const wErg = num(state.ergonomicsWeight, 25);
@@ -548,19 +549,31 @@ function computePhoneRankData(
   return {
     ...base,
     w_compare_table: {
-      columns: ["维度", ...phones.map((p) => p.name)],
+      columns:
+        viewMode === "cards"
+          ? ["快捷维度", ...phones.slice(0, 2).map((p) => p.name)]
+          : ["维度", ...phones.map((p) => p.name)],
       highlightCol: 1,
-      rows: [
-        { dimension: "售价", values: phones.map((p) => `¥${p.price}`) },
-        { dimension: "重量 / 手感", values: phones.map((p) => p.weight) },
-        { dimension: "电池容量", values: phones.map((p) => p.battery) },
-        { dimension: "加权综合分", values: phones.map((p) => `${p.score} 分`) },
-      ],
+      rows:
+        viewMode === "cards"
+          ? [
+              { dimension: "售价", values: phones.slice(0, 2).map((p) => `¥${p.price}`) },
+              { dimension: "加权综合分", values: phones.slice(0, 2).map((p) => `${p.score} 分`) },
+            ]
+          : [
+              { dimension: "售价", values: phones.map((p) => `¥${p.price}`) },
+              { dimension: "重量 / 手感", values: phones.map((p) => p.weight) },
+              { dimension: "电池容量", values: phones.map((p) => p.battery) },
+              { dimension: "加权综合分", values: phones.map((p) => `${p.score} 分`) },
+            ],
     },
     w_card_grid: {
       items: phones.map((p, idx) => ({
         title: p.name,
-        subtitle: `¥${p.price} · ${p.weight} · ${p.battery}`,
+        subtitle:
+          viewMode === "cards"
+            ? `¥${p.price} · ${p.weight} · ${p.battery} · 综合 ${p.score} 分`
+            : `¥${p.price} · ${p.weight} · ${p.battery}`,
         badge: idx === 0 ? "首选推荐" : `#${idx + 1}`,
         score: `${p.score}分`,
         tags: [`影像 ${p.camera}`, `续航 ${p.batteryS}`, `手感 ${p.ergo}`],
@@ -569,7 +582,10 @@ function computePhoneRankData(
     w_score_chart: {
       chartType: "bar",
       unit: "分",
-      subtitle: "按当前权重实时计算的综合评分",
+      subtitle:
+        viewMode === "cards"
+          ? "卡片速览模式 · 按当前权重实时计算的综合评分"
+          : "全量参数表格模式 · 按当前权重实时计算的综合评分",
       series: phones.map((p) => ({
         label: p.name.split(" ")[0],
         value: p.score,
@@ -579,7 +595,7 @@ function computePhoneRankData(
     },
     w_brief: {
       heading: top
-        ? `当前权重首选：${top.name}（${top.score} 分）`
+        ? `当前权重首选：${top.name}（${top.score} 分 · ${viewMode === "cards" ? "卡片速览" : "全量参数"}）`
         : "当前预算下无符合机型，请调高最高预算",
       bullets: top
         ? [
@@ -587,7 +603,7 @@ function computePhoneRankData(
             `预算上限 ¥${maxPrice}，当前共纳入 ${phones.length} 款旗舰机型参与排序。`,
           ]
         : [],
-      conclusion: "在左侧拖动滑块可实时重排榜单与推荐结论。",
+      conclusion: "切换视图模式或拖动左侧滑块可实时重排榜单与推荐结论。",
     },
   };
 }
@@ -828,6 +844,11 @@ function computeLambBbqData(
 
   const totalCost = meatCost + extraCost;
   const perPersonCost = Math.round(totalCost / guestCount);
+  const hasCheckUpdate = typeof state.checklist_w_checklist_count === "number";
+  const checkedCount = num(state.checklist_w_checklist_count, 0);
+  const checkedTotal = checklistItems.length;
+  const checkedPct = Math.round((checkedCount / Math.max(1, checkedTotal)) * 100);
+  const remainingCount = Math.max(0, checkedTotal - checkedCount);
 
   return {
     ...base,
@@ -851,12 +872,22 @@ function computeLambBbqData(
           delta: `人均 ${fmtYuan(perPersonCost)} · ${styleLabel}`,
           tone: "neutral",
         },
-        {
-          label: "建议腌制时长",
-          value: marinateText,
-          delta: marinateDelta,
-          tone: "neutral",
-        },
+        hasCheckUpdate
+          ? {
+              label: "采购备料进度",
+              value: `${checkedCount}/${checkedTotal} 项`,
+              delta:
+                remainingCount === 0
+                  ? "全部备齐，可开烤！"
+                  : `剩余 ${remainingCount} 项 · ${checkedPct}%`,
+              tone: remainingCount === 0 ? "positive" : "warning",
+            }
+          : {
+              label: "建议腌制时长",
+              value: marinateText,
+              delta: marinateDelta,
+              tone: "neutral",
+            },
       ],
     },
     w_ingredient_table: {
@@ -889,12 +920,15 @@ function computeLambBbqData(
       ],
     },
     w_checklist: {
+      stateKey: "checklist_w_checklist",
       items: checklistItems,
     },
     w_tips: {
       heading: tipsHeading,
       bullets: tipsBullets,
-      conclusion: tipsConclusion,
+      conclusion: hasCheckUpdate
+        ? `${tipsConclusion} 当前采购备料已完成 ${checkedCount}/${checkedTotal} 项（${checkedPct}%）。`
+        : tipsConclusion,
     },
   };
 }

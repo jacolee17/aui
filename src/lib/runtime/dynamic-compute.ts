@@ -408,7 +408,7 @@ function findInvalidComputedToken(value: unknown, path = "$"): string | null {
   return null;
 }
 
-function buildStatePerturbations(
+export function buildStatePerturbations(
   initialState: Record<string, unknown>,
   baseWidgetData: Record<string, Record<string, unknown>>,
 ): Array<{ key: string; nextState: Record<string, unknown> }> {
@@ -514,6 +514,55 @@ function buildStatePerturbations(
       }
     }
 
+    // filter_bar (facets)
+    if (Array.isArray(payload.facets)) {
+      for (const f of payload.facets) {
+        if (!isPlainRecord(f) || typeof f.key !== "string" || seenKeys.has(f.key)) continue;
+        if (Array.isArray(f.options)) {
+          const cur = String(initialState[f.key] ?? "");
+          const alt = f.options.find(
+            (o) => isPlainRecord(o) && typeof o.value === "string" && o.value !== cur,
+          );
+          if (alt && isPlainRecord(alt)) {
+            seenKeys.add(f.key);
+            probes.push({ key: f.key, nextState: { ...initialState, [f.key]: alt.value } });
+          }
+        }
+      }
+    }
+
+    // checklist_panel (items -> checked array + *_count + *_pct)
+    if (Array.isArray(payload.items) && payload.items.some((it) => isPlainRecord(it) && "checked" in it)) {
+      const ckKey =
+        typeof payload.stateKey === "string" && payload.stateKey.trim()
+          ? payload.stateKey.trim()
+          : null;
+      if (ckKey && !seenKeys.has(ckKey)) {
+        const allIds = payload.items
+          .map((it, idx) =>
+            isPlainRecord(it) && typeof it.id === "string" && it.id.trim()
+              ? it.id.trim()
+              : `chk-${idx}`,
+          );
+        const curArr = Array.isArray(initialState[ckKey])
+          ? (initialState[ckKey] as string[])
+          : [];
+        const toggled = curArr.length < allIds.length ? allIds : [];
+        const total = Math.max(1, allIds.length);
+        seenKeys.add(ckKey);
+        probes.push({
+          key: ckKey,
+          nextState: {
+            ...initialState,
+            [ckKey]: toggled,
+            [`${ckKey}_count`]: toggled.length,
+            [`${ckKey}_total`]: allIds.length,
+            [`${ckKey}_pct`]: Math.round((toggled.length / total) * 100),
+          },
+        });
+      }
+    }
+
     // form_group
     if (Array.isArray(payload.fields)) {
       for (const f of payload.fields) {
@@ -550,7 +599,7 @@ function buildStatePerturbations(
     }
   }
 
-  return probes.slice(0, 3);
+  return probes.slice(0, 4);
 }
 
 /**

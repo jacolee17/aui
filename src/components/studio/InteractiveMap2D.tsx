@@ -41,6 +41,7 @@ interface InteractiveMap2DProps {
   waterFeatures?: MapWaterFeatureInput[];
   accent?: string;
   device?: PreviewDeviceMode;
+  onSelectStop?: (stop: { name: string; area?: string; order: number }) => void;
 }
 
 const VIEW_W = 360;
@@ -95,11 +96,13 @@ export function InteractiveMap2D({
   waterFeatures,
   accent = "#1d4ed8",
   device = "desktop",
+  onSelectStop,
 }: InteractiveMap2DProps) {
   const svgUid = useId().replace(/:/g, "");
   const gridPatternId = `map-grid-${svgUid}`;
   const pinShadowId = `pin-shadow-${svgUid}`;
-  const isGlasses = device === "glasses";
+  const isGlasses =
+    device === "glasses" || device === "android_xr" || device === "spatial_mr";
   const isMobile = device === "mobile";
 
   const safeStops = useMemo<MapStopInput[]>(
@@ -411,6 +414,11 @@ export function InteractiveMap2D({
     setSelection({ routeKey, index });
     const target = projection.stops[index];
     if (!target) return;
+    onSelectStop?.({
+      name: target.name,
+      area: target.area,
+      order: target.order,
+    });
     setViewport((prev) => {
       const z = prev.routeKey === routeKey ? prev.zoom : 1;
       if (z <= 1.05) {

@@ -3,10 +3,17 @@
 import { Component, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Box,
   CheckCircle2,
   Cpu,
+  ExternalLink,
+  Image as ImageIcon,
   Info,
   RotateCcw,
+  ScanEye,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   CheckSquare,
   Square,
@@ -33,17 +40,20 @@ import {
   X,
   Eye,
   Upload,
+  ZoomIn,
 } from "lucide-react";
 import { InteractiveMap2D } from "@/components/studio/InteractiveMap2D";
 import { CustomSlotSandbox } from "@/components/studio/CustomSlotSandbox";
 import {
   fetchClientFx,
+  fetchClientImages,
   fetchClientWeather,
 } from "@/lib/connectors/client-tools";
 import { detectTargetCity } from "@/lib/connectors/grounding";
 import type {
   LiveFxResponse,
   LiveWeatherResponse,
+  WebImageResult,
 } from "@/lib/connectors/types";
 import type {
   MapStopInput,
@@ -57,6 +67,8 @@ import {
   GLASSES_BLEND_MODE_LABELS,
   HARDWARE_SCENARIOS,
   detectGlassesBgScene,
+  isOpticalHudDevice,
+  isSpatialMrDevice,
   type GlassesBgSceneId,
   type GlassesBlendMode,
   type PreviewDeviceMode,
@@ -133,6 +145,164 @@ function isSafeImageUrl(val: unknown): val is string {
     /^https:\/\//i.test(trimmed) ||
     /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)
   );
+}
+
+const NON_FILTER_VALUES = new Set(["", "all", "全部", "default", "any", "*"]);
+const FILTER_META_KEYS = [
+  "category",
+  "tab",
+  "day",
+  "track",
+  "group",
+  "stage",
+  "mode",
+  "tag",
+] as const;
+
+function itemMatchesFilterToken(
+  item: Record<string, unknown>,
+  tokenLower: string,
+): { hasMeta: boolean; matched: boolean } {
+  let hasMeta = false;
+  for (const key of FILTER_META_KEYS) {
+    const v = item[key];
+    if (typeof v === "string" && v.trim()) {
+      hasMeta = true;
+      const vl = v.trim().toLowerCase();
+      if (vl === tokenLower || vl.includes(tokenLower) || tokenLower.includes(vl)) {
+        return { hasMeta: true, matched: true };
+      }
+    }
+  }
+  if (Array.isArray(item.tags) && item.tags.length > 0) {
+    const tagStrings = item.tags
+      .map((t) => String(t ?? "").trim().toLowerCase())
+      .filter(Boolean);
+    if (tagStrings.length > 0) {
+      hasMeta = true;
+      if (
+        tagStrings.some(
+          (ts) => ts === tokenLower || ts.includes(tokenLower) || tokenLower.includes(ts),
+        )
+      ) {
+        return { hasMeta: true, matched: true };
+      }
+    }
+  }
+  return { hasMeta, matched: false };
+}
+
+function filterArrayByActiveTokens(
+  arr: Array<Record<string, unknown>>,
+  tokens: string[],
+): Array<Record<string, unknown>> {
+  if (arr.length <= 1 || tokens.length === 0) return arr;
+  let current = arr;
+  for (const token of tokens) {
+    const tokenLower = token.toLowerCase();
+    let anyHasMeta = false;
+    const matched: Array<Record<string, unknown>> = [];
+    for (const item of current) {
+      const res = itemMatchesFilterToken(item, tokenLower);
+      if (res.hasMeta) anyHasMeta = true;
+      if (res.matched) matched.push(item);
+    }
+    if (anyHasMeta && matched.length > 0) {
+      current = matched;
+    }
+  }
+  return current;
+}
+
+/**
+ * Resolves declarative cross-widget reactivity on display widgets:
+ * 1. `views` / `byState` slice switching driven by `stateKey` or `widget.readsState[0]`.
+ * 2. Automatic category/tab/tag filtering for list-like widgets reacting to active tabs/filters.
+ */
+function resolveReactiveWidgetData(
+  widget: WidgetSpec,
+  rawData: Record<string, unknown>,
+  state: Record<string, unknown>,
+  allWidgets: WidgetSpec[],
+): Record<string, unknown> {
+  let resolved: Record<string, unknown> = rawData;
+
+  const viewsMap =
+    rawData.views && typeof rawData.views === "object" && !Array.isArray(rawData.views)
+      ? (rawData.views as Record<string, unknown>)
+      : rawData.byState &&
+          typeof rawData.byState === "object" &&
+          !Array.isArray(rawData.byState)
+        ? (rawData.byState as Record<string, unknown>)
+        : null;
+
+  if (viewsMap) {
+    const stateKey =
+      (typeof rawData.stateKey === "string" && rawData.stateKey.trim()) ||
+      widget.readsState[0] ||
+      "activeTab";
+    const activeVal = String(state[stateKey] ?? "");
+    const slice =
+      (activeVal && viewsMap[activeVal]) || Object.values(viewsMap)[0];
+    if (slice && typeof slice === "object" && !Array.isArray(slice)) {
+      resolved = {
+        ...rawData,
+        ...(slice as Record<string, unknown>),
+      };
+    }
+  }
+
+  // Collect active non-empty string filter/tab tokens from relevant state keys
+  const relevantKeys = new Set<string>(widget.readsState);
+  if (
+    widget.componentType === "media_gallery" ||
+    widget.componentType === "item_card_grid" ||
+    widget.componentType === "calendar_agenda"
+  ) {
+    for (const w of allWidgets) {
+      if (
+        w.componentType === "tab_switcher" ||
+        w.componentType === "filter_bar" ||
+        w.componentType === "segmented_toggle"
+      ) {
+        for (const wk of w.writesState) {
+          relevantKeys.add(wk);
+        }
+      }
+    }
+  }
+
+  const activeTokens: string[] = [];
+  for (const key of relevantKeys) {
+    const val = state[key];
+    if (typeof val === "string") {
+      const trimmed = val.trim();
+      if (trimmed && !NON_FILTER_VALUES.has(trimmed.toLowerCase())) {
+        activeTokens.push(trimmed);
+      }
+    }
+  }
+
+  if (activeTokens.length === 0) return resolved;
+
+  const listFieldByType: Partial<Record<WidgetSpec["componentType"], string>> = {
+    item_card_grid: "items",
+    media_gallery: "items",
+    disclosure_sheet: "groups",
+    key_value_details: "pairs",
+    comparison_table: "rows",
+    calendar_agenda: "events",
+  };
+  const field = listFieldByType[widget.componentType];
+  if (field && Array.isArray(resolved[field])) {
+    const orig = asRecordArray(resolved[field]);
+    const filtered = filterArrayByActiveTokens(orig, activeTokens);
+    if (filtered !== orig) {
+      return { ...resolved, [field]: filtered };
+    }
+  }
+
+  return resolved;
 }
 
 interface DisclosureGroupData {
@@ -237,11 +407,31 @@ export function LiveUiRenderer({
   );
 
   const [state, setState] = useState<Record<string, unknown>>(initialStateMap);
-  const [checks, setChecks] = useState<Record<string, boolean>>({});
   const [disclosureOpenMap, setDisclosureOpenMap] = useState<Record<string, boolean>>({});
   const [activeSheet, setActiveSheet] = useState<ActiveSheetData | null>(null);
   const [selectedMediaMap, setSelectedMediaMap] = useState<Record<string, number>>({});
   const [failedImgUrls, setFailedImgUrls] = useState<Record<string, boolean>>({});
+  const [gallerySearchInputs, setGallerySearchInputs] = useState<Record<string, string>>({});
+  const [galleryLiveImages, setGalleryLiveImages] = useState<
+    Record<
+      string,
+      {
+        loading: boolean;
+        error: string | null;
+        query: string;
+        providerLabel: string | null;
+        images: WebImageResult[];
+      }
+    >
+  >({});
+  const [lightboxMedia, setLightboxMedia] = useState<{
+    title: string;
+    subtitle?: string;
+    imageUrl: string;
+    sourceLabel?: string;
+    sourceUrl?: string;
+  } | null>(null);
+  const [activeMapStop, setActiveMapStop] = useState<string | null>(null);
   const [resetNotice, setResetNotice] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
 
@@ -257,6 +447,10 @@ export function LiveUiRenderer({
     useState<GlassesBlendMode>("screen");
   const [glassesBlurPx, setGlassesBlurPx] = useState<number>(8);
   const [glassesBrightness, setGlassesBrightness] = useState<number>(52);
+  const [spatialPassthroughOn, setSpatialPassthroughOn] = useState<boolean>(true);
+  const [spatialBlurPx, setSpatialBlurPx] = useState<number>(10);
+  const [spatialBrightness, setSpatialBrightness] = useState<number>(58);
+  const [spatialScene, setSpatialScene] = useState<GlassesBgSceneId | "custom">("spatial_room");
   const customBgInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -273,14 +467,22 @@ export function LiveUiRenderer({
       : GLASSES_BG_SCENES[glassesScene].imageUrl;
   const hasGlassesPhoto = Boolean(activeGlassesBgUrl);
 
+  const activeSpatialBgUrl =
+    spatialScene === "custom"
+      ? customGlassesBgUrl
+      : GLASSES_BG_SCENES[spatialScene].imageUrl;
+
   useEffect(() => {
-    if (!activeSheet) return;
+    if (!activeSheet && !lightboxMedia) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setActiveSheet(null);
+      if (e.key === "Escape") {
+        setActiveSheet(null);
+        setLightboxMedia(null);
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeSheet]);
+  }, [activeSheet, lightboxMedia]);
 
   const computeOutcome = useMemo(
     () =>
@@ -386,111 +588,208 @@ export function LiveUiRenderer({
     }
   };
 
-  // Overlay live weather API response directly onto weather-focused blueprint widgets (at most 1 per type)
+  const handleFetchGalleryImages = async (widgetId: string, query: string) => {
+    const cleanQuery = query.trim();
+    if (!cleanQuery) return;
+    setGallerySearchInputs((prev) => ({ ...prev, [widgetId]: cleanQuery }));
+    setGalleryLiveImages((prev) => ({
+      ...prev,
+      [widgetId]: {
+        loading: true,
+        error: null,
+        query: cleanQuery,
+        providerLabel: prev[widgetId]?.providerLabel ?? null,
+        images: prev[widgetId]?.images ?? [],
+      },
+    }));
+    try {
+      const { data } = await fetchClientImages(cleanQuery, 4);
+      setGalleryLiveImages((prev) => ({
+        ...prev,
+        [widgetId]: {
+          loading: false,
+          error: data.images.length === 0 ? `未检索到「${cleanQuery}」实景图，请尝试更短关键词` : null,
+          query: cleanQuery,
+          providerLabel: data.providerLabel,
+          images: data.images,
+        },
+      }));
+      setSelectedMediaMap((prev) => ({ ...prev, [widgetId]: 0 }));
+    } catch (err) {
+      setGalleryLiveImages((prev) => ({
+        ...prev,
+        [widgetId]: {
+          loading: false,
+          error: err instanceof Error ? err.message : "Web 图片检索失败",
+          query: cleanQuery,
+          providerLabel: null,
+          images: prev[widgetId]?.images ?? [],
+        },
+      }));
+    }
+  };
+
+  // Overlay live weather API response + checklist-to-ring reactivity bridge
   const liveData = useMemo(() => {
     const base = computeOutcome.data;
-    if (!isWeatherBlueprint || !liveWeather.data) return base;
-    const w = liveWeather.data;
     const patched: Record<string, Record<string, unknown>> = { ...base };
-    const forecastBullets = w.daily.map(
-      (d) =>
-        `${d.date}：${d.condition}，${d.minC}~${d.maxC}°C（降水概率 ${d.precipProbPct}%）`,
-    );
-    const latHem = w.lat >= 0 ? "N" : "S";
-    const lngHem = w.lng >= 0 ? "E" : "W";
-    const coordLabel = `${Math.abs(w.lat).toFixed(2)}°${latHem}, ${Math.abs(w.lng).toFixed(2)}°${lngHem}`;
-    const patchedTypes = new Set<string>();
+    let mutated = false;
 
+    if (isWeatherBlueprint && liveWeather.data) {
+      mutated = true;
+      const w = liveWeather.data;
+      const forecastBullets = w.daily.map(
+        (d) =>
+          `${d.date}：${d.condition}，${d.minC}~${d.maxC}°C（降水概率 ${d.precipProbPct}%）`,
+      );
+      const latHem = w.lat >= 0 ? "N" : "S";
+      const lngHem = w.lng >= 0 ? "E" : "W";
+      const coordLabel = `${Math.abs(w.lat).toFixed(2)}°${latHem}, ${Math.abs(w.lng).toFixed(2)}°${lngHem}`;
+      const patchedTypes = new Set<string>();
+
+      for (const widget of blueprint.widgetPlan.widgets) {
+        if (patchedTypes.has(widget.componentType)) continue;
+        if (widget.componentType === "header_summary") {
+          patchedTypes.add(widget.componentType);
+          patched[widget.id] = {
+            ...(patched[widget.id] ?? {}),
+            title: `${w.resolvedName} 实时天气与穿衣建议`,
+            subtitle: `真实联网数据（${w.providerLabel} · 观测 ${w.observedAt}）`,
+            tags: [
+              w.condition,
+              `${w.tempC}°C`,
+              w.rainWarning ? "建议带伞" : "无需带伞",
+            ],
+          };
+        } else if (widget.componentType === "kpi_metric_row") {
+          patchedTypes.add(widget.componentType);
+          patched[widget.id] = {
+            metrics: [
+              {
+                label: "实测气温",
+                value: `${w.tempC}°C`,
+                delta: `体感 ${w.feelsLikeC}°C`,
+                tone: "accent",
+              },
+              {
+                label: "天气与降水",
+                value: w.condition,
+                delta: `降水 ${w.precipProbPct}%`,
+                tone: w.rainWarning ? "warning" : "positive",
+              },
+              {
+                label: "湿度 / 风速",
+                value: `${w.humidityPct}%`,
+                delta: `${w.windKmh} km/h`,
+                tone: "neutral",
+              },
+              {
+                label: "今日温差",
+                value: w.daily[0]
+                  ? `${w.daily[0].minC}~${w.daily[0].maxC}°C`
+                  : `${Math.round(w.tempC)}°C`,
+                delta: w.provider === "amap" ? "高德实况" : "Open-Meteo",
+                tone: "neutral",
+              },
+            ],
+          };
+        } else if (widget.componentType === "alert_callout") {
+          patchedTypes.add(widget.componentType);
+          patched[widget.id] = {
+            severity: w.rainWarning ? "warning" : "info",
+            title: w.rainWarning
+              ? `${w.resolvedName} 实况降水提醒（${w.precipProbPct}%）`
+              : `${w.resolvedName} 实况降水风险低（${w.precipProbPct}%）`,
+            message: w.umbrellaAdvice,
+          };
+        } else if (widget.componentType === "markdown_brief") {
+          patchedTypes.add(widget.componentType);
+          patched[widget.id] = {
+            heading: `${w.resolvedName} 实时穿衣与未来 3 日预报`,
+            bullets: [w.clothingAdvice, ...forecastBullets],
+            conclusion: `实时来源：${w.providerLabel}（经纬度 ${coordLabel}）`,
+          };
+        } else if (widget.componentType === "key_value_details") {
+          patchedTypes.add(widget.componentType);
+          patched[widget.id] = {
+            pairs: [
+              { label: "实测城市", value: w.resolvedName, hint: w.providerLabel },
+              { label: "当前气温 / 体感", value: `${w.tempC}°C / ${w.feelsLikeC}°C` },
+              { label: "湿度 / 风速", value: `${w.humidityPct}% · ${w.windKmh} km/h` },
+              { label: "带伞建议", value: w.rainWarning ? "建议带伞" : "无需带伞", hint: `降水概率 ${w.precipProbPct}%` },
+              { label: "穿衣建议", value: w.clothingAdvice },
+            ],
+          };
+        }
+      }
+    }
+
+    // Bridge checklist completion percentage into bound gauge_activity_ring widgets if computeScript did not already patch them
+    const alreadyPatched = new Set(computeOutcome.patchedWidgets);
     for (const widget of blueprint.widgetPlan.widgets) {
-      if (patchedTypes.has(widget.componentType)) continue;
-      if (widget.componentType === "header_summary") {
-        patchedTypes.add(widget.componentType);
+      if (
+        widget.componentType !== "gauge_activity_ring" ||
+        alreadyPatched.has(widget.id)
+      ) {
+        continue;
+      }
+      const boundCheckKey = widget.readsState.find(
+        (rk) => typeof state[`${rk}_pct`] === "number",
+      );
+      if (!boundCheckKey) continue;
+      const pct = asFiniteNum(state[`${boundCheckKey}_pct`], 0);
+      const count = asFiniteNum(state[`${boundCheckKey}_count`], 0);
+      const total = asFiniteNum(state[`${boundCheckKey}_total`], 1);
+      const cur = patched[widget.id] ?? {};
+      const existingRings = asRecordArray(cur.rings);
+      if (existingRings.length > 0) {
+        mutated = true;
         patched[widget.id] = {
-          ...(patched[widget.id] ?? {}),
-          title: `${w.resolvedName} 实时天气与穿衣建议`,
-          subtitle: `真实联网数据（${w.providerLabel} · 观测 ${w.observedAt}）`,
-          tags: [
-            w.condition,
-            `${w.tempC}°C`,
-            w.rainWarning ? "建议带伞" : "无需带伞",
-          ],
-        };
-      } else if (widget.componentType === "kpi_metric_row") {
-        patchedTypes.add(widget.componentType);
-        patched[widget.id] = {
-          metrics: [
-            {
-              label: "实测气温",
-              value: `${w.tempC}°C`,
-              delta: `体感 ${w.feelsLikeC}°C`,
-              tone: "accent",
-            },
-            {
-              label: "天气与降水",
-              value: w.condition,
-              delta: `降水 ${w.precipProbPct}%`,
-              tone: w.rainWarning ? "warning" : "positive",
-            },
-            {
-              label: "湿度 / 风速",
-              value: `${w.humidityPct}%`,
-              delta: `${w.windKmh} km/h`,
-              tone: "neutral",
-            },
-            {
-              label: "今日温差",
-              value: w.daily[0]
-                ? `${w.daily[0].minC}~${w.daily[0].maxC}°C`
-                : `${Math.round(w.tempC)}°C`,
-              delta: w.provider === "amap" ? "高德实况" : "Open-Meteo",
-              tone: "neutral",
-            },
-          ],
-        };
-      } else if (widget.componentType === "alert_callout") {
-        patchedTypes.add(widget.componentType);
-        patched[widget.id] = {
-          severity: w.rainWarning ? "warning" : "info",
-          title: w.rainWarning
-            ? `${w.resolvedName} 实况降水提醒（${w.precipProbPct}%）`
-            : `${w.resolvedName} 实况降水风险低（${w.precipProbPct}%）`,
-          message: w.umbrellaAdvice,
-        };
-      } else if (widget.componentType === "markdown_brief") {
-        patchedTypes.add(widget.componentType);
-        patched[widget.id] = {
-          heading: `${w.resolvedName} 实时穿衣与未来 3 日预报`,
-          bullets: [w.clothingAdvice, ...forecastBullets],
-          conclusion: `实时来源：${w.providerLabel}（经纬度 ${coordLabel}）`,
-        };
-      } else if (widget.componentType === "key_value_details") {
-        patchedTypes.add(widget.componentType);
-        patched[widget.id] = {
-          pairs: [
-            { label: "实测城市", value: w.resolvedName, hint: w.providerLabel },
-            { label: "当前气温 / 体感", value: `${w.tempC}°C / ${w.feelsLikeC}°C` },
-            { label: "湿度 / 风速", value: `${w.humidityPct}% · ${w.windKmh} km/h` },
-            { label: "带伞建议", value: w.rainWarning ? "建议带伞" : "无需带伞", hint: `降水概率 ${w.precipProbPct}%` },
-            { label: "穿衣建议", value: w.clothingAdvice },
-          ],
+          ...cur,
+          centerValue: `${pct}%`,
+          rings: existingRings.map((r, idx) =>
+            idx === 0
+              ? {
+                  ...r,
+                  value: pct,
+                  max: 100,
+                  displayValue: `${count}/${total} 项`,
+                }
+              : r,
+          ),
         };
       }
     }
-    return patched;
+
+    return mutated ? patched : base;
   }, [
     computeOutcome.data,
+    computeOutcome.patchedWidgets,
     isWeatherBlueprint,
     liveWeather.data,
     blueprint.widgetPlan.widgets,
+    state,
   ]);
 
-  const isGlassesDevice = device === "glasses";
-  const accent = isGlassesDevice
-    ? "#52a9ff"
-    : (ACCENT_HEX[blueprint.polish.accent] ?? "#1d4ed8");
-  const accentSoft = isGlassesDevice
-    ? "rgba(82, 169, 255, 0.2)"
-    : (ACCENT_SOFT[blueprint.polish.accent] ?? "#eef3ff");
+  const isMetaHud = device === "glasses";
+  const isAndroidXrHud = device === "android_xr";
+  const isOpticalHud = isOpticalHudDevice(device);
+  const isSpatialMr = isSpatialMrDevice(device);
+  const isDarkSurface = isOpticalHud || isSpatialMr;
+  const accent = isAndroidXrHud
+    ? "#34d399"
+    : isSpatialMr
+      ? "#38bdf8"
+      : isMetaHud
+        ? "#52a9ff"
+        : (ACCENT_HEX[blueprint.polish.accent] ?? "#1d4ed8");
+  const accentSoft = isAndroidXrHud
+    ? "rgba(52, 211, 153, 0.2)"
+    : isSpatialMr
+      ? "rgba(56, 189, 248, 0.2)"
+      : isMetaHud
+        ? "rgba(82, 169, 255, 0.2)"
+        : (ACCENT_SOFT[blueprint.polish.accent] ?? "#eef3ff");
   const shell = QUADRANT_SHELLS[blueprint.intent.quadrantAssessment.quadrant];
   const isInlineCard =
     blueprint.layoutPlan.viewport === "inline_card" ||
@@ -505,10 +804,12 @@ export function LiveUiRenderer({
 
   const resetAll = () => {
     setState(initialStateMap);
-    setChecks({});
     setDisclosureOpenMap({});
     setActiveSheet(null);
     setSelectedMediaMap({});
+    setGalleryLiveImages({});
+    setLightboxMedia(null);
+    setActiveMapStop(null);
     setLiveWeather({
       fetchedCity: null,
       data: null,
@@ -533,7 +834,13 @@ export function LiveUiRenderer({
   };
 
   const renderWidget = (widget: WidgetSpec) => {
-    const data = liveData[widget.id] ?? {};
+    const rawData = liveData[widget.id] ?? {};
+    const data = resolveReactiveWidgetData(
+      widget,
+      rawData,
+      state,
+      blueprint.widgetPlan.widgets,
+    );
 
     switch (widget.componentType) {
       case "header_summary": {
@@ -544,7 +851,7 @@ export function LiveUiRenderer({
           <div className="flex flex-col gap-2">
             <h3
               className={`font-semibold tracking-tight text-[var(--ink-primary)] ${
-                isEditorial || isGlassesDevice ? "text-[18px]" : "text-[15.5px]"
+                isEditorial || isOpticalHud ? "text-[18px]" : "text-[15.5px]"
               }`}
             >
               {typeof data.title === "string" && data.title.trim()
@@ -590,7 +897,7 @@ export function LiveUiRenderer({
               : "neutral",
         }));
         const cols =
-          device === "mobile" || device === "glasses"
+          device === "mobile" || isOpticalHud
             ? "grid-cols-2"
             : metrics.length <= 3
               ? "grid-cols-3"
@@ -607,7 +914,7 @@ export function LiveUiRenderer({
                 </div>
                 <div
                   className={`mt-1 font-mono font-semibold tracking-tight ${
-                    isGlassesDevice ? "text-[20px]" : "text-[16px]"
+                    isOpticalHud ? "text-[20px]" : "text-[16px]"
                   }`}
                   style={{
                     color:
@@ -1174,6 +1481,10 @@ export function LiveUiRenderer({
         const waterFeatures = Array.isArray(data.waterFeatures)
           ? (data.waterFeatures as MapWaterFeatureInput[])
           : undefined;
+        const mapWriteKey =
+          (typeof data.selectStateKey === "string" && data.selectStateKey.trim()) ||
+          widget.writesState[0] ||
+          undefined;
         return (
           <InteractiveMap2D
             centerLabel={String(data.centerLabel ?? "2D 空间动线")}
@@ -1181,34 +1492,107 @@ export function LiveUiRenderer({
             waterFeatures={waterFeatures}
             accent={accent}
             device={device}
+            onSelectStop={(stop) => {
+              setActiveMapStop(stop.name);
+              if (mapWriteKey) {
+                updateState(mapWriteKey, stop.name);
+              }
+            }}
           />
         );
       }
 
       case "checklist_panel": {
-        const items = asRecordArray(data.items).map((item, idx) => ({
-          id:
+        const seenIds = new Set<string>();
+        const items = asRecordArray(data.items).map((item, idx) => {
+          const baseId =
             typeof item.id === "string" && item.id.trim()
               ? item.id.trim()
-              : `chk-${idx}`,
-          label: String(item.label ?? item.title ?? `清单项 ${idx + 1}`),
-          checked: Boolean(item.checked),
-        }));
+              : `chk-${idx}`;
+          const uniqueId = seenIds.has(baseId) ? `${baseId}-${idx}` : baseId;
+          seenIds.add(uniqueId);
+          return {
+            id: uniqueId,
+            label: String(item.label ?? item.title ?? `清单项 ${idx + 1}`),
+            checked: Boolean(item.checked),
+          };
+        });
+        const stateKey =
+          (typeof data.stateKey === "string" && data.stateKey.trim()) ||
+          widget.writesState[0] ||
+          `checklist_${widget.id}`;
+        const rawStored = state[stateKey];
+        const checkedIdSet = Array.isArray(rawStored)
+          ? new Set(rawStored.map((v) => String(v)))
+          : new Set(items.filter((it) => it.checked).map((it) => it.id));
+        const checkedCount = items.filter((it) => checkedIdSet.has(it.id)).length;
+        const totalCount = items.length;
+        const pct = Math.round((checkedCount / Math.max(1, totalCount)) * 100);
+
         return (
           <div className="flex flex-col gap-2">
+            {totalCount > 0 ? (
+              <div
+                data-checklist-progress={widget.id}
+                className="flex flex-col gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-2.5 py-1.5"
+              >
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-medium text-[var(--ink-secondary)]">
+                    完成进度：{checkedCount} / {totalCount} 项
+                  </span>
+                  <span
+                    className="font-mono font-semibold tabular-nums"
+                    style={{ color: pct === 100 ? "var(--status-ok)" : accent }}
+                  >
+                    {pct}%
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-muted)]">
+                  <div
+                    className="h-full rounded-full transition-all duration-200"
+                    style={{
+                      width: `${pct}%`,
+                      backgroundColor: pct === 100 ? "var(--status-ok)" : accent,
+                    }}
+                  />
+                </div>
+              </div>
+            ) : null}
+
             {items.map((item, idx) => {
-              const checkKey = `${widget.id}:${item.id}:${idx}`;
-              const checked = checks[checkKey] ?? item.checked;
+              const checked = checkedIdSet.has(item.id);
               return (
                 <button
-                  key={checkKey}
+                  key={`${widget.id}:${item.id}`}
+                  id={`live-check-${widget.id}-${idx}`}
                   type="button"
+                  aria-pressed={checked}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setChecks((prev) => ({
-                      ...prev,
-                      [checkKey]: !(prev[checkKey] ?? item.checked),
-                    }));
+                    setState((prev) => {
+                      const prevVal = prev[stateKey];
+                      const nextSet = Array.isArray(prevVal)
+                        ? new Set(prevVal.map((v) => String(v)))
+                        : new Set(items.filter((it) => it.checked).map((it) => it.id));
+                      if (nextSet.has(item.id)) {
+                        nextSet.delete(item.id);
+                      } else {
+                        nextSet.add(item.id);
+                      }
+                      const nextIds = Array.from(nextSet);
+                      const activeChecked = items.filter((it) =>
+                        nextSet.has(it.id),
+                      ).length;
+                      return {
+                        ...prev,
+                        [stateKey]: nextIds,
+                        [`${stateKey}_count`]: activeChecked,
+                        [`${stateKey}_total`]: items.length,
+                        [`${stateKey}_pct`]: Math.round(
+                          (activeChecked / Math.max(1, items.length)) * 100,
+                        ),
+                      };
+                    });
                   }}
                   className="flex items-center gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-2.5 py-1.5 text-left text-[12px] transition hover:border-[var(--border-strong)]"
                 >
@@ -1243,7 +1627,7 @@ export function LiveUiRenderer({
             .filter(Boolean),
         }));
         return (
-          <div className={`grid gap-2.5 ${device === "mobile" || device === "glasses" ? "grid-cols-1" : "grid-cols-2"}`}>
+          <div className={`grid gap-2.5 ${device === "mobile" || isOpticalHud ? "grid-cols-1" : "grid-cols-2"}`}>
             {items.map((it, idx) => (
               <div
                 key={`${it.title}-${idx}`}
@@ -1297,7 +1681,7 @@ export function LiveUiRenderer({
           conflict: Boolean(ev.conflict),
         }));
         return (
-          <div className={`grid gap-2 ${device === "mobile" || device === "glasses" ? "grid-cols-1" : "grid-cols-5"}`}>
+          <div className={`grid gap-2 ${device === "mobile" || isOpticalHud ? "grid-cols-1" : "grid-cols-5"}`}>
             {days.map((day, dIdx) => {
               const dayEvents = events.filter((ev) => ev.day === day);
               return (
@@ -1385,7 +1769,7 @@ export function LiveUiRenderer({
           desc: st.desc ? String(st.desc) : undefined,
         }));
         return (
-          <div className={`grid gap-2.5 ${device === "mobile" || device === "glasses" ? "grid-cols-1" : "grid-cols-3"}`}>
+          <div className={`grid gap-2.5 ${device === "mobile" || isOpticalHud ? "grid-cols-1" : "grid-cols-3"}`}>
             {steps.map((st, idx) => (
               <div
                 key={`${st.id}-${idx}`}
@@ -1465,7 +1849,7 @@ export function LiveUiRenderer({
           })),
         }));
         return (
-          <div className={`grid gap-3 ${device === "mobile" || device === "glasses" ? "grid-cols-1" : "grid-cols-2"}`}>
+          <div className={`grid gap-3 ${device === "mobile" || isOpticalHud ? "grid-cols-1" : "grid-cols-2"}`}>
             {fields.map((field, idx) => {
               const rawVal = state[field.key];
               const strVal = rawVal === undefined || rawVal === null ? "" : String(rawVal);
@@ -1655,7 +2039,7 @@ export function LiveUiRenderer({
                     <span className="text-[12.5px] font-medium text-[var(--ink-primary)]">
                       {s.label}
                     </span>
-                    {!isGlassesDevice ? (
+                    {!isOpticalHud ? (
                       <span className="font-mono text-[10px] text-[var(--ink-muted)]">
                         范围 {s.min}–{s.max}
                         {s.unit ? ` ${s.unit}` : ""}
@@ -1747,7 +2131,7 @@ export function LiveUiRenderer({
                         checked ? "translate-x-[22px]" : "translate-x-[3px]"
                       }`}
                       style={{
-                        backgroundColor: isGlassesDevice ? "#edf2f7" : "#ffffff",
+                        backgroundColor: isDarkSurface ? "#edf2f7" : "#ffffff",
                       }}
                     />
                   </button>
@@ -1867,7 +2251,7 @@ export function LiveUiRenderer({
                 onChange={(e) => {
                   if (e.target.value) updateState(stateKey, e.target.value);
                 }}
-                style={{ colorScheme: isGlassesDevice ? "dark" : "light" }}
+                style={{ colorScheme: isDarkSurface ? "dark" : "light" }}
                 className="rounded-md border border-[var(--border-strong)] bg-[var(--surface-card)] px-2.5 py-1 font-mono text-[12px] text-[var(--ink-primary)] focus:outline-none"
               />
             </div>
@@ -1957,7 +2341,7 @@ export function LiveUiRenderer({
                     共 {groups.length} 组可展开明细
                   </span>
                 )}
-                {groups.length > 0 && !isGlassesDevice ? (
+                {groups.length > 0 && !isOpticalHud ? (
                   <button
                     id={`live-sheet-trigger-${widget.id}`}
                     type="button"
@@ -2075,57 +2459,232 @@ export function LiveUiRenderer({
             : aspectRatio === "1:1"
               ? "aspect-square"
               : "aspect-[4/3]";
-        const items = asRecordArray(data.items).map((it, idx) => ({
+        const galleryStateKey =
+          (typeof data.stateKey === "string" && data.stateKey.trim()) ||
+          widget.writesState[0] ||
+          undefined;
+        const liveEntry = galleryLiveImages[widget.id];
+        const hasLiveImages = Boolean(liveEntry && liveEntry.images.length > 0);
+
+        const blueprintItems = asRecordArray(data.items).map((it, idx) => ({
           id: String(it.id ?? `media-${idx}`),
+          value: it.value !== undefined && it.value !== null ? String(it.value) : undefined,
           title: String(it.title ?? `视觉帧 ${idx + 1}`),
           subtitle: it.subtitle ? String(it.subtitle) : undefined,
           badge: it.badge ? String(it.badge) : undefined,
           meta: it.meta ? String(it.meta) : undefined,
           imageUrl: isSafeImageUrl(it.imageUrl) ? it.imageUrl.trim() : undefined,
+          sourceLabel: it.sourceLabel ? String(it.sourceLabel) : undefined,
+          sourceUrl:
+            typeof it.sourceUrl === "string" && /^https?:\/\//i.test(it.sourceUrl.trim())
+              ? it.sourceUrl.trim()
+              : undefined,
           visualTag: it.visualTag ? String(it.visualTag) : undefined,
           annotations: asRecordArray(it.annotations).map((a, aIdx) => ({
             label: String(a.label ?? `标注 ${aIdx + 1}`),
             value: String(a.value ?? ""),
           })),
         }));
-        const selectedIdx = Math.min(
-          Math.max(0, selectedMediaMap[widget.id] ?? 0),
-          Math.max(0, items.length - 1),
-        );
+
+        const items = hasLiveImages
+          ? liveEntry!.images.map((img, idx) => ({
+              id: img.id || `web-img-${idx}`,
+              value: img.title,
+              title: img.title,
+              subtitle: img.caption || `Web 实景检索 · ${liveEntry!.query}`,
+              badge: "Web 实图",
+              meta:
+                img.width && img.height ? `${img.width}×${img.height}` : undefined,
+              imageUrl: isSafeImageUrl(img.imageUrl) ? img.imageUrl.trim() : undefined,
+              sourceLabel: img.sourceLabel,
+              sourceUrl: img.sourceUrl,
+              visualTag: "Web 实景图",
+              annotations: [
+                { label: "关键词", value: liveEntry!.query },
+                { label: "来源", value: img.sourceLabel },
+              ],
+            }))
+          : blueprintItems;
+
+        const defaultSearchQuery =
+          (typeof data.searchQuery === "string" && data.searchQuery.trim()) ||
+          (activeMapStop
+            ? `${detectedCity ?? ""} ${activeMapStop}`.trim()
+            : detectedCity
+              ? `${detectedCity} ${blueprint.intent.taskTitle.slice(0, 10)}`
+              : blueprint.intent.taskTitle.slice(0, 16));
+        const searchInputVal =
+          gallerySearchInputs[widget.id] ?? defaultSearchQuery;
+
+        const stateSelectedIdx =
+          galleryStateKey && state[galleryStateKey] !== undefined
+            ? items.findIndex(
+                (it) =>
+                  (it.value ?? it.id) === String(state[galleryStateKey]) ||
+                  it.title === String(state[galleryStateKey]),
+              )
+            : -1;
+        const selectedIdx =
+          stateSelectedIdx >= 0
+            ? stateSelectedIdx
+            : Math.min(
+                Math.max(0, selectedMediaMap[widget.id] ?? 0),
+                Math.max(0, items.length - 1),
+              );
         const gridCols =
-          device === "mobile" || device === "glasses"
+          device === "mobile" || isOpticalHud
             ? "grid-cols-1"
             : items.length >= 3
               ? "grid-cols-3"
               : "grid-cols-2";
 
+        const selectMediaItem = (idx: number) => {
+          setSelectedMediaMap((prev) => ({
+            ...prev,
+            [widget.id]: idx,
+          }));
+          const chosen = items[idx];
+          if (galleryStateKey && chosen) {
+            updateState(galleryStateKey, chosen.value ?? chosen.id ?? chosen.title);
+          }
+        };
+
         return (
           <div className="flex flex-col gap-2.5">
-            {data.caption ? (
-              <div className="text-[11.5px] text-[var(--ink-muted)]">
-                {String(data.caption)}
+            <div
+              className="flex flex-wrap items-center justify-between gap-2"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
+                {data.caption ? (
+                  <span className="truncate">{String(data.caption)}</span>
+                ) : (
+                  <span className="inline-flex items-center gap-1">
+                    <ImageIcon className="h-3 w-3" style={{ color: accent }} />
+                    实景图集（支持 Web 搜索与组件联动）
+                  </span>
+                )}
+                {hasLiveImages && liveEntry?.providerLabel ? (
+                  <span
+                    className="rounded-full px-2 py-0.5 font-mono text-[10px] font-medium"
+                    style={{ backgroundColor: accentSoft, color: accent }}
+                  >
+                    ✓ {liveEntry.providerLabel} · {liveEntry.images.length} 张
+                  </span>
+                ) : null}
+              </div>
+
+              {!isOpticalHud ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {activeMapStop ? (
+                    <button
+                      id={`live-media-sync-stop-${widget.id}`}
+                      type="button"
+                      disabled={liveEntry?.loading}
+                      onClick={() => {
+                        const q = `${detectedCity ?? ""} ${activeMapStop}`.trim();
+                        void handleFetchGalleryImages(widget.id, q);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition hover:opacity-90 disabled:opacity-50"
+                      style={{
+                        borderColor: accent,
+                        backgroundColor: accentSoft,
+                        color: accent,
+                      }}
+                    >
+                      <Search className="h-2.5 w-2.5" />
+                      搜「{activeMapStop}」实景图
+                    </button>
+                  ) : null}
+                  <div className="flex items-center gap-1">
+                    <input
+                      id={`live-media-search-input-${widget.id}`}
+                      type="text"
+                      value={searchInputVal}
+                      onChange={(e) =>
+                        setGallerySearchInputs((prev) => ({
+                          ...prev,
+                          [widget.id]: e.target.value,
+                        }))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !liveEntry?.loading) {
+                          e.preventDefault();
+                          void handleFetchGalleryImages(widget.id, searchInputVal);
+                        }
+                      }}
+                      placeholder="搜 Web 实景图..."
+                      className="w-32 rounded-md border border-[var(--border-strong)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+                    />
+                    <button
+                      id={`live-media-search-btn-${widget.id}`}
+                      type="button"
+                      disabled={liveEntry?.loading}
+                      onClick={() =>
+                        void handleFetchGalleryImages(widget.id, searchInputVal)
+                      }
+                      className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-white transition hover:opacity-90 disabled:opacity-50"
+                      style={{ backgroundColor: accent }}
+                    >
+                      {liveEntry?.loading ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Search className="h-3 w-3" />
+                      )}
+                      搜实景图
+                    </button>
+                    {hasLiveImages ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setGalleryLiveImages((prev) => {
+                            const next = { ...prev };
+                            delete next[widget.id];
+                            return next;
+                          })
+                        }
+                        className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                      >
+                        还原
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
+            {liveEntry?.error ? (
+              <div className="rounded-md border border-amber-300/60 bg-amber-50/70 px-2.5 py-1 text-[10.5px] text-amber-800">
+                {liveEntry.error}
               </div>
             ) : null}
+
             <div className={`grid gap-2.5 ${gridCols}`}>
               {items.map((item, idx) => {
                 const isSelected = idx === selectedIdx && items.length > 1;
                 const canRenderImg =
                   Boolean(item.imageUrl) && !failedImgUrls[item.imageUrl!];
                 return (
-                  <button
+                  <div
                     key={`${item.id}-${idx}`}
                     id={`live-media-${widget.id}-${idx}`}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={(e) => {
                       e.stopPropagation();
-                      setSelectedMediaMap((prev) => ({
-                        ...prev,
-                        [widget.id]: idx,
-                      }));
+                      selectMediaItem(idx);
                     }}
-                    className="group flex flex-col overflow-hidden rounded-xl border bg-[var(--surface-canvas)] text-left transition"
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        selectMediaItem(idx);
+                      }
+                    }}
+                    className="group flex cursor-pointer flex-col overflow-hidden rounded-xl border bg-[var(--surface-canvas)] text-left transition"
                     style={{
                       borderColor: isSelected ? accent : "var(--border-hairline)",
+                      boxShadow: isSelected ? `0 0 0 1px ${accent}` : undefined,
                     }}
                   >
                     <div
@@ -2137,13 +2696,14 @@ export function LiveUiRenderer({
                           src={item.imageUrl}
                           alt={item.title}
                           loading="lazy"
+                          referrerPolicy="no-referrer"
                           onError={() =>
                             setFailedImgUrls((prev) => ({
                               ...prev,
                               [item.imageUrl!]: true,
                             }))
                           }
-                          className="h-full w-full object-cover"
+                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                         />
                       ) : (
                         <div className="relative flex h-full w-full flex-col items-center justify-center overflow-hidden p-3">
@@ -2198,11 +2758,16 @@ export function LiveUiRenderer({
                           </div>
                         </div>
                       )}
+                      {canRenderImg && item.sourceLabel ? (
+                        <span className="absolute top-2 left-2 rounded-full bg-black/65 px-2 py-0.5 text-[9.5px] font-medium text-white backdrop-blur-xs">
+                          {item.sourceLabel}
+                        </span>
+                      ) : null}
                       {item.badge ? (
                         <span
                           className="absolute top-2 right-2 rounded-full px-2 py-0.5 text-[10px] font-semibold backdrop-blur-xs"
                           style={{
-                            backgroundColor: isGlassesDevice
+                            backgroundColor: isDarkSurface
                               ? "rgba(13, 16, 21, 0.85)"
                               : accentSoft,
                             color: accent,
@@ -2211,11 +2776,41 @@ export function LiveUiRenderer({
                           {item.badge}
                         </span>
                       ) : null}
+                      {canRenderImg && !isOpticalHud ? (
+                        <button
+                          id={`live-media-zoom-${widget.id}-${idx}`}
+                          type="button"
+                          aria-label={`放大查看 ${item.title}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setLightboxMedia({
+                              title: item.title,
+                              subtitle: item.subtitle,
+                              imageUrl: item.imageUrl!,
+                              sourceLabel: item.sourceLabel,
+                              sourceUrl: item.sourceUrl,
+                            });
+                          }}
+                          className="absolute right-2 bottom-2 inline-flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white opacity-90 transition hover:bg-black/85"
+                        >
+                          <ZoomIn className="h-3.5 w-3.5" />
+                        </button>
+                      ) : null}
                     </div>
 
                     <div className="flex flex-1 flex-col gap-1 p-2.5">
-                      <div className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
-                        {item.title}
+                      <div className="flex items-start justify-between gap-1.5">
+                        <div className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                          {item.title}
+                        </div>
+                        {isSelected ? (
+                          <span
+                            className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[9.5px] font-semibold"
+                            style={{ backgroundColor: accentSoft, color: accent }}
+                          >
+                            已选中
+                          </span>
+                        ) : null}
                       </div>
                       {item.subtitle ? (
                         <div className="text-[11px] leading-snug text-[var(--ink-secondary)]">
@@ -2238,7 +2833,7 @@ export function LiveUiRenderer({
                         </div>
                       ) : null}
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -2360,7 +2955,7 @@ export function LiveUiRenderer({
                         r={r}
                         fill="none"
                         stroke={
-                          isGlassesDevice
+                          isDarkSurface
                             ? "rgba(255, 255, 255, 0.14)"
                             : "var(--surface-subtle)"
                         }
@@ -2437,9 +3032,8 @@ export function LiveUiRenderer({
     blueprint.intent.hardwareAdaptation?.hardware ??
     "default";
   const hwSpec = HARDWARE_SCENARIOS[resolvedHwId];
-  const isGlassesViewport = device === "glasses";
   const isSingleColumn =
-    device === "mobile" || isGlassesViewport || isInlineCard;
+    device === "mobile" || isOpticalHud || isInlineCard;
 
   const sections = blueprint.layoutPlan.sections;
   const hasLeadingHeader = sections[0]?.role === "header";
@@ -2485,13 +3079,21 @@ export function LiveUiRenderer({
             className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
               resolvedHwId === "ai_glasses_rgb"
                 ? "border-[#a7f3d0] bg-[#ecfdf5] text-[#047857]"
-                : resolvedHwId === "smartphone"
-                  ? "border-[var(--accent-cobalt-border)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]"
-                  : "border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)]"
+                : resolvedHwId === "android_xr_glasses"
+                  ? "border-teal-300 bg-teal-50 text-teal-800"
+                  : resolvedHwId === "pico_os_6"
+                    ? "border-sky-300 bg-sky-50 text-sky-800"
+                    : resolvedHwId === "smartphone"
+                      ? "border-[var(--accent-cobalt-border)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]"
+                      : "border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)]"
             }`}
           >
             {resolvedHwId === "ai_glasses_rgb" ? (
               <Glasses className="h-3 w-3" />
+            ) : resolvedHwId === "android_xr_glasses" ? (
+              <ScanEye className="h-3 w-3" />
+            ) : resolvedHwId === "pico_os_6" ? (
+              <Box className="h-3 w-3" />
             ) : resolvedHwId === "smartphone" ? (
               <Smartphone className="h-3 w-3" />
             ) : (
@@ -2516,6 +3118,28 @@ export function LiveUiRenderer({
                 ? `左轨: dynamic_js 回退 (${computeOutcome.error.slice(0, 24)})`
                 : `左轨: ${blueprint.dataTrack.engine}`}
           </span>
+          {blueprint.factVerification ? (
+            <span
+              id="live-fact-verification-badge"
+              title={blueprint.factVerification.checks
+                .map((c) => c.message)
+                .join(" | ")}
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium ${
+                blueprint.factVerification.warningCount === 0
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                  : blueprint.factVerification.score >= 70
+                    ? "border-amber-300 bg-amber-50 text-amber-800"
+                    : "border-rose-300 bg-rose-50 text-rose-800"
+              }`}
+            >
+              {blueprint.factVerification.warningCount === 0 ? (
+                <ShieldCheck className="h-3 w-3" />
+              ) : (
+                <ShieldAlert className="h-3 w-3" />
+              )}
+              事实复核 {blueprint.factVerification.score}分
+            </span>
+          ) : null}
           {effectiveFusionRoute === "route_b" ? (
             <span
               id="live-route-b-badge"
@@ -2706,16 +3330,21 @@ export function LiveUiRenderer({
         </div>
       ) : null}
 
-      {/* Meta Ray-Ban Display Optical Waveguide Simulator Controls */}
-      {isGlassesViewport ? (
+      {/* Optical Waveguide Simulator Controls (Meta Ray-Ban Display & Android XR Glimmer) */}
+      {isOpticalHud ? (
         <div
           id="glasses-optical-controls"
           className="mx-auto flex w-full max-w-[480px] flex-col gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-3 py-2.5 text-[11px]"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink-primary)]">
-              <Eye className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" />
-              光学波导实景模拟
+              <Eye
+                className="h-3.5 w-3.5"
+                style={{ color: isAndroidXrHud ? "#059669" : "var(--accent-cobalt)" }}
+              />
+              {isAndroidXrHud
+                ? "Android XR Glimmer 光学镜片模拟"
+                : "Meta 光学波导实景模拟"}
             </span>
             <div className="flex flex-wrap items-center gap-1">
               {GLASSES_BG_SCENE_IDS.map((sceneId) => {
@@ -2730,7 +3359,9 @@ export function LiveUiRenderer({
                     title={sc.caption}
                     className={`rounded-md border px-2 py-0.5 text-[10.5px] font-medium transition ${
                       active
-                        ? "border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]"
+                        ? isAndroidXrHud
+                          ? "border-emerald-600 bg-emerald-50 text-emerald-800"
+                          : "border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]"
                         : "border-[var(--border-hairline)] bg-white text-[var(--ink-secondary)] hover:border-[var(--border-strong)]"
                     }`}
                   >
@@ -2749,6 +3380,7 @@ export function LiveUiRenderer({
                   const nextUrl = URL.createObjectURL(file);
                   setCustomGlassesBgUrl(nextUrl);
                   setGlassesScene("custom");
+                  setSpatialScene("custom");
                   e.target.value = "";
                 }}
               />
@@ -2827,17 +3459,110 @@ export function LiveUiRenderer({
         </div>
       ) : null}
 
+      {/* PICO OS 6 Cloud Crystal MR Passthrough Controls */}
+      {isSpatialMr ? (
+        <div
+          id="pico-spatial-controls"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200/80 bg-sky-50/65 px-3 py-2 text-[11px]"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-sky-900">
+              <Box className="h-3.5 w-3.5 text-sky-600" />
+              PICO OS 6 · Cloud Crystal 彩色透视模拟
+            </span>
+            <button
+              id="pico-passthrough-toggle-btn"
+              type="button"
+              onClick={() => setSpatialPassthroughOn((v) => !v)}
+              className={`rounded-md border px-2 py-0.5 text-[10.5px] font-medium transition ${
+                spatialPassthroughOn
+                  ? "border-sky-600 bg-sky-600 text-white"
+                  : "border-sky-200 bg-white text-sky-900"
+              }`}
+            >
+              {spatialPassthroughOn ? "彩色透视: 开" : "纯空间背景"}
+            </button>
+            {(["spatial_room", "street", "grill"] as const).map((sid) => {
+              const sc = GLASSES_BG_SCENES[sid];
+              const active = spatialScene === sid && spatialPassthroughOn;
+              return (
+                <button
+                  key={sid}
+                  type="button"
+                  onClick={() => {
+                    setSpatialScene(sid);
+                    setSpatialPassthroughOn(true);
+                  }}
+                  className={`rounded-md border px-2 py-0.5 text-[10.5px] font-medium transition ${
+                    active
+                      ? "border-sky-500 bg-white text-sky-700 shadow-2xs"
+                      : "border-sky-200/80 bg-white/70 text-sky-900/80 hover:border-sky-400"
+                  }`}
+                >
+                  {sc.labelZh}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-1.5 text-[10.5px] text-sky-900">
+              <span>景深模糊</span>
+              <input
+                type="range"
+                min={0}
+                max={20}
+                step={1}
+                value={spatialBlurPx}
+                disabled={!spatialPassthroughOn}
+                onChange={(e) => setSpatialBlurPx(Number(e.target.value))}
+                className="h-1.5 w-16 cursor-pointer accent-sky-600 disabled:opacity-40"
+              />
+              <span className="w-7 font-mono text-[10px] tabular-nums text-sky-800">
+                {spatialBlurPx}px
+              </span>
+            </label>
+            <label className="inline-flex items-center gap-1.5 text-[10.5px] text-sky-900">
+              <span>环境亮度</span>
+              <input
+                type="range"
+                min={30}
+                max={85}
+                step={1}
+                value={spatialBrightness}
+                disabled={!spatialPassthroughOn}
+                onChange={(e) => setSpatialBrightness(Number(e.target.value))}
+                className="h-1.5 w-16 cursor-pointer accent-sky-600 disabled:opacity-40"
+              />
+              <span className="w-7 font-mono text-[10px] tabular-nums text-sky-800">
+                {spatialBrightness}%
+              </span>
+            </label>
+          </div>
+        </div>
+      ) : null}
+
       {/* Live UI Artboard */}
       <div
-        id={isGlassesViewport ? "glasses-lens-stage" : undefined}
-        style={isGlassesViewport ? { isolation: "isolate" } : undefined}
+        id={
+          isOpticalHud
+            ? "glasses-lens-stage"
+            : isSpatialMr
+              ? "pico-spatial-stage"
+              : undefined
+        }
+        style={isOpticalHud ? { isolation: "isolate" } : undefined}
         className={
-          isGlassesViewport
-            ? "relative mx-auto w-full max-w-[480px] overflow-hidden rounded-[28px] border border-neutral-800 bg-black shadow-[0_18px_46px_rgba(15,23,42,0.34)]"
-            : "w-full"
+          isOpticalHud
+            ? `relative mx-auto w-full max-w-[480px] overflow-hidden rounded-[28px] border bg-black shadow-[0_18px_46px_rgba(15,23,42,0.34)] ${
+                isAndroidXrHud ? "border-emerald-500/40" : "border-neutral-800"
+              }`
+            : isSpatialMr
+              ? "relative w-full overflow-hidden rounded-[26px] border border-sky-400/35 bg-[#0b1322] p-4 shadow-[0_22px_54px_rgba(8,15,32,0.45)]"
+              : "w-full"
         }
       >
-        {isGlassesViewport && hasGlassesPhoto && activeGlassesBgUrl ? (
+        {isOpticalHud && hasGlassesPhoto && activeGlassesBgUrl ? (
           <>
             <div
               id="glasses-bg-photo"
@@ -2868,29 +3593,62 @@ export function LiveUiRenderer({
           </>
         ) : null}
 
+        {isSpatialMr && spatialPassthroughOn && activeSpatialBgUrl ? (
+          <>
+            <div
+              id="pico-passthrough-bg"
+              aria-hidden="true"
+              className="pointer-events-none absolute -inset-6 z-0 select-none overflow-hidden"
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={activeSpatialBgUrl}
+                alt=""
+                className="h-full w-full object-cover transition-[filter] duration-150"
+                style={{
+                  filter: `blur(${spatialBlurPx}px) brightness(${spatialBrightness / 100}) saturate(1.08)`,
+                  transform: "scale(1.05)",
+                }}
+              />
+            </div>
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-[1]"
+              style={{
+                background:
+                  "radial-gradient(ellipse at 50% 35%, rgba(56,189,248,0.08) 0%, rgba(10,18,34,0.34) 70%, rgba(6,12,24,0.62) 100%)",
+              }}
+            />
+          </>
+        ) : null}
+
         <div
           id={
-            isGlassesViewport
-              ? "glasses-hud-frame"
-              : device === "mobile"
-                ? "iphone-18-pro-frame"
-                : undefined
+            isAndroidXrHud
+              ? "android-xr-hud-frame"
+              : isMetaHud
+                ? "glasses-hud-frame"
+                : isSpatialMr
+                  ? "pico-os6-spatial-frame"
+                  : device === "mobile"
+                    ? "iphone-18-pro-frame"
+                    : undefined
           }
           data-optical-blend={
-            isGlassesViewport
+            isOpticalHud
               ? hasGlassesPhoto
                 ? glassesBlendMode
                 : "none"
               : undefined
           }
-          data-optical-scene={isGlassesViewport ? glassesScene : undefined}
+          data-optical-scene={isOpticalHud ? glassesScene : undefined}
           style={
-            isGlassesViewport && hasGlassesPhoto
+            isOpticalHud && hasGlassesPhoto
               ? { mixBlendMode: glassesBlendMode }
               : undefined
           }
           onKeyDown={
-            isGlassesViewport
+            isOpticalHud
               ? (e) => {
                   if (
                     e.key !== "ArrowDown" &&
@@ -2929,28 +3687,50 @@ export function LiveUiRenderer({
               : undefined
           }
           className={`mx-auto flex w-full flex-col transition-all duration-200 ${
-            isGlassesViewport
-              ? `meta-display-hud relative z-[2] p-4 text-[14px] ${
+            isAndroidXrHud
+              ? `android-xr-glimmer-hud relative z-[2] p-4 text-[14px] ${
                   hasGlassesPhoto ? "bg-transparent" : "bg-black"
                 } ${
                   hasGlassesPhoto && glassesBlendMode !== "normal"
-                    ? "meta-optical-blend"
+                    ? "glimmer-optical-blend"
                     : ""
                 }`
-              : device === "mobile"
-                ? "max-w-[396px] rounded-[30px] border-2 border-neutral-800/85 bg-white p-3.5 shadow-[0_12px_28px_rgba(23,23,23,0.12)]"
-                : isInlineCard
-                  ? "max-w-[520px] rounded-2xl border border-[var(--border-strong)] bg-white p-4 shadow-sm"
-                  : "w-full"
+              : isMetaHud
+                ? `meta-display-hud relative z-[2] p-4 text-[14px] ${
+                    hasGlassesPhoto ? "bg-transparent" : "bg-black"
+                  } ${
+                    hasGlassesPhoto && glassesBlendMode !== "normal"
+                      ? "meta-optical-blend"
+                      : ""
+                  }`
+                : isSpatialMr
+                  ? "pico-os6-spatial-window relative z-[2] rounded-[22px] border border-sky-200/30 bg-[#10192b]/68 p-4 shadow-[0_18px_48px_rgba(2,8,23,0.48)] backdrop-blur-xl"
+                  : device === "mobile"
+                    ? "max-w-[396px] rounded-[30px] border-2 border-neutral-800/85 bg-white p-3.5 shadow-[0_12px_28px_rgba(23,23,23,0.12)]"
+                    : isInlineCard
+                      ? "max-w-[520px] rounded-2xl border border-[var(--border-strong)] bg-white p-4 shadow-sm"
+                      : "w-full"
           } ${
-            isGlassesViewport
+            isOpticalHud
               ? "gap-3"
               : blueprint.polish.density === "spacious"
                 ? "gap-4"
                 : "gap-3"
           }`}
         >
-          {isGlassesViewport ? (
+          {isAndroidXrHud ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-400/25 bg-[#121716] px-3.5 py-2 text-[12px] text-[#f2faf6]">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <span className="h-2 w-2 rounded-full bg-[#34d399]" />
+                <ScanEye className="h-3.5 w-3.5 text-[#34d399]" />
+                Android XR · Jetpack Compose Glimmer 光学镜片
+              </span>
+              <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[#9eb5ad]">
+                <Mic className="h-3 w-3 text-[#34d399]" />
+                轮廓焦点(无涟漪) · 镜腿轻触 / Gemini
+              </span>
+            </div>
+          ) : isMetaHud ? (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/15 bg-[#14171d] px-3.5 py-2 text-[12px] text-[#edf2f7]">
               <span className="inline-flex items-center gap-1.5 font-medium">
                 <span className="h-2 w-2 rounded-full bg-[#52a9ff]" />
@@ -2960,6 +3740,19 @@ export function LiveUiRenderer({
               <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[#a7b3c2]">
                 <Mic className="h-3 w-3 text-[#52a9ff]" />
                 ↑↓←→ 焦点 · Enter 捏合
+              </span>
+            </div>
+          ) : isSpatialMr ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-sky-200/25 bg-[#141d2e]/78 px-3.5 py-2 text-[11.5px] text-[#f4f8ff] backdrop-blur-md">
+              <span className="inline-flex items-center gap-1.5 font-semibold">
+                <span className="h-2 w-2 rounded-full bg-[#38bdf8] shadow-[0_0_8px_#38bdf8]" />
+                <Box className="h-3.5 w-3.5 text-[#38bdf8]" />
+                PICO OS 6 · Cloud Crystal 空间窗口 · 40+ PPD
+              </span>
+              <span className="inline-flex items-center gap-2 font-mono text-[10.5px] text-[#cbd9ee]">
+                <span>PanoScreen 360°</span>
+                <span>·</span>
+                <span>眼动注视 + 捏合</span>
               </span>
             </div>
           ) : device === "mobile" ? (
@@ -2983,23 +3776,33 @@ export function LiveUiRenderer({
             data-route-b-slot="pending"
             onClick={(e) => e.stopPropagation()}
             className={`flex flex-wrap items-center justify-between gap-3 border px-4 py-3 text-[12px] ${
-              isGlassesViewport
-                ? "rounded-2xl border-[#52a9ff]/45 bg-[#14171d] text-[#edf2f7]"
-                : "rounded-xl border-violet-200 bg-violet-50/75 text-violet-950"
+              isAndroidXrHud
+                ? "rounded-2xl border-emerald-400/45 bg-[#121716] text-[#f2faf6]"
+                : isMetaHud
+                  ? "rounded-2xl border-[#52a9ff]/45 bg-[#14171d] text-[#edf2f7]"
+                  : isSpatialMr
+                    ? "rounded-2xl border-sky-300/35 bg-[#141d2e]/80 text-[#f4f8ff]"
+                    : "rounded-xl border-violet-200 bg-violet-50/75 text-violet-950"
             }`}
           >
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 font-semibold">
                 <Sparkles
                   className={`h-3.5 w-3.5 shrink-0 ${
-                    isGlassesViewport ? "text-[#52a9ff]" : "text-violet-600"
+                    isAndroidXrHud
+                      ? "text-[#34d399]"
+                      : isSpatialMr
+                        ? "text-[#38bdf8]"
+                        : isMetaHud
+                          ? "text-[#52a9ff]"
+                          : "text-violet-600"
                   }`}
                 />
                 当前蓝图由「路线 A」生成，尚未运行路线 B 定制视觉槽位
               </div>
               <p
                 className={`mt-1 text-[11.5px] leading-relaxed ${
-                  isGlassesViewport ? "text-[#a7b3c2]" : "text-violet-900/85"
+                  isDarkSurface ? "text-[#a7b3c2]" : "text-violet-900/85"
                 }`}
               >
                 点击右侧按钮将三路并发调用 LLM 定制代码 Agent，为「{blueprint.intent.taskTitle}」实时编写专属 HTML/SVG/JS 交互槽位（不再显示空白占位壳）。
@@ -3015,9 +3818,13 @@ export function LiveUiRenderer({
                   onRunRouteB();
                 }}
                 className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11.5px] font-semibold transition disabled:opacity-50 ${
-                  isGlassesViewport
-                    ? "border border-[#52a9ff]/60 bg-[#52a9ff]/20 text-[#93c5fd] hover:bg-[#52a9ff]/30"
-                    : "bg-violet-600 text-white shadow-xs hover:bg-violet-700"
+                  isAndroidXrHud
+                    ? "border border-[#34d399]/60 bg-[#34d399]/20 text-[#a7f3d0] hover:bg-[#34d399]/30"
+                    : isSpatialMr
+                      ? "border border-[#38bdf8]/60 bg-[#38bdf8]/20 text-[#bae6fd] hover:bg-[#38bdf8]/30"
+                      : isMetaHud
+                        ? "border border-[#52a9ff]/60 bg-[#52a9ff]/20 text-[#93c5fd] hover:bg-[#52a9ff]/30"
+                        : "bg-violet-600 text-white shadow-xs hover:bg-violet-700"
                 }`}
               >
                 {isRunning ? (
@@ -3086,25 +3893,33 @@ export function LiveUiRenderer({
                           : undefined
                       }
                       className={`cursor-pointer transition-all ${
-                        isGlassesViewport ? "rounded-2xl" : "rounded-xl"
+                        isOpticalHud || isSpatialMr ? "rounded-2xl" : "rounded-xl"
                       } ${
                         isAlert
                           ? ""
                           : `border ${
-                              isGlassesViewport
-                                ? "border-white/15 bg-[#14171d] p-3.5"
-                                : `bg-white ${
-                                    blueprint.polish.density === "spacious"
-                                      ? "p-4"
-                                      : "p-3.5"
-                                  }`
+                              isAndroidXrHud
+                                ? "border-emerald-300/22 bg-[#121716] p-3.5"
+                                : isMetaHud
+                                  ? "border-white/15 bg-[#14171d] p-3.5"
+                                  : isSpatialMr
+                                    ? "border-sky-100/18 bg-[#141d2e]/74 p-3.5 backdrop-blur-md"
+                                    : `bg-white ${
+                                        blueprint.polish.density === "spacious"
+                                          ? "p-4"
+                                          : "p-3.5"
+                                      }`
                             }`
                       } ${
                         isSelected && !isAlert
-                          ? isGlassesViewport
-                            ? "border-[#52a9ff] ring-2 ring-[#52a9ff]/45"
-                            : "ring-2 ring-[var(--accent-cobalt)]/25"
-                          : !isAlert && !isGlassesViewport
+                          ? isAndroidXrHud
+                            ? "border-[#34d399] ring-2 ring-[#34d399]/50"
+                            : isMetaHud
+                              ? "border-[#52a9ff] ring-2 ring-[#52a9ff]/45"
+                              : isSpatialMr
+                                ? "border-[#38bdf8] ring-2 ring-[#38bdf8]/45"
+                                : "ring-2 ring-[var(--accent-cobalt)]/25"
+                          : !isAlert && !isDarkSurface
                             ? "border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
                             : ""
                       }`}
@@ -3116,12 +3931,12 @@ export function LiveUiRenderer({
                         <div className="mb-2.5 flex items-center justify-between gap-2">
                           <span
                             className={`font-semibold text-[var(--ink-primary)] ${
-                              isGlassesViewport ? "text-[14px]" : "text-[12px]"
+                              isOpticalHud ? "text-[14px]" : "text-[12px]"
                             }`}
                           >
                             {widget.title}
                           </span>
-                          {!isGlassesViewport ? (
+                          {!isOpticalHud ? (
                             <span className="font-mono text-[9.5px] text-[var(--ink-muted)]">
                               {widget.componentType}
                             </span>
@@ -3177,7 +3992,18 @@ export function LiveUiRenderer({
           />
         ) : null}
 
-        {isGlassesViewport ? (
+        {isAndroidXrHud ? (
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-400/20 bg-[#121716] px-3.5 py-2 font-mono text-[11px] text-[#9eb5ad]">
+            <span>
+              {hasGlassesPhoto
+                ? `Glimmer ${glassesBlendMode} · 模糊 ${glassesBlurPx}px · 黑底=全透明 · 无涟漪焦点`
+                : "Jetpack Compose Glimmer · 黑底=透明 · Google Sans Flex ≥14dp"}
+            </span>
+            <span className="text-[#f2faf6]">
+              HUD {blueprint.widgetPlan.widgets.length} 模块 · 优先级排序 · Jetpack Projected
+            </span>
+          </div>
+        ) : isMetaHud ? (
           <div className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/15 bg-[#14171d] px-3.5 py-2 font-mono text-[11px] text-[#a7b3c2]">
             <span>
               {hasGlassesPhoto
@@ -3185,14 +4011,27 @@ export function LiveUiRenderer({
                 : "纯黑光机直出 · 黑底=透明 · 深灰容器 · Noto Sans ≥16px"}
             </span>
             <span className="text-[#edf2f7]">
-              HUD {blueprint.widgetPlan.widgets.length}/4 · 20° FOV
+              HUD {blueprint.widgetPlan.widgets.length} 模块 · 优先级排序 · 20° FOV
             </span>
+          </div>
+        ) : isSpatialMr ? (
+          <div className="mt-1 flex flex-col items-center gap-2 border-t border-sky-200/18 pt-2.5">
+            <div className="flex w-full flex-wrap items-center justify-between gap-2 font-mono text-[10.5px] text-[#cbd9ee]">
+              <span>Cloud Crystal 空间材质 · 12ms 彩色透视 · 12 栅格工作台</span>
+              <span className="text-[#7dd3fc]">
+                Shared Space · {blueprint.widgetPlan.widgets.length} 空间模块
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="h-1.5 w-28 rounded-full bg-sky-200/45 shadow-[0_0_10px_rgba(56,189,248,0.45)]" />
+              <span className="h-2.5 w-2.5 rounded-full border border-sky-200/45 bg-sky-200/15" />
+            </div>
           </div>
         ) : device === "mobile" ? (
           <div className="mt-0.5 flex flex-col items-center gap-1.5 border-t border-[var(--border-hairline)] pt-2">
             <div className="flex w-full items-center justify-between font-mono text-[9.5px] text-[var(--ink-muted)]">
               <span>Camera Control · 48MP + LiDAR</span>
-              <span>6.3&quot; 120Hz · {blueprint.widgetPlan.widgets.length}/6 模块</span>
+              <span>6.3&quot; 120Hz · {blueprint.widgetPlan.widgets.length} 模块 · 优先级排序</span>
             </div>
             <div className="h-1 w-24 rounded-full bg-neutral-900/80" />
           </div>
@@ -3282,6 +4121,69 @@ export function LiveUiRenderer({
                   ) : null}
                 </div>
               ))}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {lightboxMedia ? (
+        <div
+          id="live-media-lightbox"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightboxMedia.title}
+          onClick={() => setLightboxMedia(null)}
+        >
+          <div
+            className="flex max-h-[88vh] w-full max-w-[720px] flex-col overflow-hidden rounded-2xl border border-white/15 bg-neutral-950 text-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3">
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[13.5px] font-semibold">
+                  {lightboxMedia.title}
+                </div>
+                {lightboxMedia.subtitle ? (
+                  <div className="truncate text-[11px] text-neutral-400">
+                    {lightboxMedia.subtitle}
+                  </div>
+                ) : null}
+              </div>
+              <button
+                id="close-live-lightbox-btn"
+                type="button"
+                aria-label="关闭大图预览"
+                onClick={() => setLightboxMedia(null)}
+                className="rounded-lg p-1.5 text-neutral-400 transition hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex flex-1 items-center justify-center overflow-hidden bg-black p-3">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={lightboxMedia.imageUrl}
+                alt={lightboxMedia.title}
+                referrerPolicy="no-referrer"
+                className="max-h-[65vh] w-auto max-w-full rounded-lg object-contain"
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 px-4 py-2.5 text-[11px] text-neutral-300">
+              <span>
+                来源：{lightboxMedia.sourceLabel ?? "Web 实景检索"}
+              </span>
+              {lightboxMedia.sourceUrl ? (
+                <a
+                  href={lightboxMedia.sourceUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 font-medium text-sky-400 hover:underline"
+                >
+                  查看原图来源
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              ) : null}
             </div>
           </div>
         </div>

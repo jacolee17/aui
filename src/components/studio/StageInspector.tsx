@@ -344,14 +344,16 @@ export function StageInspector({
                     <span
                       id="inspector-hardware-pill"
                       className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
-                        hwId === "ai_glasses_rgb"
+                        hwId === "ai_glasses_rgb" || hwId === "android_xr_glasses"
                           ? "border-[#a7f3d0] bg-[#ecfdf5] text-[#047857]"
-                          : hwId === "smartphone"
-                            ? "border-[var(--accent-cobalt-border)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]"
-                            : "border-[var(--border-hairline)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]"
+                          : hwId === "pico_os_6"
+                            ? "border-sky-300 bg-sky-50 text-sky-700"
+                            : hwId === "smartphone"
+                              ? "border-[var(--accent-cobalt-border)] bg-[var(--accent-cobalt-soft)] text-[var(--accent-cobalt)]"
+                              : "border-[var(--border-hairline)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]"
                       }`}
                     >
-                      {hwId === "ai_glasses_rgb" ? (
+                      {hwId === "ai_glasses_rgb" || hwId === "android_xr_glasses" ? (
                         <Glasses className="h-3 w-3" />
                       ) : hwId === "smartphone" ? (
                         <Smartphone className="h-3 w-3" />
@@ -401,17 +403,21 @@ export function StageInspector({
                       <div
                         id="hardware-adaptation-card"
                         className={`rounded-lg border p-3 text-[12px] ${
-                          hwId === "ai_glasses_rgb"
+                          hwId === "ai_glasses_rgb" || hwId === "android_xr_glasses"
                             ? "border-[#a7f3d0] bg-[#f0fdf7]"
-                            : hwId === "smartphone"
-                              ? "border-[var(--accent-cobalt-border)] bg-[#f5f8ff]"
-                              : "border-[var(--border-hairline)] bg-[var(--surface-canvas)]"
+                            : hwId === "pico_os_6"
+                              ? "border-sky-200 bg-sky-50/70"
+                              : hwId === "smartphone"
+                                ? "border-[var(--accent-cobalt-border)] bg-[#f5f8ff]"
+                                : "border-[var(--border-hairline)] bg-[var(--surface-canvas)]"
                         }`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-1.5">
                           <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink-primary)]">
-                            {hwId === "ai_glasses_rgb" ? (
+                            {hwId === "ai_glasses_rgb" || hwId === "android_xr_glasses" ? (
                               <Glasses className="h-3.5 w-3.5 text-[#047857]" />
+                            ) : hwId === "pico_os_6" ? (
+                              <Monitor className="h-3.5 w-3.5 text-sky-600" />
                             ) : hwId === "smartphone" ? (
                               <Smartphone className="h-3.5 w-3.5 text-[var(--accent-cobalt)]" />
                             ) : (
@@ -1119,6 +1125,45 @@ export function StageInspector({
                   ))}
                 </div>
               )}
+
+              {blueprint.factVerification ? (
+                <div
+                  id="inspector-fact-verification"
+                  className="rounded-lg border border-[var(--border-hairline)] bg-white p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12px] font-semibold text-[var(--ink-primary)]">
+                      信息准确性 & 日期口径复核（基准 {blueprint.factVerification.asOfDate}）
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                        blueprint.factVerification.warningCount === 0
+                          ? "bg-[var(--status-ok-soft)] text-[var(--status-ok)]"
+                          : "bg-[var(--status-warn-soft)] text-[var(--status-warn)]"
+                      }`}
+                    >
+                      准确度 {blueprint.factVerification.score}/100
+                    </span>
+                  </div>
+                  <div className="mt-2 space-y-1.5">
+                    {blueprint.factVerification.checks.map((chk, cIdx) => (
+                      <div
+                        key={cIdx}
+                        className={`flex items-start gap-2 rounded-md border px-2.5 py-1.5 text-[11.5px] ${
+                          chk.status === "verified"
+                            ? "border-[#a7f3d0] bg-[var(--status-ok-soft)]/50 text-[#065f46]"
+                            : "border-[#fde68a] bg-[var(--status-warn-soft)] text-[#92400e]"
+                        }`}
+                      >
+                        <span className="font-mono text-[10.5px] font-semibold">
+                          {chk.status === "verified" ? "✓" : "⚠"}
+                        </span>
+                        <span>{chk.message}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </div>
           ) : (
             renderEmpty()

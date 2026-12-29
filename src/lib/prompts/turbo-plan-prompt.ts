@@ -8,8 +8,15 @@ import {
 import {
   HARDWARE_SCENARIOS,
   getDefaultHardwareAdaptation,
+  getGlassesWidgetPriority,
+  isOpticalHudHardware,
+  promptNeedsPhysicalSensor,
   type HardwareScenarioId,
 } from "@/lib/catalog/hardware";
+import {
+  formatFactAnchorForPrompt,
+  type SharedFactAnchor,
+} from "@/lib/pipeline/fact-audit";
 import {
   QUADRANT_IDS,
   QUADRANT_SHELLS,
@@ -247,8 +254,13 @@ function inferMinHeight(type: WidgetType): "sm" | "md" | "lg" {
 export function hydrateTurboWire(
   wire: TurboWirePayload,
   hardware: HardwareScenarioId = "default",
+  userPrompt = "",
 ): TurboPlanResult {
-  const hwDefaults = getDefaultHardwareAdaptation(hardware);
+  const hwDefaults = getDefaultHardwareAdaptation(hardware, userPrompt);
+  const isOpticalHud = isOpticalHudHardware(hardware);
+  const sensorNeed = promptNeedsPhysicalSensor(
+    `${userPrompt} ${wire.intent.taskTitle} ${wire.intent.coreProblem}`,
+  );
   const resolvedQuadrant = resolveQuadrantFromScores(
     wire.intent.eff,
     wire.intent.cnt,
@@ -293,20 +305,30 @@ export function hydrateTurboWire(
           detail: a.d,
         }))
       : wire.intent.requiredInfo.slice(0, 3).map((info, idx) => {
-          if (hardware === "ai_glasses_rgb" && idx === 0) {
+          if (isOpticalHud && idx === 0 && sensorNeed.needsCamera) {
             return {
               infoName: info,
               channel: "camera_vision" as const,
               runtime: "edge_vlm" as const,
-              detail: "第一视角 RGB 镜头实时识图/估重/OCR",
+              detail:
+                hardware === "android_xr_glasses"
+                  ? "Jetpack Projected 镜头 + Gemini 视觉识图/OCR"
+                  : "第一视角 RGB 镜头实时识图/估重/OCR",
             };
           }
-          if (hardware === "smartphone" && idx === 0 && runtime === "static_json") {
+          if (
+            (hardware === "smartphone" || hardware === "pico_os_6") &&
+            idx === 0 &&
+            (sensorNeed.needsLocation || sensorNeed.needsSpatialDepth)
+          ) {
             return {
               infoName: info,
               channel: "device_sensor" as const,
               runtime: "none" as const,
-              detail: "结合定位/拍照快速采集",
+              detail:
+                hardware === "pico_os_6"
+                  ? "按需调用 SensePack 空间深度/透视感知"
+                  : "按需结合定位/LiDAR 快速采集",
             };
           }
           return {
@@ -461,13 +483,12 @@ export function hydrateTurboWire(
     ],
   };
 
-  // Validate archetype against quadrant shell (AI Glasses HUD always uses single_column_flow)
-  const archetype =
-    hardware === "ai_glasses_rgb"
-      ? "single_column_flow"
-      : shell.allowedArchetypes.includes(wire.layout.archetype)
-        ? wire.layout.archetype
-        : shell.allowedArchetypes[0];
+  // Validate archetype against quadrant shell (Optical HUDs always use single_column_flow)
+  const archetype = isOpticalHud
+    ? "single_column_flow"
+    : shell.allowedArchetypes.includes(wire.layout.archetype)
+      ? wire.layout.archetype
+      : shell.allowedArchetypes[0];
 
   // Filter unknown widget refs & ensure every widget is placed exactly once
   const validWidgetMap = new Map(widgets.map((w) => [w.id, w]));
@@ -485,7 +506,7 @@ export function hydrateTurboWire(
         const w = validWidgetMap.get(slot.w)!;
         return {
           widgetId: slot.w,
-          colSpan: hardware === "ai_glasses_rgb" ? 12 : slot.span,
+          colSpan: isOpticalHud ? 12 : slot.span,
           rowSpan: 1,
           minHeight: inferMinHeight(w.componentType),
           emphasis: slot.emp,
@@ -498,7 +519,7 @@ export function hydrateTurboWire(
         id: `s_${idx + 1}_${sec.role}`,
         title: sec.title,
         role: sec.role,
-        layoutType: hardware === "ai_glasses_rgb" ? "stack" : sec.type,
+        layoutType: isOpticalHud ? "stack" : sec.type,
         slots: cleanSlots,
       });
     }
@@ -523,18 +544,61 @@ export function hydrateTurboWire(
     });
   }
 
+  const finalSections: LayoutPlanResult["sections"] = isOpticalHud
+    ? (() => {
+        const allSlots = sections.flatMap((s) => s.slots);
+        const sortedSlots = allSlots
+          .map((slot, idx) => ({
+            slot,
+            idx,
+            priority: getGlassesWidgetPriority(
+              validWidgetMap.get(slot.widgetId)!.componentType,
+            ),
+          }))
+          .sort((a, b) => a.priority - b.priority || a.idx - b.idx)
+          .map(({ slot }) => ({ ...slot, colSpan: 12 }));
+        return [
+          {
+            id:
+              hardware === "android_xr_glasses"
+                ? "s_1_android_xr_hud"
+                : "s_1_glasses_hud",
+            title:
+              hardware === "android_xr_glasses"
+                ? "Android XR Glimmer 主动视觉 HUD（按优先级排序）"
+                : "Meta Display 主动视觉 HUD（按优先级排序）",
+            role: "primary_workspace" as const,
+            layoutType: "stack" as const,
+            slots: sortedSlots,
+          },
+        ];
+      })()
+    : sections;
+
   const layoutPlan: LayoutPlanResult = {
     archetype,
-    viewport: hardware === "ai_glasses_rgb" ? "inline_card" : shell.defaultViewport,
+    viewport: isOpticalHud ? "inline_card" : shell.defaultViewport,
     gridColumns: 12,
-    sections,
+    sections: finalSections,
     designNotes: `${shell.shellName} · ${HARDWARE_SCENARIOS[hardware].shortLabel} · ${wire.intent.rationale}`,
     responsiveRules:
       hardware === "ai_glasses_rgb"
-        ? ["Meta Ray-Ban Display 单目 600×600 · 20° HUD：单栏高对比轻卡，Neural Band 肌电微手势与 6 麦语音免手操作"]
-        : hardware === "smartphone"
-          ? ["iPhone 18 Pro 6.3\" ProMotion 竖屏：单手拇指单列堆叠，支持灵动岛 Live Activities 挂起"]
-          : ["移动端与窄屏自动折叠为 12 列单列堆叠"],
+        ? [
+            "Meta Ray-Ban Display 600×600 · 主动视觉全显：不限控件数、合并同类提升密度，按信息优先级与交互规范单列堆叠",
+          ]
+        : hardware === "android_xr_glasses"
+          ? [
+              "Android XR Jetpack Glimmer · 光学透视单列：黑底全透明、翡翠青轮廓焦点、目标间距≥8dp，主动视觉全显",
+            ]
+          : hardware === "pico_os_6"
+            ? [
+                "PICO OS 6 Cloud Crystal 40+ PPD：保持 12 栅格空间毛玻璃多栏，辅助明细支持停靠 360dp 侧附窗 Subwindow",
+              ]
+            : hardware === "smartphone"
+              ? [
+                  "iPhone 18 Pro 6.3\" ProMotion 竖屏：单手拇指单列堆叠，支持灵动岛 Live Activities 挂起",
+                ]
+              : ["移动端与窄屏自动折叠为 12 列单列堆叠"],
   };
 
   return TurboPlanResultSchema.parse({ intent, widgetPlan, layoutPlan });
@@ -545,24 +609,32 @@ const QUADRANT_COMPACT_TABLE = (
 )
   .map((id) => {
     const s = QUADRANT_SHELLS[id];
-    return `- \`${id}\`(${s.labelZh}): 严控${s.recommendedWidgetRange[0]}~${s.recommendedWidgetRange[1]}个控件 | archetype:${s.allowedArchetypes.join("/")}`;
+    return `- \`${id}\`(${s.labelZh}): 建议${s.recommendedWidgetRange[0]}~${s.recommendedWidgetRange[1]}个控件 | archetype:${s.allowedArchetypes.join("/")}`;
   })
   .join("\n");
 
 export function buildTurboPlanPrompt(
   userPrompt: string,
   hardware: HardwareScenarioId = "default",
+  sharedFactAnchor?: SharedFactAnchor,
 ): PromptPair {
   const hwSpec = HARDWARE_SCENARIOS[hardware];
-  const hardwareBudgetLine =
-    hardware === "ai_glasses_rgb"
-      ? `- **Meta Ray-Ban Display 单目 HUD 硬约束**：控件总数**严控 2~4 个**（纯展示无切换选 \`Q4_CARD\` 且限 **2~3 个**控件；若带 1 个 Neural Band 快捷切换 \`segmented_toggle\` 且 3~4 个控件请给 \`eff:6, cnt:3\` 走极简 \`Q1_TOOL\`），\`layout.archetype\` 填 \`"single_column_flow"\`，所有 \`slots[].span\` 填 \`12\`（\`type:"stack"\`）；**严禁使用** \`comparison_table\` / \`form_group\` / \`calendar_agenda\`；\`intent.acq\` 必须体现 12MP RGB 镜头的 \`ch:"camera_vision"\` + \`rt:"edge_vlm"\` 视觉感知替代手填！`
+  const isOpticalHud = isOpticalHudHardware(hardware);
+  const anchorBlock = formatFactAnchorForPrompt(sharedFactAnchor);
+  const hardwareBudgetLine = isOpticalHud
+    ? `- **${hwSpec.shortLabel} 主动视觉 HUD 核心法则（覆盖默认象限数量限制）**：
+  1. **主动视觉全显，严禁默认用户会语音追问**（所有即时可行性判定、核心数值、风险阈值、时间窗口与关键结论必须直接视觉展示）。
+  2. **先不限控件数量，再合并同类控件提升信息密度，全部展示出来**：多项指标合并进 1 个 \`kpi_metric_row\`/\`gauge_activity_ring\`；多个步进与开关合并进 1 个 \`stepper_toggle_group\`；次要明细收入 \`disclosure_sheet\`；绝不放无下游联动的冗余 Tab/Checkbox。
+  3. **按信息优先级与交互规范单列排序**（\`layout.archetype:"single_column_flow"\`，所有 \`slots[].span:12\`，\`type:"stack"\`），**禁用** \`comparison_table\` / \`form_group\` / \`calendar_agenda\`。
+  4. **传感器按需启用**：仅实景识物/OCR/位置导航任务才写 \`camera_vision\` / \`device_sensor\`，纯计算/知识任务 \`hw.sensors:[]\`。`
+    : hardware === "pico_os_6"
+      ? `- **PICO OS 6 Cloud Crystal 空间 MR 规范（40~45 PPD 宽画布）**：支持完整 12 栅格多栏工作台（如左 4/5 控参或副栏 + 右 7/8 主区，5~8 个高信息密度模块），完整支持对比表、地图与实拍 \`media_gallery\`；仅空间测量/实景叠加任务启用透视传感器，否则 \`hw.sensors:[]\`。`
       : hardware === "smartphone"
-        ? `- **iPhone 18 Pro 竖屏硬约束**：控件总数控制在 **3~6 个**，适配 6.3\" ProMotion 单手竖屏与灵动岛实时活动，禁用 \`calendar_agenda\`，优先滑块/短胶囊切换/卡片列表/勾选清单；\`intent.acq\` 涉及实物/营养表/远近价签用 48MP Visual Intelligence（\`camera_vision\`+\`edge_vlm\`），涉及测距/体积/位置用 LiDAR 或双频 GPS（\`device_sensor\`）。`
-        : `- 为压低端到端延迟，推荐精简高信噪比控件数：\`Q4_CARD\` 2~3 个、\`Q3_BRIEF\` 4~5 个、\`Q1_TOOL\` 4~6 个、\`Q2_WORKBENCH\` 5~7 个。`;
+        ? `- **iPhone 18 Pro 竖屏硬约束**：控件总数控制在 **3~7 个高密度合并卡片**，单手竖屏友好、禁用 \`calendar_agenda\`；仅实景识图/测距/出行任务按需启用 48MP Visual Intelligence / LiDAR / GPS，纯计算或知识任务 \`hw.sensors:[]\`。`
+        : `- 桌面 12 栅格高信息密度推荐：\`Q4_CARD\` 2~3 个、\`Q3_BRIEF\` 4~5 个、\`Q1_TOOL\` 4~6 个、\`Q2_WORKBENCH\` 5~7 个；\`hw.sensors:[]\`。`;
 
   return {
-    system: `你是 AUI 硬件感知的极限 2 跳规划器（Turbo Wire 第 1 跳）：结合目标硬件特性，用最精简 JSON 一次产出五问象限、硬件适配、控件与 12 栅格排布。
+    system: `你是 AUI 硬件感知的极限 2 跳规划器（Turbo Wire 第 1 跳）：结合目标硬件特性，用最精简 JSON 一次产出五问象限、硬件适配、高信息密度控件与 12 栅格排布。
 
 ## 0. 目标硬件场景：${hwSpec.labelZh}（\`${hwSpec.id}\` · 对标：${hwSpec.benchmarkDevice}）
 ${hwSpec.phase1PromptGuidance}
@@ -570,7 +642,7 @@ ${hwSpec.phase1PromptGuidance}
 
 ## 1. 2×2 象限（\`eff\`=交互操控密度，\`cnt\`=信息复杂度，阈值 5.5）
 - \`eff\` 高(7~10)：必须有滑块/表单/筛选/多态试算；纯阅读/技术选型简报/概念问答/天气穿衣 \`eff\` 必须 ≤4！
-- \`cnt\` 高(7~10)：多日行程/多维技术对比/长简报；单点计算/简短问答/AI 眼镜 HUD \`cnt\` 必须 ≤5！
+- \`cnt\` 高(7~10)：多日行程/多维技术对比/长简报；单点计算/简短问答 \`cnt\` 必须 ≤5（光学眼镜按真实信息量打分，不刻意压低）！
 - 面向负责人的方案选型简报（无参数滑块/试算需求）走 \`Q3_BRIEF\`（\`eff<=4, cnt>=7\`）；带多参数调节+多视图的工作台才走 \`Q2_WORKBENCH\`。
 ${QUADRANT_COMPACT_TABLE}
 ${hardwareBudgetLine}
@@ -578,13 +650,17 @@ ${hardwareBudgetLine}
 ## 2. 25 标准组件白名单
 ${formatCompactCatalogForPrompt()}
 
-## 3. 硬约束（100 分零告警）
-1. 控件总数严格遵循所选象限与目标硬件上限；\`widgets[].type\` 仅用白名单且避开当前硬件禁用组件；\`layout.archetype\` 必须合法。
-2. 每个 \`widgets[].id\` 在 \`layout.sections[].slots[].w\` 恰好出现 1 次。
-3. \`reads\`/\`writes\` 仅填 \`state[].k\`；无联动时 \`state:[]\`。
-4. **每个 section 独占 12 列**：左 4 参 + 右 8 果放进同一个 \`type:"split"\` section；\`grid\` 每行 \`span\` 凑满 12（AI 眼镜全部单列 \`span:12\`）。
-5. \`span<=4\` 的 \`segmented_toggle\` 最多 3 项、每项 2~3 字。
-6. 必填 \`intent.acq\`（2~3 条，含真实传感器/视觉/算力分工）与 \`intent.hw\`（结合本任务填写 \`inputs\` / \`sensors\` / \`constraint\` / \`shift\`），所有文本 ≤20 字，无多余解释。`,
-    user: `目标硬件：${hwSpec.labelZh}（${hwSpec.id}）\n用户需求：${userPrompt}\n请严格结合该硬件特性完成 Phase 1 推理，直接输出符合极简 Wire 结构的紧凑 JSON 对象。`,
+## 3. 全平台高密度 & 零死控件硬约束（100 分零告警）
+1. ${isOpticalHud ? "光学眼镜不限控件数量，先完整覆盖全部必要信息、再合并同类控件提升密度、全部单列展示" : "控件总数严格遵循所选象限与目标硬件上限"}；\`widgets[].type\` 仅用白名单且避开当前硬件禁用组件；\`layout.archetype\` 必须合法。
+2. **零冗余 & 零死控件（极重要！）**：
+   - 每个交互控件（\`tab_switcher\` / \`segmented_toggle\` / \`filter_bar\` / \`parameter_slider\` / \`stepper_toggle_group\` / \`date_time_picker\`）**必须**有非空 \`writes\` 且必须被 ≥1 个展示控件 \`reads\` 消费！没有真实切换/筛选需求绝不强加多余 Tab 或装饰性 Checkbox！
+   - 同类指标合并进 **1 个** \`kpi_metric_row\`；多步进/开关合并进 **1 个** \`stepper_toggle_group\`；涉及旅游景点、实拍、美食、商品视觉参考时主动放入 \`media_gallery\`（接入 Web 实景搜索图源）。
+   - 若放了 \`checklist_panel\`，尽量配置状态键让下游 KPI/进度环联动勾选完成率。
+3. 每个 \`widgets[].id\` 在 \`layout.sections[].slots[].w\` 恰好出现 1 次，并按五问优先级从上到下排序（标题→提醒/主结论→高频操控/主指标→核心视图→清单/明细→操作条）。
+4. \`reads\`/\`writes\` 仅填 \`state[].k\`；无联动时 \`state:[]\`。
+5. **每个 section 独占 12 列**：左 4 参 + 右 8 果放进同一个 \`type:"split"\` section；\`grid\` 每行 \`span\` 凑满 12（光学眼镜全部单列 \`span:12\`）。
+6. \`span<=4\` 的 \`segmented_toggle\` 最多 3 项、每项 2~3 字。
+7. **传感器按需申报**：仅任务确实需要物理感知时在 \`intent.acq\` / \`intent.hw.sensors\` 中启用摄像头/LiDAR/空间锚点，否则 \`hw.sensors:[]\`；所有文本 ≤22 字，无多余解释。`,
+    user: `目标硬件：${hwSpec.labelZh}（${hwSpec.id}）${anchorBlock}\n用户需求：${userPrompt}\n请严格结合该硬件特性与高信息密度零冗余原则完成 Phase 1 推理，直接输出符合极简 Wire 结构的紧凑 JSON 对象。`,
   };
 }

@@ -1,5 +1,6 @@
 import type {
   LiveFxResponse,
+  LiveImagesResponse,
   LivePlacesResponse,
   LiveRouteResponse,
   LiveWeatherResponse,
@@ -119,4 +120,12 @@ export function fetchClientRoute(params: {
 
 export function fetchClientFx(base = "CNY") {
   return callToolGet<LiveFxResponse>({ action: "fx", base });
+}
+
+export function fetchClientImages(query: string, limit = 4) {
+  return callToolGet<LiveImagesResponse>({
+    action: "images",
+    query: query.trim(),
+    limit,
+  });
 }

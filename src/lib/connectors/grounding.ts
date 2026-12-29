@@ -5,9 +5,14 @@ import {
   fetchLivePlaces,
   fetchLiveWeather,
 } from "./live-apis";
+import {
+  extractImageSearchQuery,
+  searchWebImages,
+} from "./image-search";
 import type {
   ConnectorCredentials,
   LiveDataSourceTrace,
+  WebImageResult,
 } from "./types";
 
 const KNOWN_CITIES = [
@@ -81,6 +86,8 @@ export function detectGroundingNeeds(
   placesKeyword: string | null;
   needsFx: boolean;
   fxTargetCurrency: string | null;
+  needsImages: boolean;
+  imageQuery: string | null;
 } {
   const combined = [
     userPrompt,
@@ -126,6 +133,18 @@ export function detectGroundingNeeds(
     Boolean(fxTargetCurrency) &&
     (/预算|汇率|费用|价格|花销|元|JPY|USD|TWD|budget/i.test(combined));
 
+  const hasGalleryWidget = widgetPlan.widgets.some(
+    (w) => w.componentType === "media_gallery",
+  );
+  const needsImages =
+    hasGalleryWidget ||
+    /实拍|图片|图集|照片|画廊|打卡|景点|美食|烤羊肉|咖啡馆|穿搭|风景/i.test(combined);
+  const imageQuery = needsImages
+    ? extractImageSearchQuery(
+        city ? `${city} ${placesKeyword ?? intent.taskTitle}` : `${userPrompt} ${intent.taskTitle}`,
+      )
+    : null;
+
   return {
     city,
     needsWeather,
@@ -133,16 +152,20 @@ export function detectGroundingNeeds(
     placesKeyword,
     needsFx,
     fxTargetCurrency,
+    needsImages,
+    imageQuery,
   };
 }
 
 export interface LiveGroundingResult {
   promptSnippet: string;
   traces: LiveDataSourceTrace[];
+  webImages: WebImageResult[];
+  imageQuery?: string;
 }
 
 /**
- * Fetches real-time external API context (weather, real POIs, live FX) in parallel
+ * Fetches real-time external API context (weather, real POIs, live FX, web search images) in parallel
  * before Left-Track Data generation, bounded by a tight timeout so it never stalls the pipeline.
  */
 export async function gatherLiveGrounding(
@@ -156,12 +179,18 @@ export async function gatherLiveGrounding(
   },
 ): Promise<LiveGroundingResult> {
   const needs = detectGroundingNeeds(userPrompt, intent, widgetPlan);
-  if (!needs.needsWeather && !needs.needsPlaces && !needs.needsFx) {
-    return { promptSnippet: "", traces: [] };
+  if (
+    !needs.needsWeather &&
+    !needs.needsPlaces &&
+    !needs.needsFx &&
+    !needs.needsImages
+  ) {
+    return { promptSnippet: "", traces: [], webImages: [] };
   }
 
   const traces: LiveDataSourceTrace[] = [];
   const sections: string[] = [];
+  let webImages: WebImageResult[] = [];
   const tasks: Array<Promise<void>> = [];
   let settled = false;
 
@@ -302,6 +331,51 @@ export async function gatherLiveGrounding(
     );
   }
 
+  if (needs.needsImages && needs.imageQuery) {
+    const imgQuery = needs.imageQuery;
+    tasks.push(
+      (async () => {
+        const started = Date.now();
+        try {
+          const imgRes = await searchWebImages({
+            query: imgQuery,
+            limit: 4,
+            fetchImpl: options?.fetchImpl,
+          });
+          const latencyMs = Date.now() - started;
+          if (imgRes.images.length > 0) {
+            if (!settled) webImages = imgRes.images;
+            const listStr = imgRes.images
+              .map((im, idx) => `${idx + 1}.${im.title} (${im.imageUrl})`)
+              .join("；");
+            pushResult(
+              `- 【Web 实景图片搜索 · ${imgRes.providerLabel}】关键词「${imgQuery}」返回 ${imgRes.images.length} 张已验证 HTTPS 实图（请优先填入 media_gallery.items[].imageUrl）：${listStr}`,
+              {
+                kind: "images",
+                provider: imgRes.provider,
+                providerLabel: imgRes.providerLabel,
+                query: imgQuery,
+                latencyMs,
+                summary: `命中 ${imgRes.images.length} 张实景图（如 ${imgRes.images[0].title.slice(0, 14)}）`,
+                ok: true,
+              },
+            );
+          }
+        } catch (err) {
+          pushResult(null, {
+            kind: "images",
+            provider: "wikimedia",
+            providerLabel: "Web 图片搜索",
+            query: imgQuery,
+            latencyMs: Date.now() - started,
+            summary: err instanceof Error ? err.message : "查询超时",
+            ok: false,
+          });
+        }
+      })(),
+    );
+  }
+
   const budgetMs = options?.timeoutMs ?? 2800;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -319,11 +393,21 @@ export async function gatherLiveGrounding(
   const traceSnapshot = [...traces];
   const sectionSnapshot = [...sections];
   if (sectionSnapshot.length === 0) {
-    return { promptSnippet: "", traces: traceSnapshot };
+    return {
+      promptSnippet: "",
+      traces: traceSnapshot,
+      webImages,
+      imageQuery: needs.imageQuery ?? undefined,
+    };
   }
 
-  const promptSnippet = `\n\n【真实外部 API 实时返回数据（请优先采用以下实测数值、经纬度、天气与汇率填入控件，不要编造冲突数字）】\n${sectionSnapshot.join(
+  const promptSnippet = `\n\n【真实外部 API 实时返回数据（请优先采用以下实测数值、经纬度、天气、汇率与 Web 图片 URL 填入控件，不要编造冲突数字或虚假图床链接）】\n${sectionSnapshot.join(
     "\n",
   )}`;
-  return { promptSnippet, traces: traceSnapshot };
+  return {
+    promptSnippet,
+    traces: traceSnapshot,
+    webImages,
+    imageQuery: needs.imageQuery ?? undefined,
+  };
 }

@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { formatCompactCatalogForPrompt } from "@/lib/catalog/components";
-import { HARDWARE_SCENARIOS } from "@/lib/catalog/hardware";
+import {
+  HARDWARE_SCENARIOS,
+  isOpticalHudHardware,
+} from "@/lib/catalog/hardware";
 import { QUADRANT_SHELLS } from "@/lib/catalog/quadrants";
 import type { IntentResult } from "@/lib/schemas/intent";
 import { WidgetPlanResultSchema } from "@/lib/schemas/widgets";
@@ -18,20 +21,25 @@ export function buildMergedPlanSystemPrompt(intent: IntentResult): string {
   const shell = QUADRANT_SHELLS[intent.quadrantAssessment.quadrant];
   const hw = HARDWARE_SCENARIOS[intent.hardwareAdaptation?.hardware ?? "default"];
   const catalogCompact = formatCompactCatalogForPrompt();
-  const minW = hw.id === "ai_glasses_rgb" ? 2 : shell.recommendedWidgetRange[0];
-  const maxW = Math.min(shell.recommendedWidgetRange[1], hw.maxRecommendedWidgets);
-  const allowedArchetypes =
-    hw.id === "ai_glasses_rgb"
-      ? ["single_column_flow"]
-      : shell.allowedArchetypes;
-  const viewport =
-    hw.id === "ai_glasses_rgb" ? "inline_card" : shell.defaultViewport;
+  const isOpticalHud = isOpticalHudHardware(hw.id);
+  const minW = isOpticalHud ? 2 : shell.recommendedWidgetRange[0];
+  const maxW = isOpticalHud
+    ? 10
+    : Math.min(shell.recommendedWidgetRange[1], hw.maxRecommendedWidgets);
+  const allowedArchetypes = isOpticalHud
+    ? ["single_column_flow"]
+    : shell.allowedArchetypes;
+  const viewport = isOpticalHud ? "inline_card" : shell.defaultViewport;
 
   return `你是 AUI 硬件感知的极速合并规划器（同跳输出 \`{ widgetPlan, layoutPlan }\`）。
 
 ## 已锁定象限壳子 × 硬件硬约束
 - 象限：\`${shell.id}\`（${shell.shellName}）| 目标硬件：**${hw.labelZh}**（\`${hw.id}\`）
-- 控件数硬限：**${minW}~${maxW} 个**（绝不超上限）${hw.avoidWidgets.length > 0 ? ` | 禁用组件：**${hw.avoidWidgets.join("、")}**` : ""}
+- ${
+    isOpticalHud
+      ? `控件策略：**先不限数量覆盖全部必要视觉信息 → 再合并同类控件提升密度 → 全部展示出来（合理合并后通常 ${minW}~${maxW} 个）**`
+      : `控件数硬限：**${minW}~${maxW} 个**（绝不超上限）`
+  }${hw.avoidWidgets.length > 0 ? ` | 禁用组件：**${hw.avoidWidgets.join("、")}**` : ""}
 - 允许 archetype：**${allowedArchetypes.join(" | ")}** | viewport：**${viewport}**
 - 硬件排布约束：${hw.planningPromptGuidance}
 - 象限原则：${shell.designPrinciples.join("；")}
@@ -39,13 +47,14 @@ export function buildMergedPlanSystemPrompt(intent: IntentResult): string {
 ## 25 个标准组件白名单
 ${catalogCompact}
 
-## 100 分零告警硬约束
-1. **白名单与上限**：仅用上方 componentType 且不使用本硬件禁用组件，总数 ∈ [${minW}, ${maxW}]。
-2. **100% 落位**：每个 \`widgets[].id\` 必须在 \`sections[].slots[].widgetId\` 恰好出现 1 次。
-3. **闭环**：\`readsState\`/\`writesState\` 仅填 \`stateModel[].key\`（绝不填 \`outputFields[].key\`）；\`consumedByWidgets\` 逐字复制 \`widgets[].id\`。
-4. **单 Section 12 栅格**：每个 section 独占一整行 12 列！「左 4 参 + 右 8 果」必须把左 4 与右 8 放进**同一个** \`layoutType:"split"\` section；\`grid\` 区块每行 \`colSpan\` 凑满 12（AI 眼镜全部单列 \`colSpan:12\`）。
-5. **窄槽防折行**：\`colSpan<=4\` 的 \`segmented_toggle\` 最多 3 项且每项 2~3 字。
-6. **极致精简（压低耗时）**：\`summary\`≤25字；\`description\`/\`purpose\`≤14字；\`propsSummary\`仅1条；\`slot.notes\`≤10字；\`designNotes\`≤30字；\`responsiveRules\` 1条；\`omittedConsiderations\` 1条。`;
+## 100 分零告警 + 高密度零冗余硬约束
+1. **白名单与信息密度**：仅用上方 componentType 且避开本硬件禁用组件${isOpticalHud ? "；光学眼镜严禁因数量压缩隐去关键判定/风险/指标，必须合并同类后全量展示并按优先级自上而下排布" : `，总数 ∈ [${minW}, ${maxW}]`}。合并同类 KPI（最多 1 个 \`kpi_metric_row\`）与合并步进/开关（\`stepper_toggle_group\`），涉及景点/实拍/美食/商品对比时主动使用 \`media_gallery\` 接入 Web 实景图。
+2. **零死控件铁律**：所有交互控件（\`tab_switcher\` / \`segmented_toggle\` / \`filter_bar\` / 滑块 / 步进开关）必须写 \`writesState\` 且被至少 1 个下游展示控件 \`readsState\` 消费！没有真实切换/筛选需求绝不放多余 Tab 或无用 Checkbox。
+3. **100% 落位**：每个 \`widgets[].id\` 必须在 \`sections[].slots[].widgetId\` 恰好出现 1 次；按五问优先级从上到下排序。
+4. **闭环**：\`readsState\`/\`writesState\` 仅填 \`stateModel[].key\`；\`consumedByWidgets\` 逐字复制 \`widgets[].id\`。
+5. **单 Section 12 栅格**：每个 section 独占一整行 12 列！「左 4 参 + 右 8 果」放进**同一个** \`layoutType:"split"\` section；\`grid\` 区块每行 \`colSpan\` 凑满 12（光学眼镜全部单列 \`colSpan:12\`）。
+6. **窄槽防折行**：\`colSpan<=4\` 的 \`segmented_toggle\` 最多 3 项且每项 2~3 字。
+7. **极致精简**：\`summary\`≤25字；\`description\`/\`purpose\`≤14字；\`propsSummary\`仅1条；\`slot.notes\`≤10字；\`designNotes\`≤30字；\`responsiveRules\` 1条；\`omittedConsiderations\` 1条。`;
 }
 
 export function buildMergedPlanPrompt(
@@ -76,6 +85,6 @@ export function buildMergedPlanPrompt(
   };
   return {
     system: buildMergedPlanSystemPrompt(intent),
-    user: `需求：${userPrompt}\n阶段1摘要：${JSON.stringify(compactIntent)}\n请严格遵循硬件约束，输出紧凑合法的 { widgetPlan, layoutPlan }。`,
+    user: `需求：${userPrompt}\n阶段1摘要：${JSON.stringify(compactIntent)}\n请严格遵循硬件约束与高密度零冗余原则，输出紧凑合法的 { widgetPlan, layoutPlan }。`,
   };
 }

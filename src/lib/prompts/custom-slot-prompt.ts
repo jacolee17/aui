@@ -53,6 +53,11 @@ const SYSTEM_PROMPT = `你是 AUI 路线 B 的独立右轨「前端定制视觉�
 - 视觉：左侧 SVG 环形仪表/刻度弧（\`stroke-dasharray\` 随 \`ctx.state\` 或 \`ctx.helpers.allMetrics()\` 实时过渡）+ 右侧动态主指标与结论 + 从 \`ctx.helpers.optionsFor(stateKey)\` 动态渲染的快捷切换胶囊；
 - 联动：点击胶囊或快捷步进 \`-/+\` 按钮时调用 \`ctx.patchState({ [key]: nextVal })\`，立即同步驱动宿主所有标准滑块、KPI 与表格。`;
 
+import {
+  formatFactAnchorForPrompt,
+  type SharedFactAnchor,
+} from "@/lib/pipeline/fact-audit";
+
 export function buildCustomSlotPrompt(
   userPrompt: string,
   intent: IntentResult,
@@ -60,17 +65,24 @@ export function buildCustomSlotPrompt(
   options?: {
     layoutPlan?: LayoutPlanResult;
     liveGroundingSnippet?: string;
+    sharedFactAnchor?: SharedFactAnchor;
   },
 ): PromptPair {
   const hwId = intent.hardwareAdaptation?.hardware ?? "default";
   const hwNote =
     hwId === "ai_glasses_rgb"
-      ? `目标硬件：Meta Ray-Ban Display + Neural Band（官方 @wearables-ui-toolkit/mrbd 规范）
+      ? `目标硬件：Meta Ray-Ban Display + Neural Band（官方 @wearables-ui-toolkit/mrbd 规范 · 主动视觉全显）
 - 光学加色显示：根背景必须保持 var(--aui-bg)（#000000 纯黑即透明），容器表面仅用 var(--aui-surface)（深灰 #15181e）+ 1px 细腻描边 var(--aui-border)，**严禁纯白底色与黑色 box-shadow 投影**！
-- 600×600 极简扫读：字号 ≥ 15px（主读数 26px+ Numeral 风格），只保留 1 个高对比 SVG 环形/刻度核心视觉 + 最多 1 排 2~3 个可方向键聚焦（:focus-visible）的短标签按钮，高度 175~215px。`
-      : hwId === "smartphone"
-        ? "目标硬件：iPhone 18 Pro 6.3\" 单列竖屏（紧凑上下或自适应流式排版，所有快捷按钮最小高度 ≥36px 方便单手拇指点按，高度 215~265px）"
-        : "目标硬件：桌面宽画布（支持左右双栏：左侧精致 SVG 动态图表/仪表 + 右侧核心结论与快捷预设胶囊/微调按钮，高度 215~265px）";
+- **主动视觉全显（严禁默认用户会语音追问）**：把关键可行性判定、主读数、对比/阈值状态与风险提示**全部在视觉上直接展示**，字号 ≥15px，主读数 26px+，可配高对比 SVG 仪表 + 紧凑指标行 + 1 排可方向键聚焦 \`:focus-visible\` 的短标签切换按钮（高度 210~280px）。`
+      : hwId === "android_xr_glasses"
+        ? `目标硬件：Android XR AI Glasses（Google Jetpack Compose Glimmer 规范 · 光学透视加色 HUD）
+- 光学透视：根背景保持 var(--aui-bg)（#000000 完全透明），表面采用 var(--aui-surface) 深灰卡片 + 翡翠青 var(--aui-accent) 描边焦点（禁用点击水波纹与黑色阴影），字号 ≥14px、宽字距、目标间距 ≥8px，主动视觉全显关键判定与指标（高度 210~270px）。`
+        : hwId === "pico_os_6"
+          ? `目标硬件：PICO OS 6 Space Pro（Cloud Crystal 40+ PPD 空间毛玻璃窗口）
+- 空间毛玻璃质感：采用 var(--aui-surface) 半透明深色玻璃面板 + 细腻高光描边 var(--aui-border) + 晴空青 var(--aui-accent) 注视捏合高亮，支持左右双栏精致 SVG 可视化与慷慨点击热区（按钮高度 ≥36px，高度 220~270px）。`
+          : hwId === "smartphone"
+            ? "目标硬件：iPhone 18 Pro 6.3\" 单列竖屏（紧凑上下或自适应流式排版，所有快捷按钮最小高度 ≥36px 方便单手拇指点按，高度 215~265px）"
+            : "目标硬件：桌面宽画布（支持左右双栏：左侧精致 SVG 动态图表/仪表 + 右侧核心结论与快捷预设胶囊/微调按钮，高度 215~265px）";
 
   const widgetSummary = widgetPlan.widgets.map((w) => ({
     id: w.id,
@@ -99,6 +111,7 @@ export function buildCustomSlotPrompt(
   const groundingBlock = options?.liveGroundingSnippet?.trim()
     ? `\n已拉取的外部实时 API 上下文（可直接体现在可视化标注中）：\n${options.liveGroundingSnippet.trim()}`
     : "";
+  const anchorBlock = formatFactAnchorForPrompt(options?.sharedFactAnchor);
 
   return {
     system: SYSTEM_PROMPT,
@@ -109,7 +122,7 @@ export function buildCustomSlotPrompt(
 用户下一步动作：${intent.fiveQuestions.nextActions.slice(0, 3).join(" / ")}
 待决策变量与候选范围：${JSON.stringify(decisionsSummary)}
 ${hwNote}
-${layoutSummary}
+${layoutSummary}${anchorBlock}
 可用实时状态模型 stateModel：${JSON.stringify(
       widgetPlan.stateModel.map((s) => ({
         key: s.key,

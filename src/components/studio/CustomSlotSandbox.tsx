@@ -37,7 +37,10 @@ export function CustomSlotSandbox({
 }: CustomSlotSandboxProps) {
   const slotId = useId();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const isGlasses = device === "glasses";
+  const isGlasses =
+    device === "glasses" || device === "android_xr" || device === "spatial_mr";
+  const isAndroidXr = device === "android_xr";
+  const isSpatialMr = device === "spatial_mr";
 
   const isFallback = Boolean(telemetry?.model && /fallback/i.test(telemetry.model));
   const isLiveLlm = telemetry?.provider === "ark" && !isFallback;
@@ -46,8 +49,20 @@ export function CustomSlotSandbox({
     : null;
   const sourceKind = isLiveLlm ? "llm" : isFallback ? "fallback" : "mock";
 
-  const effectiveAccent = isGlasses ? "#52a9ff" : accent;
-  const effectiveAccentSoft = isGlasses ? "rgba(82, 169, 255, 0.22)" : accentSoft;
+  const effectiveAccent = isAndroidXr
+    ? "#34d399"
+    : isSpatialMr
+      ? "#38bdf8"
+      : device === "glasses"
+        ? "#52a9ff"
+        : accent;
+  const effectiveAccentSoft = isAndroidXr
+    ? "rgba(52, 211, 153, 0.22)"
+    : isSpatialMr
+      ? "rgba(56, 189, 248, 0.22)"
+      : device === "glasses"
+        ? "rgba(82, 169, 255, 0.22)"
+        : accentSoft;
 
   const guard = useMemo(
     () => validateCustomSlotCode(slot, { skipSyntaxCompile: true }),

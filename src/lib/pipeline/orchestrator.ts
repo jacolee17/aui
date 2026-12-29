@@ -78,6 +78,11 @@ import {
   verifyDynamicComputeScript,
 } from "@/lib/runtime/dynamic-compute";
 import { gatherLiveGrounding } from "@/lib/connectors/grounding";
+import { hydrateMediaGalleriesWithWebImages } from "@/lib/connectors/image-search";
+import {
+  SharedFactAnchorSchema,
+  auditBlueprintFacts,
+} from "@/lib/pipeline/fact-anchor";
 import {
   CUSTOM_SLOT_COMPACT_SCHEMA_HINT,
   buildCustomSlotPrompt,
@@ -90,6 +95,7 @@ import { resolveMockCustomSlot } from "@/lib/runtime/mock-custom-slots";
 import type {
   ConnectorCredentials,
   LiveDataSourceTrace,
+  WebImageResult,
 } from "@/lib/connectors/types";
 
 export const PRIMARY_MODEL_ID = "deepseek-v4-1-flash-261214";
@@ -200,6 +206,7 @@ export function resolveServerArkConfig(): PublicStudioConfig {
         "OSM Nominatim 真实 POI",
         "OSRM 真实道路导航",
         "Open Exchange Rates 实时汇率",
+        "Wikipedia / Wikimedia Web 图片搜索",
       ],
     },
   };
@@ -354,13 +361,25 @@ export async function runPipelineStream(
   let dataTrackTelemetry: StageTelemetry | undefined;
   let polishTelemetry: StageTelemetry | undefined;
   let customSlotTelemetry: StageTelemetry | undefined;
-  let liveDataSources: LiveDataSourceTrace[] = [];
+  const sharedFactAnchor = req.sharedFactAnchor
+    ? SharedFactAnchorSchema.parse(req.sharedFactAnchor)
+    : undefined;
+  let liveDataSources: LiveDataSourceTrace[] =
+    sharedFactAnchor?.liveDataSources ? [...sharedFactAnchor.liveDataSources] : [];
+  let groundedWebImages: WebImageResult[] =
+    sharedFactAnchor?.webImages ? [...sharedFactAnchor.webImages] : [];
+  let groundedImageQuery: string | undefined;
   let assemblyLatencyMs = 0;
 
   const fetchSharedGrounding = async (
     currentIntent: IntentResult,
     wp: WidgetPlanResult,
   ): Promise<string> => {
+    if (sharedFactAnchor && (sharedFactAnchor.liveGroundingSnippet || sharedFactAnchor.liveDataSources.length > 0)) {
+      liveDataSources = [...sharedFactAnchor.liveDataSources];
+      groundedWebImages = [...sharedFactAnchor.webImages];
+      return sharedFactAnchor.liveGroundingSnippet;
+    }
     if (provider !== "ark" || options.fetchImpl) {
       return "";
     }
@@ -374,6 +393,8 @@ export async function runPipelineStream(
       },
     );
     liveDataSources = grounding.traces;
+    groundedWebImages = grounding.webImages;
+    groundedImageQuery = grounding.imageQuery;
     return grounding.promptSnippet;
   };
 
@@ -419,6 +440,7 @@ export async function runPipelineStream(
           "date_time_picker",
           "form_group",
           "filter_bar",
+          "tab_switcher",
         ].includes(w.componentType),
       );
 
@@ -477,8 +499,15 @@ export async function runPipelineStream(
               });
               return;
             }
+            const hasNativeTabbedData = Object.values(rawMap).some(
+              (p) =>
+                (p.days && typeof p.days === "object") ||
+                (p.routes && typeof p.routes === "object") ||
+                (p.views && typeof p.views === "object"),
+            );
             if (
               hasFormulaControl &&
+              !hasNativeTabbedData &&
               check.testedStateKeys.length > 0 &&
               !check.reactiveVerified
             ) {
@@ -525,13 +554,14 @@ export async function runPipelineStream(
             currentIntent,
             wp,
             groundingSnippet,
+            sharedFactAnchor,
           ),
           config: dataCfg,
           baseUrl: serverCfg.baseUrl,
           apiKey: options.apiKey,
           fetchImpl: options.fetchImpl,
         });
-        const normalized = normalizeNativeDataTrack(dtRes.data);
+        let normalized = normalizeNativeDataTrack(dtRes.data);
 
         // Materialize initial hydrated widget payloads so SSR/JSON export always has 100% populated widgets
         if (normalized.computeScript) {
@@ -551,6 +581,16 @@ export async function runPipelineStream(
           }
         }
 
+        // Hydrate any media_gallery widgets lacking valid HTTPS image URLs with verified Web Search images
+        if (groundedWebImages.length > 0) {
+          normalized = hydrateMediaGalleriesWithWebImages(
+            wp,
+            normalized,
+            groundedWebImages,
+            groundedImageQuery,
+          );
+        }
+
         return {
           payload: normalized,
           latencyMs: dtRes.telemetry.latencyMs,
@@ -564,8 +604,14 @@ export async function runPipelineStream(
       } catch (err) {
         const code = err instanceof ArkApiError ? err.code : "DATA_TRACK_ERROR";
         const elapsed = Math.max(1, Date.now() - start);
+        const fallbackPayload = hydrateMediaGalleriesWithWebImages(
+          wp,
+          resolveMockDataTrack(req.prompt, hardwareScenario, wp),
+          groundedWebImages,
+          groundedImageQuery,
+        );
         return {
-          payload: resolveMockDataTrack(req.prompt, hardwareScenario, wp),
+          payload: fallbackPayload,
           latencyMs: elapsed,
           telemetry: {
             provider: "mock",
@@ -716,6 +762,7 @@ export async function runPipelineStream(
     const basePrompt = buildCustomSlotPrompt(req.prompt, currentIntent, wp, {
       layoutPlan: lp,
       liveGroundingSnippet: groundingSnippet,
+      sharedFactAnchor,
     });
 
     const started = Date.now();
@@ -835,7 +882,11 @@ export async function runPipelineStream(
 
   if (useTurbo2Hop) {
     // Hop 1: Ultra-compact Wire JSON call hydrated deterministically into intent + widgetPlan + layoutPlan
-    const turboPrompt = buildTurboPlanPrompt(req.prompt, hardwareScenario);
+    const turboPrompt = buildTurboPlanPrompt(
+      req.prompt,
+      hardwareScenario,
+      sharedFactAnchor,
+    );
     const turboCfg: StageModelConfig = {
       ...stageConfigs.widgets,
       thinkingMode: adaptiveThinking ? "disabled" : stageConfigs.widgets.thinkingMode,
@@ -859,7 +910,7 @@ export async function runPipelineStream(
         apiKey: options.apiKey,
         fetchImpl: options.fetchImpl,
       });
-      let hydrated = hydrateTurboWire(turboRes.data, hardwareScenario);
+      let hydrated = hydrateTurboWire(turboRes.data, hardwareScenario, req.prompt);
       intent = hydrated.intent;
       widgetPlan = hydrated.widgetPlan;
       layoutPlan = hydrated.layoutPlan;
@@ -899,7 +950,7 @@ export async function runPipelineStream(
             repairedByRetry: true,
           },
         };
-        hydrated = hydrateTurboWire(turboRes.data, hardwareScenario);
+        hydrated = hydrateTurboWire(turboRes.data, hardwareScenario, req.prompt);
         intent = hydrated.intent;
         widgetPlan = hydrated.widgetPlan;
         layoutPlan = hydrated.layoutPlan;
@@ -1005,7 +1056,11 @@ export async function runPipelineStream(
     assemblyLatencyMs = Math.max(1, Date.now() - hop2Start);
   } else {
     // Stage 1: Hardware-aware 5-Question + 2x2 Quadrant Routing
-    const intentPrompt = buildIntentPrompt(req.prompt, hardwareScenario);
+    const intentPrompt = buildIntentPrompt(
+      req.prompt,
+      hardwareScenario,
+      sharedFactAnchor,
+    );
     promptsMap.intent = intentPrompt;
 
     if (startFrom !== "intent" && req.overrideIntent) {
@@ -1355,7 +1410,7 @@ export async function runPipelineStream(
 
   const totalLatencyMs = Math.max(1, Date.now() - pipelineStartedAt);
 
-  const blueprint: UiBlueprint = {
+  const draftBlueprint: UiBlueprint = {
     version: "0.2.0",
     generatedAt: new Date().toISOString(),
     prompt: req.prompt,
@@ -1374,6 +1429,7 @@ export async function runPipelineStream(
     polish,
     customSlot,
     liveDataSources: activeLiveSources,
+    sharedFactAnchor,
     markdownSpec,
     integrity,
     telemetry: telemetryMap,
@@ -1382,6 +1438,11 @@ export async function runPipelineStream(
     customSlotTelemetry,
     reasoning: reasoningMap,
     prompts: promptsMap,
+  };
+
+  const blueprint: UiBlueprint = {
+    ...draftBlueprint,
+    factVerification: auditBlueprintFacts(draftBlueprint, sharedFactAnchor),
   };
 
   onEvent({ type: "pipeline_complete", blueprint });

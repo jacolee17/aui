@@ -1,4 +1,7 @@
-import { HARDWARE_SCENARIOS } from "@/lib/catalog/hardware";
+import {
+  HARDWARE_SCENARIOS,
+  isOpticalHudHardware,
+} from "@/lib/catalog/hardware";
 import { QUADRANT_SHELLS } from "@/lib/catalog/quadrants";
 import type { IntentResult } from "@/lib/schemas/intent";
 import type { WidgetPlanResult } from "@/lib/schemas/widgets";
@@ -10,17 +13,22 @@ export function buildLayoutSystemPrompt(intent?: IntentResult): string {
         const shell = QUADRANT_SHELLS[intent.quadrantAssessment.quadrant];
         const hw =
           HARDWARE_SCENARIOS[intent.hardwareAdaptation?.hardware ?? "default"];
-        const archetypes =
-          hw.id === "ai_glasses_rgb"
-            ? ["single_column_flow"]
-            : shell.allowedArchetypes;
-        const viewport =
-          hw.id === "ai_glasses_rgb" ? "inline_card" : shell.defaultViewport;
+        const isOpticalHud = isOpticalHudHardware(hw.id);
+        const archetypes = isOpticalHud
+          ? ["single_column_flow"]
+          : shell.allowedArchetypes;
+        const viewport = isOpticalHud ? "inline_card" : shell.defaultViewport;
         return `## 象限大框架 × 硬件布局硬约束
 - 当前象限：\`${shell.id}\`（${shell.shellName}）
 - 目标硬件：**${hw.labelZh}**（\`${hw.id}\`）— ${hw.displayConstraints}
 - \`archetype\` 必须选自：**${archetypes.join(" | ")}**
-- 推荐 \`viewport\`：**${viewport}**${hw.id === "ai_glasses_rgb" ? "\n- AI 眼镜 HUD 强制所有槽位 `colSpan: 12` 单栏堆叠，禁止左右分栏或网格并排" : ""}`;
+- 推荐 \`viewport\`：**${viewport}**${
+          isOpticalHud
+            ? "\n- 光学眼镜 HUD 强制所有槽位 `colSpan: 12` 单栏堆叠（不限数量，全部展示），禁止左右分栏或网格并排；**严格按信息优先级与交互规范自上而下排序**：标题结论 → 即时可行性/风险判定 → 核心指标/进度环 → 视觉帧/实拍图 → 合并微操控件 → 步骤/清单/图表 → 完整参数明细/折叠抽屉 → 低频操作。"
+            : hw.id === "pico_os_6"
+              ? "\n- PICO OS 6 Cloud Crystal 空间窗口拥有 40~45 PPD 超清 12 栅格宽画布：优先将核心控制与主数据/地图/画廊以 `7+5`、`8+4` 或 `6+6` 并行排布，并按五问信息优先级从上到下组织区块。"
+              : "\n- 严格按五问优先级组织区块：`header`（标题/主结论）→ `controls`（高频联动控制）→ `primary_workspace`（核心数值/可视化/地图/画廊）→ `secondary_insights`（清单/明细/折叠抽屉）→ `footer_actions`。"
+        }`;
       })()
     : "## 请遵守阶段 1 象限与目标硬件对应的允许布局原型";
 
@@ -35,7 +43,7 @@ ${shellConstraint}
 3. **行宽整洁**：同一 \`grid\` / \`split\` 区块中，尽量让相邻槽位 \`colSpan\` 之和凑满 12（如 \`4+8\`、\`7+5\`、\`6+6\`、\`4+4+4\`、\`12\`）；带 \`rowSpan > 1\` 侧栏的区块请标为 \`layoutType: "split"\`。
 4. **阅读流层级**：\`header\` → \`controls\` → \`primary_workspace\` → \`secondary_insights\` → \`footer_actions\`。
 5. **窄槽位控件防折行**：含 ≥3 个选项且文案超过 3 字的 \`segmented_toggle\` 优先分配 \`colSpan >= 6\`，否则提醒选项用 2~3 字简称。
-6. **响应式规则**：写出 1~4 条简洁的移动端 / 窄屏折叠规则。`;
+6. **响应式规则**：写出 1~4 条简洁的跨设备折叠/空间适配规则。`;
 }
 
 export function buildLayoutPrompt(
@@ -68,6 +76,6 @@ ${userPrompt}
 ${JSON.stringify(widgetDigest, null, 2)}
 \`\`\`
 
-请输出严格符合当前象限大框架的阶段 3 12 栅格排布方案。`,
+请输出严格符合当前象限大框架与硬件规范的阶段 3 12 栅格排布方案。`,
   };
 }

@@ -86,8 +86,29 @@ export interface LiveFxResponse {
   updatedAt: string;
 }
 
+export type ImageProviderId = "serper" | "wikimedia" | "wikipedia";
+
+export interface WebImageResult {
+  id: string;
+  title: string;
+  imageUrl: string;
+  sourceUrl?: string;
+  sourceLabel: string;
+  width?: number;
+  height?: number;
+  caption?: string;
+}
+
+export interface LiveImagesResponse {
+  query: string;
+  provider: ImageProviderId;
+  providerLabel: string;
+  images: WebImageResult[];
+  fetchedAt: string;
+}
+
 export interface LiveDataSourceTrace {
-  kind: "weather" | "places" | "route" | "fx";
+  kind: "weather" | "places" | "route" | "fx" | "images";
   provider: string;
   providerLabel: string;
   query: string;

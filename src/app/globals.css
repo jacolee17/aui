@@ -154,3 +154,154 @@ body {
   filter: drop-shadow(0 0 4px rgba(82, 169, 255, 0.22));
 }
 
+/* Android XR AI Glasses additive optical theme (Google Jetpack Compose Glimmer) */
+.android-xr-glimmer-hud {
+  --glimmer-bg: #000000;
+  --glimmer-surface: #0f1517;
+  --glimmer-surface-elevated: #172125;
+  --glimmer-accent: #34d399;
+  --glimmer-accent-secondary: #2dd4bf;
+
+  --surface-canvas: #0b1012;
+  --surface-card: #0f1517;
+  --surface-muted: #151e22;
+  --surface-subtle: #1e2a30;
+  --border-hairline: rgba(167, 243, 208, 0.18);
+  --border-strong: rgba(52, 211, 153, 0.36);
+  --ink-primary: #f0fdf9;
+  --ink-secondary: #bce3d8;
+  --ink-muted: #84afa3;
+  --accent-cobalt: #34d399;
+  --accent-cobalt-hover: #6ee7b7;
+  --accent-cobalt-soft: rgba(52, 211, 153, 0.2);
+  --accent-cobalt-border: rgba(52, 211, 153, 0.5);
+  --status-ok: #4ade80;
+  --status-ok-soft: rgba(74, 222, 128, 0.18);
+  --status-warn: #fbbf24;
+  --status-warn-soft: rgba(251, 191, 36, 0.18);
+  --status-err: #fb7185;
+  --status-err-soft: rgba(251, 113, 133, 0.18);
+
+  font-family: "Google Sans", "Noto Sans", "Noto Sans SC", "PingFang SC", system-ui, sans-serif;
+  letter-spacing: 0.015em;
+  color: var(--ink-primary);
+}
+
+.android-xr-glimmer-hud .bg-white,
+.android-xr-glimmer-hud .bg-white\/95,
+.android-xr-glimmer-hud .bg-white\/90 {
+  background-color: var(--surface-card) !important;
+}
+
+.android-xr-glimmer-hud .bg-emerald-50,
+.android-xr-glimmer-hud .bg-sky-50,
+.android-xr-glimmer-hud .bg-amber-50,
+.android-xr-glimmer-hud .bg-rose-50,
+.android-xr-glimmer-hud .bg-blue-50 {
+  background-color: var(--surface-muted) !important;
+}
+
+.android-xr-glimmer-hud .text-amber-900,
+.android-xr-glimmer-hud .text-amber-800 {
+  color: #fde68a !important;
+}
+
+.android-xr-glimmer-hud .text-emerald-900,
+.android-xr-glimmer-hud .text-emerald-800,
+.android-xr-glimmer-hud .text-\[\#047857\] {
+  color: #6ee7b7 !important;
+}
+
+.android-xr-glimmer-hud .text-sky-900,
+.android-xr-glimmer-hud .text-sky-800 {
+  color: #99f6e4 !important;
+}
+
+.android-xr-glimmer-hud [class*="shadow-"] {
+  box-shadow: none !important;
+}
+
+/* Glimmer differentiated outline focus (no ripple effect) */
+.android-xr-glimmer-hud button:focus-visible,
+.android-xr-glimmer-hud input:focus-visible,
+.android-xr-glimmer-hud select:focus-visible {
+  outline: 2.5px solid var(--glimmer-accent) !important;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 5px rgba(52, 211, 153, 0.28) !important;
+}
+
+.android-xr-glimmer-hud.glimmer-optical-blend {
+  --border-hairline: rgba(167, 243, 208, 0.25);
+  --border-strong: rgba(52, 211, 153, 0.45);
+  --ink-primary: #f6fffc;
+  --ink-secondary: #ccf0e5;
+  text-shadow: 0 0 10px rgba(52, 211, 153, 0.2);
+}
+
+.android-xr-glimmer-hud.glimmer-optical-blend svg {
+  filter: drop-shadow(0 0 4px rgba(52, 211, 153, 0.26));
+}
+
+/* PICO OS 6 Cloud Crystal spatial frosted glass window theme */
+.pico-os6-spatial-window {
+  --surface-canvas: rgba(15, 23, 38, 0.56);
+  --surface-card: rgba(20, 29, 46, 0.72);
+  --surface-muted: rgba(30, 43, 66, 0.68);
+  --surface-subtle: rgba(45, 62, 92, 0.62);
+  --border-hairline: rgba(226, 238, 255, 0.16);
+  --border-strong: rgba(186, 224, 255, 0.34);
+  --ink-primary: #f4f8ff;
+  --ink-secondary: #cbd9ee;
+  --ink-muted: #93a9c8;
+  --accent-cobalt: #38bdf8;
+  --accent-cobalt-hover: #7dd3fc;
+  --accent-cobalt-soft: rgba(56, 189, 248, 0.2);
+  --accent-cobalt-border: rgba(56, 189, 248, 0.48);
+  --status-ok: #34d399;
+  --status-ok-soft: rgba(52, 211, 153, 0.18);
+  --status-warn: #fbbf24;
+  --status-warn-soft: rgba(251, 191, 36, 0.18);
+  --status-err: #fb7185;
+  --status-err-soft: rgba(251, 113, 133, 0.18);
+
+  color: var(--ink-primary);
+}
+
+.pico-os6-spatial-window .bg-white,
+.pico-os6-spatial-window .bg-white\/95,
+.pico-os6-spatial-window .bg-white\/90 {
+  background-color: rgba(20, 29, 46, 0.72) !important;
+  backdrop-filter: blur(16px) saturate(1.35);
+}
+
+.pico-os6-spatial-window .bg-emerald-50,
+.pico-os6-spatial-window .bg-sky-50,
+.pico-os6-spatial-window .bg-amber-50,
+.pico-os6-spatial-window .bg-rose-50,
+.pico-os6-spatial-window .bg-blue-50 {
+  background-color: rgba(30, 43, 66, 0.72) !important;
+}
+
+.pico-os6-spatial-window .text-amber-900,
+.pico-os6-spatial-window .text-amber-800 {
+  color: #fde68a !important;
+}
+
+.pico-os6-spatial-window .text-emerald-900,
+.pico-os6-spatial-window .text-emerald-800,
+.pico-os6-spatial-window .text-\[\#047857\] {
+  color: #6ee7b7 !important;
+}
+
+.pico-os6-spatial-window .text-sky-900,
+.pico-os6-spatial-window .text-sky-800 {
+  color: #7dd3fc !important;
+}
+
+/* Eye-gaze + pinch hover highlight for PICO OS 6 Cloud Crystal */
+.pico-os6-spatial-window button:hover,
+.pico-os6-spatial-window button:focus-visible {
+  box-shadow: 0 0 0 1.5px rgba(56, 189, 248, 0.55), 0 0 14px rgba(56, 189, 248, 0.18);
+}
+
+

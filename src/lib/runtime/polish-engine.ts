@@ -25,7 +25,15 @@ export function runDeterministicPolish(
 
   if (hwId === "ai_glasses_rgb") {
     adjustments.push(
-      "Meta Ray-Ban Display 单目 600×600 · 20° HUD：启用高对比平视轻卡（5000 nits 可读），适配 Neural Band 轻捏/滑动与语音播报。",
+      "Meta Ray-Ban Display 单目 600×600 · 20° HUD：启用高对比平视轻卡（5000 nits 可读），适配 Neural Band 轻捏/滑动与主动视觉全显。",
+    );
+  } else if (hwId === "android_xr_glasses") {
+    adjustments.push(
+      "Android XR Jetpack Compose Glimmer：黑底完全透明 + 翡翠青描边焦点（无水波纹），镜腿触控板与 Gemini 语音协同。",
+    );
+  } else if (hwId === "pico_os_6") {
+    adjustments.push(
+      "PICO OS 6 Cloud Crystal：40~45 PPD 半透明空间毛玻璃 12 栅格多栏窗，适配眼动注视+捏合与 PanoScreen 多窗办公。",
     );
   } else if (hwId === "smartphone") {
     adjustments.push(
@@ -52,12 +60,17 @@ export function runDeterministicPolish(
     adjustments.push(`响应式规则已就绪（共 ${layoutPlan.responsiveRules.length} 条），移动端自动折叠单列。`);
   }
 
+  const isHud = hwId === "ai_glasses_rgb" || hwId === "android_xr_glasses";
   const penalty = integrity.errors.length * 15 + integrity.warnings.length * 4;
   return {
-    accent: hwId === "ai_glasses_rgb" ? "emerald" : shell.defaultTheme.accent,
-    density: hwId === "ai_glasses_rgb" ? "compact" : shell.defaultTheme.density,
+    accent: isHud
+      ? "emerald"
+      : hwId === "pico_os_6"
+        ? "cobalt"
+        : shell.defaultTheme.accent,
+    density: isHud ? "compact" : shell.defaultTheme.density,
     surfaceTone:
-      hwId === "ai_glasses_rgb" ? "crisp" : shell.defaultTheme.surfaceTone,
+      isHud || hwId === "pico_os_6" ? "crisp" : shell.defaultTheme.surfaceTone,
     polishScore: Math.max(0, 100 - penalty),
     polishAdjustments: adjustments,
   };

@@ -14,6 +14,11 @@ import {
   type FusionRoute,
   type ThemePolish,
 } from "./runtime";
+import {
+  SharedFactAnchorSchema,
+  type FactVerificationReport,
+  type SharedFactAnchor,
+} from "@/lib/pipeline/fact-audit";
 
 export const PROVIDER_MODES = ["auto", "mock", "ark"] as const;
 export const STAGE_NAMES = ["intent", "widgets", "layout"] as const;
@@ -72,7 +77,9 @@ export interface IntegrityIssue {
     | "QUADRANT_ARCHETYPE_MISMATCH"
     | "QUADRANT_WIDGET_BUDGET"
     | "HARDWARE_WIDGET_UNSUITABLE"
-    | "UNKNOWN_CONTRACT_WIDGET_REF";
+    | "UNKNOWN_CONTRACT_WIDGET_REF"
+    | "DEAD_INTERACTIVE_CONTROL"
+    | "REDUNDANT_WIDGET_OVERLAP";
   severity: "error" | "warning";
   message: string;
   widgetId?: string;
@@ -121,6 +128,8 @@ export interface UiBlueprint {
   polish: ThemePolish;
   customSlot?: CustomSlotPayload;
   liveDataSources?: LiveDataSourceTrace[];
+  sharedFactAnchor?: SharedFactAnchor;
+  factVerification?: FactVerificationReport;
   markdownSpec: string;
   integrity: IntegrityReport;
   telemetry: Record<StageName, StageTelemetry>;
@@ -141,6 +150,7 @@ export const PipelineRunRequestSchema = z.object({
   llmPolish: z.boolean().default(true),
   startFrom: z.enum(STAGE_NAMES).default("intent"),
   dataModel: z.string().min(1).optional(),
+  sharedFactAnchor: SharedFactAnchorSchema.optional(),
   overrideIntent: IntentResultSchema.optional(),
   overrideWidgetPlan: WidgetPlanResultSchema.optional(),
   stageConfigs: z
