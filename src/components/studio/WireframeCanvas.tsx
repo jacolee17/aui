@@ -14,6 +14,10 @@ import type {
 } from "@/lib/schemas/pipeline";
 import type { SectionRole } from "@/lib/schemas/layout";
 import type { WidgetSpec } from "@/lib/schemas/widgets";
+import {
+  computeWidgetPriorityMap,
+  type PriorityTier,
+} from "@/lib/pipeline/priority-engine";
 import { WidgetSkeleton } from "./WidgetSkeleton";
 
 const ROLE_LABELS: Record<SectionRole, string> = {
@@ -77,6 +81,16 @@ export function WireframeCanvas({
   }
 
   const widgetMap = new Map(blueprint.widgetPlan.widgets.map((w) => [w.id, w]));
+  const priorityMap = computeWidgetPriorityMap(
+    blueprint.intent,
+    blueprint.widgetPlan,
+    blueprint.layoutPlan,
+  );
+  const TIER_PILL_STYLES: Record<PriorityTier, string> = {
+    P1: "border-[#93c5fd] bg-[#eff6ff] text-[#1d4ed8]",
+    P2: "border-[#cbd5e1] bg-[#f8fafc] text-[#334155]",
+    P3: "border-[#e2e8f0] bg-[#fafafa] text-[#64748b]",
+  };
 
   return (
     <section
@@ -201,6 +215,7 @@ export function WireframeCanvas({
               >
                 {section.slots.map((slot, slotIdx) => {
                   const widget = widgetMap.get(slot.widgetId);
+                  const prio = priorityMap[slot.widgetId];
                   const catalog = widget
                     ? WIDGET_CATALOG_MAP[widget.componentType]
                     : undefined;
@@ -239,6 +254,14 @@ export function WireframeCanvas({
                       <div className="mb-2 flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {prio ? (
+                              <span
+                                title={`排序 #${prio.rank} · ${prio.reason}`}
+                                className={`rounded border px-1 py-0.2 font-mono text-[9px] font-semibold ${TIER_PILL_STYLES[prio.tier]}`}
+                              >
+                                {prio.tier} #{prio.rank}
+                              </span>
+                            ) : null}
                             <span className="truncate text-[12px] font-semibold text-[var(--ink-primary)]">
                               {widget?.title ?? slot.widgetId}
                             </span>

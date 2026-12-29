@@ -18,6 +18,7 @@ import {
   SharedFactAnchorSchema,
   type FactVerificationReport,
   type SharedFactAnchor,
+  type WebFactCheckReport,
 } from "@/lib/pipeline/fact-audit";
 
 export const PROVIDER_MODES = ["auto", "mock", "ark"] as const;
@@ -130,6 +131,7 @@ export interface UiBlueprint {
   liveDataSources?: LiveDataSourceTrace[];
   sharedFactAnchor?: SharedFactAnchor;
   factVerification?: FactVerificationReport;
+  webFactCheck?: WebFactCheckReport;
   markdownSpec: string;
   integrity: IntegrityReport;
   telemetry: Record<StageName, StageTelemetry>;
@@ -148,6 +150,7 @@ export const PipelineRunRequestSchema = z.object({
   executionMode: z.enum(EXECUTION_MODES).default("turbo_2hop"),
   adaptiveThinking: z.boolean().default(true),
   llmPolish: z.boolean().default(true),
+  enableWebFactCheck: z.boolean().default(true),
   startFrom: z.enum(STAGE_NAMES).default("intent"),
   dataModel: z.string().min(1).optional(),
   sharedFactAnchor: SharedFactAnchorSchema.optional(),
@@ -205,6 +208,15 @@ export type PipelineStreamEvent =
   | {
       type: "pipeline_complete";
       blueprint: UiBlueprint;
+    }
+  | {
+      type: "fact_patch_start";
+      queries: string[];
+      provider: ResolvedProvider;
+    }
+  | {
+      type: "fact_patch_complete";
+      report: WebFactCheckReport;
     }
   | {
       type: "error";

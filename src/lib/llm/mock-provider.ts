@@ -17,6 +17,7 @@ import { buildIntentPrompt } from "@/lib/prompts/intent-prompt";
 import { buildWidgetsPrompt } from "@/lib/prompts/widgets-prompt";
 import { buildLayoutPrompt } from "@/lib/prompts/layout-prompt";
 import { buildMarkdownSpec } from "@/lib/pipeline/markdown-spec";
+import { enforceUniversalPriorityLayout } from "@/lib/pipeline/priority-engine";
 import { validatePipelineIntegrity } from "@/lib/pipeline/validator";
 import { runDeterministicPolish } from "@/lib/runtime/polish-engine";
 import {
@@ -1148,7 +1149,13 @@ function resolveBundle(
         dataTrack: wave.dataTrack,
       }
     : PRESET_BUNDLES.find((b) => b.match(prompt)) ?? buildAdaptiveMock(prompt);
-  return adaptBundleForHardware(base, prompt, hardware);
+  const adapted = adaptBundleForHardware(base, prompt, hardware);
+  adapted.layoutPlan = enforceUniversalPriorityLayout(
+    adapted.intent,
+    adapted.widgetPlan,
+    adapted.layoutPlan,
+  );
+  return adapted;
 }
 
 export function resolveMockDataTrack(
@@ -1299,10 +1306,11 @@ export async function runMockLayout(
   const startedAt = Date.now();
   await sleep(delayMs);
   const bundle = resolveBundle(prompt, hardware);
-  const layout = reconcileLayoutWithWidgets(
+  const reconciled = reconcileLayoutWithWidgets(
     structuredClone(bundle.layoutPlan),
     widgetPlan,
   );
+  const layout = enforceUniversalPriorityLayout(intent, widgetPlan, reconciled);
   const promptTokens = estimateTokens(widgetPlan) + estimateTokens(intent) + 460;
   const completionTokens = estimateTokens(layout);
   return {

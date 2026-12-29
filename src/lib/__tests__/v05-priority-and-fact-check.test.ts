@@ -1,0 +1,524 @@
+import { describe, expect, it } from "vitest";
+import { buildWaveBlueprint } from "@/lib/eval/simulated-waves";
+import {
+  callArkResponsesWebSearch,
+  formatWebSourceLabel,
+} from "@/lib/llm/ark-client";
+import { searchWebFacts } from "@/lib/connectors/web-search";
+import {
+  applyWebFactPatchesToBlueprint,
+  type WebFactCheckReport,
+} from "@/lib/pipeline/fact-audit";
+import { extractLayoutFactQueries } from "@/lib/pipeline/fact-check-agent";
+import {
+  computeWidgetPriorityMap,
+  enforceUniversalPriorityLayout,
+  sortWidgetPayloadByPriority,
+} from "@/lib/pipeline/priority-engine";
+import { runPipeline } from "@/lib/pipeline/orchestrator";
+import { validatePipelineIntegrity } from "@/lib/pipeline/validator";
+import { POST as factCheckPost } from "@/app/api/pipeline/fact-check/route";
+import type { HardwareScenarioId } from "@/lib/catalog/hardware";
+import type { LayoutPlanResult } from "@/lib/schemas/layout";
+
+describe("v0.5 — 5-Platform Deterministic Priority Engine & Right-Track Web Fact-Check Agent", () => {
+  it("enforces canonical section ordering, header/footer invariants, and row-safe 12-col priority sorting on Desktop & PICO OS 6", () => {
+    const bp = buildWaveBlueprint("wave_q1_tax");
+    const scrambledLayout: LayoutPlanResult = {
+      ...bp.layoutPlan,
+      sections: [
+        {
+          id: "sec_wrong_bottom_first",
+          title: "辅助说明（乱序排在了最前）",
+          role: "secondary_insights",
+          layoutType: "grid",
+          slots: [
+            {
+              widgetId: "w_compare",
+              colSpan: 6,
+              rowSpan: 1,
+              minHeight: "md",
+              emphasis: "normal",
+              notes: "税率对比",
+            },
+            {
+              widgetId: "w_brief",
+              colSpan: 6,
+              rowSpan: 1,
+              minHeight: "sm",
+              emphasis: "normal",
+              notes: "跳档提醒",
+            },
+          ],
+        },
+        {
+          id: "sec_main",
+          title: "主区（把 header 误放到了中间）",
+          role: "primary_workspace",
+          layoutType: "grid",
+          slots: [
+            // Low-priority full-width row placed ahead of high-priority 4+8 row
+            {
+              widgetId: "w_chart",
+              colSpan: 12,
+              rowSpan: 1,
+              minHeight: "lg",
+              emphasis: "normal",
+              notes: "税额对比图",
+            },
+            {
+              widgetId: "w_sliders",
+              colSpan: 4,
+              rowSpan: 1,
+              minHeight: "md",
+              emphasis: "normal",
+              notes: "参数滑块",
+            },
+            {
+              widgetId: "w_kpis",
+              colSpan: 8,
+              rowSpan: 1,
+              minHeight: "sm",
+              emphasis: "hero",
+              notes: "核心 KPI",
+            },
+            {
+              widgetId: "w_header",
+              colSpan: 12,
+              rowSpan: 1,
+              minHeight: "sm",
+              emphasis: "normal",
+              notes: "误放的标题",
+            },
+            {
+              widgetId: "w_action_bar",
+              colSpan: 12,
+              rowSpan: 1,
+              minHeight: "sm",
+              emphasis: "subtle",
+              notes: "误放的底部操作条",
+            },
+          ],
+        },
+      ],
+    };
+
+    const augmentedWidgetPlan = {
+      ...bp.widgetPlan,
+      widgets: [
+        ...bp.widgetPlan.widgets,
+        {
+          id: "w_action_bar",
+          componentType: "action_bar" as const,
+          title: "快捷导出",
+          purpose: "导出试算表",
+          priority: "supporting" as const,
+          interactionRole: "action" as const,
+          sizeHint: "full" as const,
+          readsState: [],
+          writesState: [],
+          propsSummary: [{ key: "actions", value: "复制/重置" }],
+        },
+      ],
+    };
+
+    const sortedDesktop = enforceUniversalPriorityLayout(
+      bp.intent,
+      augmentedWidgetPlan,
+      scrambledLayout,
+    );
+
+    // 1. Canonical section roles: header -> primary_workspace -> secondary_insights -> footer_actions
+    expect(sortedDesktop.sections.map((s) => s.role)).toEqual([
+      "header",
+      "primary_workspace",
+      "secondary_insights",
+      "footer_actions",
+    ]);
+
+    // 2. Misplaced header_summary recovered to top, action_bar pinned to bottom
+    expect(sortedDesktop.sections[0].slots[0].widgetId).toBe("w_header");
+    expect(
+      sortedDesktop.sections[sortedDesktop.sections.length - 1].slots[0].widgetId,
+    ).toBe("w_action_bar");
+
+    // 3. Within primary_workspace, the [4+8] row containing w_kpis is promoted ABOVE w_chart while preserving 4+8 pairing intact!
+    const primarySlots = sortedDesktop.sections[1].slots;
+    expect(primarySlots.map((s) => [s.widgetId, s.colSpan])).toEqual([
+      ["w_sliders", 4],
+      ["w_kpis", 8],
+      ["w_chart", 12],
+    ]);
+
+    // 4. Priority map produces monotonic ranks & P1/P2/P3 tiers
+    const prioMap = computeWidgetPriorityMap(
+      bp.intent,
+      augmentedWidgetPlan,
+      sortedDesktop,
+    );
+    expect(prioMap.w_header.tier).toBe("P1");
+    expect(prioMap.w_header.rank).toBe(1);
+    expect(prioMap.w_kpis.tier).toBe("P1");
+    expect(prioMap.w_action_bar.tier).toBe("P3");
+
+    // 5. Same layout passes cleanly on PICO OS 6 too
+    const picoIntent = structuredClone(bp.intent);
+    picoIntent.hardwareAdaptation.hardware = "pico_os_6";
+    const sortedPico = enforceUniversalPriorityLayout(
+      picoIntent,
+      augmentedWidgetPlan,
+      scrambledLayout,
+    );
+    expect(sortedPico.sections[0].slots[0].widgetId).toBe("w_header");
+    expect(sortedPico.sections[1].slots[0].colSpan).toBe(4);
+    expect(sortedPico.sections[1].slots[1].colSpan).toBe(8);
+  });
+
+  it("enforces deterministic priority ordering across all 5 hardware platforms in full pipeline", async () => {
+    const platforms: HardwareScenarioId[] = [
+      "default",
+      "ai_glasses_rgb",
+      "android_xr_glasses",
+      "pico_os_6",
+      "smartphone",
+    ];
+    const results = await Promise.all(
+      platforms.map((hw) =>
+        runPipeline(
+          {
+            prompt: "帮我规划大理 3 天 2 晚环洱海松弛感行程",
+            provider: "mock",
+            hardwareScenario: hw,
+          },
+          { mockDelayMs: 0 },
+        ),
+      ),
+    );
+
+    for (const bp of results) {
+      expect(bp.integrity.valid).toBe(true);
+      expect(bp.integrity.score).toBe(100);
+      const firstWidgetId = bp.layoutPlan.sections[0].slots[0].widgetId;
+      const firstWidget = bp.widgetPlan.widgets.find((w) => w.id === firstWidgetId);
+      expect(firstWidget?.componentType).toBe("header_summary");
+
+      // Smartphone & Optical HUDs enforce single-column colSpan=12
+      if (
+        bp.hardwareScenario === "smartphone" ||
+        bp.hardwareScenario === "ai_glasses_rgb" ||
+        bp.hardwareScenario === "android_xr_glasses"
+      ) {
+        for (const sec of bp.layoutPlan.sections) {
+          expect(sec.layoutType).toBe("stack");
+          for (const slot of sec.slots) {
+            expect(slot.colSpan).toBe(12);
+          }
+        }
+      }
+    }
+  });
+
+  it("sorts intra-widget payloads deterministically (KPI accent/warning first, KV verdict first & source last, checklist urgent first)", () => {
+    const bp = buildWaveBlueprint("wave_q2_dali");
+    const customWidgetPlan = {
+      ...bp.widgetPlan,
+      widgets: [
+        {
+          id: "w_kpi_test",
+          componentType: "kpi_metric_row" as const,
+          title: "核心指标",
+          purpose: "测试",
+          priority: "primary" as const,
+          interactionRole: "display" as const,
+          sizeHint: "full" as const,
+          readsState: [],
+          writesState: [],
+          propsSummary: [],
+        },
+        {
+          id: "w_kv_test",
+          componentType: "key_value_details" as const,
+          title: "核对明细",
+          purpose: "测试",
+          priority: "secondary" as const,
+          interactionRole: "display" as const,
+          sizeHint: "medium" as const,
+          readsState: [],
+          writesState: [],
+          propsSummary: [],
+        },
+        {
+          id: "w_chk_test",
+          componentType: "checklist_panel" as const,
+          title: "清单",
+          purpose: "测试",
+          priority: "supporting" as const,
+          interactionRole: "input" as const,
+          sizeHint: "compact" as const,
+          readsState: [],
+          writesState: [],
+          propsSummary: [],
+        },
+      ],
+    };
+
+    const sorted = sortWidgetPayloadByPriority(bp.intent, customWidgetPlan, {
+      engine: "static_json",
+      computeProfile: "none",
+      initialState: [],
+      widgetData: [
+        {
+          widgetId: "w_kpi_test",
+          payloadJson: JSON.stringify({
+            metrics: [
+              { label: "次要说明", value: "3 天", tone: "neutral" },
+              { label: "风险提示", value: "紫外线强", tone: "warning" },
+              { label: "核心总预算", value: "¥2,850", tone: "accent" },
+            ],
+          }),
+        },
+        {
+          widgetId: "w_kv_test",
+          payloadJson: JSON.stringify({
+            pairs: [
+              { label: "数据来源", value: "公开景点整理" },
+              { label: "路线区域", value: "海西 + 海东" },
+              { label: "核心推荐结论", value: "优先生态廊道骑行" },
+            ],
+          }),
+        },
+        {
+          widgetId: "w_chk_test",
+          payloadJson: JSON.stringify({
+            items: [
+              { id: "c1", label: "可选：喜洲拍照披肩", checked: false },
+              { id: "c2", label: "普通：充电宝", checked: false },
+              { id: "c3", label: "必带：高倍防晒霜与身份证件", checked: false },
+            ],
+          }),
+        },
+      ],
+      computeScript: "",
+      pythonScript: "",
+      pythonOutputNote: "",
+    });
+
+    const kpis = JSON.parse(sorted.widgetData[0].payloadJson).metrics as Array<{
+      label: string;
+    }>;
+    expect(kpis[0].label).toBe("核心总预算");
+    expect(kpis[1].label).toBe("风险提示");
+
+    const kv = JSON.parse(sorted.widgetData[1].payloadJson).pairs as Array<{
+      label: string;
+    }>;
+    expect(kv[0].label).toBe("核心推荐结论");
+    expect(kv[kv.length - 1].label).toBe("数据来源");
+
+    const chk = JSON.parse(sorted.widgetData[2].payloadJson).items as Array<{
+      label: string;
+    }>;
+    expect(chk[0].label).toContain("必带");
+    expect(chk[chk.length - 1].label).toContain("可选");
+  });
+
+  it("extracts right-track layout factual queries and safely applies/filters hot-patches while blocking interactive control tampering", () => {
+    const bp = buildWaveBlueprint("wave_q1_tax");
+    const plan = extractLayoutFactQueries(
+      bp.prompt,
+      bp.intent,
+      bp.widgetPlan,
+      bp.layoutPlan,
+    );
+    expect(plan.queries.length).toBeGreaterThanOrEqual(2);
+    expect(plan.targetWidgetIds.length).toBeGreaterThan(0);
+    // Input controls must never appear as factual patch targets
+    expect(plan.targetWidgetIds).not.toContain("w_sliders");
+
+    const report: WebFactCheckReport = {
+      status: "patched",
+      providerLabel: "火山方舟原生 Web Search",
+      asOfDate: "2026-12-29（周二）",
+      latencyMs: 3200,
+      queries: plan.queries,
+      summary: "已按国家税务总局公告修正年终奖单独计税有效期至 2027-12-31。",
+      sources: [
+        {
+          title: "关于延续实施全年一次性奖金个人所得税政策的公告",
+          url: "https://www.chinatax.gov.cn/chinatax/n363/c5211076/content.html",
+          sourceLabel: "国家税务总局",
+        },
+      ],
+      widgetStatuses: [
+        {
+          widgetId: "w_brief",
+          widgetTitle: "跳档提醒与建议",
+          status: "patched",
+          note: "已更新政策延续至 2027-12-31",
+          sourceLabel: "国家税务总局",
+          sourceUrl: "https://www.chinatax.gov.cn/chinatax/n363/c5211076/content.html",
+        },
+      ],
+      patches: [
+        {
+          widgetId: "w_brief",
+          widgetTitle: "跳档提醒与建议",
+          fieldSummary: "政策截止日期",
+          beforeValue: "未标注政策截止年限",
+          afterValue: "单独计税政策延续至 2027-12-31",
+          reason: "财政部 税务总局公告 2023 年第 30 号明确延续至 2027 年底",
+          patchedPayloadJson: JSON.stringify({
+            heading: "跳档盲区与政策有效期提醒（已联网核验）",
+            bullets: [
+              "经国家税务总局官网核实，全年一次性奖金单独计税政策延续执行至 2027 年 12 月 31 日。",
+              "请留意 3.6 万、14.4 万、30 万等常见跳档盲区临界点。",
+            ],
+            conclusion: "以上口径已对照财政部/国家税务总局公告确认无误。",
+          }),
+          sourceLabel: "国家税务总局",
+          sourceUrl: "https://www.chinatax.gov.cn/chinatax/n363/c5211076/content.html",
+        },
+        // Malicious/invalid patch targeting an interactive slider -> MUST be rejected!
+        {
+          widgetId: "w_sliders",
+          widgetTitle: "误改滑块",
+          fieldSummary: "非法改动控件",
+          beforeValue: "a",
+          afterValue: "b",
+          reason: "测试拦截",
+          patchedPayloadJson: JSON.stringify({ sliders: [] }),
+          sourceLabel: "test",
+        },
+        // Malformed JSON patch -> MUST be dropped cleanly!
+        {
+          widgetId: "w_compare",
+          widgetTitle: "损坏 JSON",
+          fieldSummary: "测试坏 JSON",
+          beforeValue: "a",
+          afterValue: "b",
+          reason: "测试拦截",
+          patchedPayloadJson: "{broken-json",
+          sourceLabel: "test",
+        },
+      ],
+    };
+
+    const patched = applyWebFactPatchesToBlueprint(bp, report);
+    expect(patched.webFactCheck?.status).toBe("patched");
+    // Only the 1 valid display widget patch survives!
+    expect(patched.webFactCheck?.patches).toHaveLength(1);
+    expect(patched.webFactCheck?.patches[0].widgetId).toBe("w_brief");
+
+    const updatedBrief = patched.dataTrack.widgetData.find(
+      (d) => d.widgetId === "w_brief",
+    );
+    expect(updatedBrief?.payloadJson).toContain("2027 年 12 月 31 日");
+    expect(patched.factVerification?.score).toBe(100);
+    expect(
+      validatePipelineIntegrity(
+        patched.intent,
+        patched.widgetPlan,
+        patched.layoutPlan,
+      ).valid,
+    ).toBe(true);
+  });
+
+  it("parses Volcano Ark Responses web_search citations and falls back gracefully to Wikipedia", async () => {
+    expect(
+      formatWebSourceLabel("https://www.chinatax.gov.cn/chinatax/test.html"),
+    ).toBe("国家税务总局");
+    expect(formatWebSourceLabel("https://www.mafengwo.cn/i/123.html")).toBe(
+      "马蜂窝",
+    );
+
+    const mockArkFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          output: [
+            { type: "web_search_call", id: "ws_1", status: "completed" },
+            {
+              type: "message",
+              content: [
+                {
+                  type: "output_text",
+                  text: "年终奖单独计税政策延续执行至2027年12月31日。",
+                  annotations: [
+                    {
+                      type: "url_citation",
+                      title: "财政部 税务总局公告2023年第30号",
+                      url: "https://www.chinatax.gov.cn/chinatax/n363/c5211076/content.html",
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+
+    const arkRes = await callArkResponsesWebSearch({
+      input: "年终奖单独计税延续到哪一年",
+      apiKey: "test-key",
+      fetchImpl: mockArkFetch,
+    });
+    expect(arkRes.text).toContain("2027年12月31日");
+    expect(arkRes.searchCallCount).toBe(1);
+    expect(arkRes.citations).toHaveLength(1);
+    expect(arkRes.citations[0].sourceLabel).toBe("国家税务总局");
+
+    // Fallback test: Ark returns 404 -> falls back cleanly to Chinese Wikipedia
+    const mockFallbackFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("/responses")) {
+        return new Response(
+          JSON.stringify({ error: { message: "not enabled" } }),
+          {
+            status: 404,
+          },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          query: {
+            search: [
+              {
+                title: "苍山",
+                snippet:
+                  "苍山位于云南省大理白族自治州，<span class='searchmatch'>感通索道</span>可达清碧溪。",
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const wikiRes = await searchWebFacts({
+      query: "大理苍山感通索道",
+      apiKey: "test-key",
+      fetchImpl: mockFallbackFetch,
+    });
+    expect(wikiRes.provider).toBe("wikipedia");
+    expect(wikiRes.citations[0].title).toBe("苍山");
+    expect(wikiRes.citations[0].snippet).toContain("感通索道");
+  });
+
+  it("serves POST /api/pipeline/fact-check cleanly in mock mode", async () => {
+    const bp = buildWaveBlueprint("wave_q1_tax");
+    const req = new Request("http://localhost:3000/api/pipeline/fact-check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ blueprint: bp, provider: "mock" }),
+    });
+    const res = await factCheckPost(req);
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      ok: boolean;
+      report: WebFactCheckReport;
+    };
+    expect(json.ok).toBe(true);
+    expect(json.report.status).toBe("verified");
+    expect(json.report.widgetStatuses.length).toBeGreaterThan(0);
+  });
+});

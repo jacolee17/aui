@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Cpu,
   ExternalLink,
+  Globe,
   Image as ImageIcon,
   Info,
   RotateCcw,
@@ -76,6 +77,7 @@ import {
   type PreviewDeviceMode,
 } from "@/lib/catalog/hardware";
 import { QUADRANT_SHELLS } from "@/lib/catalog/quadrants";
+import { computeWidgetPriorityMap } from "@/lib/pipeline/priority-engine";
 import {
   computeLiveWidgetDataWithMeta,
   parseStateMap,
@@ -91,6 +93,9 @@ interface LiveUiRendererProps {
   selectedWidgetId: string | null;
   onSelectWidget: (widgetId: string) => void;
   onRunRouteB?: () => void;
+  factCheckRunning?: boolean;
+  factCheckQueries?: string[];
+  onRunFactCheck?: () => void;
   isRunning?: boolean;
 }
 
@@ -391,6 +396,9 @@ export function LiveUiRenderer({
   selectedWidgetId,
   onSelectWidget,
   onRunRouteB,
+  factCheckRunning,
+  factCheckQueries,
+  onRunFactCheck,
   isRunning,
 }: LiveUiRendererProps) {
   const effectiveFusionRoute: FusionRoute =
@@ -399,6 +407,25 @@ export function LiveUiRenderer({
     effectiveFusionRoute === "route_b" ? (blueprint.customSlot ?? null) : null;
   const needsRouteBRun =
     effectiveFusionRoute === "route_b" && !blueprint.customSlot;
+  const priorityMap = useMemo(
+    () =>
+      computeWidgetPriorityMap(
+        blueprint.intent,
+        blueprint.widgetPlan,
+        blueprint.layoutPlan,
+      ),
+    [blueprint.intent, blueprint.widgetPlan, blueprint.layoutPlan],
+  );
+  const webFactStatusById = useMemo(() => {
+    const map = new Map<
+      string,
+      NonNullable<UiBlueprint["webFactCheck"]>["widgetStatuses"][number]
+    >();
+    for (const s of blueprint.webFactCheck?.widgetStatuses ?? []) {
+      map.set(s.widgetId, s);
+    }
+    return map;
+  }, [blueprint.webFactCheck]);
   const initialStateMap = useMemo(
     () => parseStateMap(blueprint.dataTrack.initialState),
     [blueprint.dataTrack.initialState],
@@ -803,6 +830,29 @@ export function LiveUiRenderer({
       }
     }
 
+    // Overlay verified Web Fact-Check hot-patches for static factual widgets (or while state matches initial defaults)
+    if (blueprint.webFactCheck && blueprint.webFactCheck.patches.length > 0) {
+      const stateUntouched =
+        JSON.stringify(state) === JSON.stringify(initialStateMap);
+      const widgetById = new Map(
+        blueprint.widgetPlan.widgets.map((w) => [w.id, w]),
+      );
+      for (const patch of blueprint.webFactCheck.patches) {
+        const w = widgetById.get(patch.widgetId);
+        if (!w) continue;
+        if (w.readsState.length > 0 && !stateUntouched) continue;
+        try {
+          const parsed = JSON.parse(patch.patchedPayloadJson) as unknown;
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            mutated = true;
+            patched[patch.widgetId] = parsed as Record<string, unknown>;
+          }
+        } catch {
+          // ignore invalid patch payload
+        }
+      }
+    }
+
     return mutated ? patched : base;
   }, [
     computeOutcome.data,
@@ -810,6 +860,8 @@ export function LiveUiRenderer({
     isWeatherBlueprint,
     liveWeather.data,
     blueprint.widgetPlan.widgets,
+    blueprint.webFactCheck,
+    initialStateMap,
     state,
   ]);
 
@@ -3236,6 +3288,153 @@ export function LiveUiRenderer({
         </div>
       ) : null}
 
+      {/* Right-Track Layout-Driven Parallel Web Search & Fact-Check Hot-Patch Bar */}
+      <div
+        id="live-web-fact-check-bar"
+        className={`flex flex-col gap-1.5 rounded-lg border px-3 py-2 text-[11px] transition-colors ${
+          factCheckRunning
+            ? "border-indigo-200 bg-indigo-50/70 text-indigo-950"
+            : blueprint.webFactCheck?.patches.length
+              ? "border-amber-200/90 bg-amber-50/75 text-amber-950"
+              : blueprint.webFactCheck?.status === "verified"
+                ? "border-emerald-200/80 bg-emerald-50/55 text-emerald-950"
+                : "border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-[var(--ink-secondary)]"
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            {factCheckRunning ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-indigo-600" />
+                <span className="font-semibold text-indigo-900">
+                  右轨联网核对中…（不阻塞交互）
+                </span>
+                {factCheckQueries && factCheckQueries[0] ? (
+                  <span className="max-w-[320px] truncate rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px] text-indigo-700">
+                    检索：{factCheckQueries[0]}
+                  </span>
+                ) : null}
+              </>
+            ) : blueprint.webFactCheck ? (
+              <>
+                {blueprint.webFactCheck.patches.length > 0 ? (
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                ) : (
+                  <Globe className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                )}
+                <span className="font-semibold">
+                  {blueprint.webFactCheck.patches.length > 0
+                    ? `右轨联网热修 ${blueprint.webFactCheck.patches.length} 处`
+                    : "右轨联网核验 ✓"}
+                </span>
+                <span className="text-[11px] opacity-90">
+                  {blueprint.webFactCheck.summary}
+                </span>
+                <span className="rounded bg-white/75 px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--ink-muted)]">
+                  {blueprint.webFactCheck.providerLabel} ·{" "}
+                  {(blueprint.webFactCheck.latencyMs / 1000).toFixed(1)}s
+                </span>
+              </>
+            ) : (
+              <>
+                <Globe className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
+                <span className="font-medium text-[var(--ink-primary)]">
+                  右轨联网核对
+                </span>
+                <span className="text-[10.5px] text-[var(--ink-muted)]">
+                  按当前布局核心槽位实时联网检索权威来源，核对政策/票价/参数并支持无损热修
+                </span>
+              </>
+            )}
+          </div>
+
+          {onRunFactCheck ? (
+            <button
+              id="run-web-fact-check-btn"
+              type="button"
+              disabled={Boolean(factCheckRunning || isRunning)}
+              onClick={onRunFactCheck}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-strong)] bg-white px-2.5 py-1 text-[10.5px] font-medium text-[var(--ink-primary)] shadow-2xs transition hover:border-emerald-500 hover:text-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {factCheckRunning ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Globe className="h-3 w-3 text-emerald-600" />
+              )}
+              {blueprint.webFactCheck ? "重新核对" : "联网核对"}
+            </button>
+          ) : null}
+        </div>
+
+        {blueprint.webFactCheck && blueprint.webFactCheck.sources.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10px] font-medium opacity-75">来源：</span>
+            {blueprint.webFactCheck.sources.slice(0, 5).map((src, sIdx) => (
+              <a
+                key={`${src.url}-${sIdx}`}
+                href={src.url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded-full border border-emerald-300/80 bg-white px-2 py-0.5 text-[10px] text-emerald-800 transition hover:border-emerald-500 hover:underline"
+              >
+                <span className="font-semibold">{src.sourceLabel}</span>
+                <span className="max-w-[150px] truncate text-[var(--ink-muted)]">
+                  {src.title}
+                </span>
+                <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-70" />
+              </a>
+            ))}
+          </div>
+        ) : null}
+
+        {blueprint.webFactCheck && blueprint.webFactCheck.patches.length > 0 ? (
+          <div
+            id="live-web-fact-patches"
+            className="mt-0.5 grid gap-1.5 sm:grid-cols-2"
+          >
+            {blueprint.webFactCheck.patches.map((p, pIdx) => (
+              <div
+                key={`${p.widgetId}-${pIdx}`}
+                className="rounded-md border border-amber-200 bg-white/90 px-2.5 py-1.5 text-[10.5px]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-amber-950">
+                    {p.widgetTitle} · {p.fieldSummary}
+                  </span>
+                  {p.sourceUrl ? (
+                    <a
+                      href={p.sourceUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-0.5 text-[9.5px] text-emerald-700 hover:underline"
+                    >
+                      {p.sourceLabel}
+                      <ExternalLink className="h-2.5 w-2.5" />
+                    </a>
+                  ) : (
+                    <span className="text-[9.5px] text-[var(--ink-muted)]">
+                      {p.sourceLabel}
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                  <span className="text-rose-700 line-through">
+                    {p.beforeValue}
+                  </span>
+                  <span className="text-[var(--ink-muted)]">→</span>
+                  <span className="font-semibold text-emerald-800">
+                    {p.afterValue}
+                  </span>
+                </div>
+                <div className="mt-0.5 text-[10px] text-[var(--ink-secondary)]">
+                  {p.reason}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </div>
+
       {/* Interactive Live External API Bar (real weather refresh / destination weather & FX) */}
       {isWeatherBlueprint ? (
         <div
@@ -3933,11 +4132,15 @@ export function LiveUiRenderer({
                   if (!widget) return null;
                   const isSelected = selectedWidgetId === widget.id;
                   const isAlert = widget.componentType === "alert_callout";
+                  const prio = priorityMap[widget.id];
+                  const factSt = webFactStatusById.get(widget.id);
 
                   return (
                     <div
                       key={`${section.id}-${slot.widgetId}-${slotIdx}`}
                       id={`live-slot-${slot.widgetId}`}
+                      data-priority-tier={prio?.tier}
+                      data-priority-rank={prio?.rank}
                       onClick={() => onSelectWidget(slot.widgetId)}
                       style={
                         !isSingleColumn
@@ -3983,19 +4186,80 @@ export function LiveUiRenderer({
                       widget.componentType !== "header_summary" &&
                       widget.componentType !== "tab_switcher" &&
                       widget.componentType !== "action_bar" ? (
-                        <div className="mb-2.5 flex items-center justify-between gap-2">
-                          <span
-                            className={`font-semibold text-[var(--ink-primary)] ${
-                              isOpticalHud ? "text-[14px]" : "text-[12px]"
-                            }`}
-                          >
-                            {widget.title}
-                          </span>
+                        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                            {prio ? (
+                              <span
+                                title={`优先级排序 #${prio.rank} · ${prio.reason}`}
+                                className={`shrink-0 rounded border px-1.5 py-0.2 font-mono text-[9px] font-semibold ${
+                                  isDarkSurface
+                                    ? prio.tier === "P1"
+                                      ? "border-emerald-300/45 bg-emerald-400/15 text-emerald-200"
+                                      : "border-white/20 bg-white/8 text-white/75"
+                                    : prio.tier === "P1"
+                                      ? "border-[#93c5fd] bg-[#eff6ff] text-[#1d4ed8]"
+                                      : prio.tier === "P2"
+                                        ? "border-[#cbd5e1] bg-[#f8fafc] text-[#334155]"
+                                        : "border-[#e2e8f0] bg-[#fafafa] text-[#64748b]"
+                                }`}
+                              >
+                                {prio.tier}
+                              </span>
+                            ) : null}
+                            <span
+                              className={`font-semibold text-[var(--ink-primary)] ${
+                                isOpticalHud ? "text-[14px]" : "text-[12px]"
+                              }`}
+                            >
+                              {widget.title}
+                            </span>
+                            {factSt ? (
+                              <span
+                                data-web-fact-status={factSt.status}
+                                title={`${factSt.note}${factSt.sourceLabel ? ` · 来源：${factSt.sourceLabel}` : ""}`}
+                                className={`inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0.2 text-[9.5px] font-medium ${
+                                  factSt.status === "patched"
+                                    ? isDarkSurface
+                                      ? "border-amber-300/45 bg-amber-400/20 text-amber-200"
+                                      : "border-amber-300 bg-amber-50 text-amber-800"
+                                    : factSt.status === "verified"
+                                      ? isDarkSurface
+                                        ? "border-emerald-300/45 bg-emerald-400/20 text-emerald-200"
+                                        : "border-emerald-300 bg-emerald-50 text-emerald-800"
+                                      : isDarkSurface
+                                        ? "border-white/20 bg-white/10 text-white/70"
+                                        : "border-slate-200 bg-slate-50 text-slate-600"
+                                }`}
+                              >
+                                {factSt.status === "patched"
+                                  ? "已联网修正"
+                                  : factSt.status === "verified"
+                                    ? "已联网核验 ✓"
+                                    : "待复核"}
+                              </span>
+                            ) : null}
+                          </div>
                           {!isOpticalHud ? (
                             <span className="font-mono text-[9.5px] text-[var(--ink-muted)]">
                               {widget.componentType}
                             </span>
                           ) : null}
+                        </div>
+                      ) : isAlert && factSt ? (
+                        <div className="mb-1 flex justify-end">
+                          <span
+                            data-web-fact-status={factSt.status}
+                            title={`${factSt.note}${factSt.sourceLabel ? ` · 来源：${factSt.sourceLabel}` : ""}`}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[9.5px] font-medium ${
+                              factSt.status === "patched"
+                                ? "border-amber-300 bg-amber-50 text-amber-800"
+                                : "border-emerald-300 bg-emerald-50 text-emerald-800"
+                            }`}
+                          >
+                            {factSt.status === "patched"
+                              ? `已联网修正 · ${factSt.sourceLabel ?? "最新依据"}`
+                              : `已联网核验 ✓ · ${factSt.sourceLabel ?? "最新依据"}`}
+                          </span>
                         </div>
                       ) : null}
 

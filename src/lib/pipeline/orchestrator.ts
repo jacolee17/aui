@@ -67,6 +67,10 @@ import {
   runMockWidgets,
 } from "@/lib/llm/mock-provider";
 import { buildMarkdownSpec } from "./markdown-spec";
+import {
+  enforceUniversalPriorityLayout,
+  sortWidgetPayloadByPriority,
+} from "./priority-engine";
 import { validatePipelineIntegrity } from "./validator";
 import { runDeterministicPolish } from "@/lib/runtime/polish-engine";
 import {
@@ -89,6 +93,13 @@ import {
   SharedFactAnchorSchema,
   auditBlueprintFacts,
 } from "@/lib/pipeline/fact-anchor";
+import { applyWebFactPatchesToBlueprint } from "@/lib/pipeline/fact-audit";
+import {
+  collectLayoutWebEvidence,
+  extractLayoutFactQueries,
+  reconcileDataTrackWithWebEvidence,
+  type LayoutWebEvidence,
+} from "@/lib/pipeline/fact-check-agent";
 import {
   CUSTOM_SLOT_COMPACT_SCHEMA_HINT,
   buildCustomSlotPrompt,
@@ -213,6 +224,7 @@ export function resolveServerArkConfig(): PublicStudioConfig {
         "OSRM 真实道路导航",
         "Open Exchange Rates 实时汇率",
         "百度全网实景图搜 / Wikimedia (免 Key)",
+        "火山方舟原生 Web Search / 维基百科",
       ],
     },
   };
@@ -310,6 +322,8 @@ export interface OrchestratorOptions {
   mockDelayMs?: number;
   apiKey?: string;
   connectorCredentials?: ConnectorCredentials;
+  /** When true (used by streaming endpoint), launches right-track Web Search in parallel with Hop 2 and emits fact_patch_* after pipeline_complete */
+  streamWebFactCheck?: boolean;
 }
 
 export async function runPipelineStream(
@@ -376,6 +390,45 @@ export async function runPipelineStream(
     sharedFactAnchor?.webImages ? [...sharedFactAnchor.webImages] : [];
   let groundedImageQuery: string | undefined;
   let assemblyLatencyMs = 0;
+
+  const shouldRunParallelWebFactCheck =
+    Boolean(options.streamWebFactCheck) &&
+    req.enableWebFactCheck !== false &&
+    provider === "ark" &&
+    !options.fetchImpl;
+  let webEvidencePromise: Promise<LayoutWebEvidence> | null = null;
+  let webFactQueries: string[] = [];
+
+  const startParallelWebEvidence = (
+    currentIntent: IntentResult,
+    wp: WidgetPlanResult,
+    lp: LayoutPlanResult,
+  ) => {
+    if (!shouldRunParallelWebFactCheck || webEvidencePromise) return;
+    const plan = extractLayoutFactQueries(req.prompt, currentIntent, wp, lp);
+    webFactQueries = plan.queries;
+    if (plan.targetWidgetIds.length === 0) return;
+    webEvidencePromise = collectLayoutWebEvidence({
+      prompt: req.prompt,
+      intent: currentIntent,
+      widgetPlan: wp,
+      layoutPlan: lp,
+      baseUrl: serverCfg.baseUrl,
+      apiKey: options.apiKey,
+      fetchImpl: options.fetchImpl,
+    }).catch((err) => ({
+      ok: false,
+      asOfDate: plan.asOfDate,
+      queries: plan.queries,
+      targetWidgetIds: plan.targetWidgetIds,
+      layoutContextSummary: plan.layoutContextSummary,
+      providerLabel: "联网检索暂不可用",
+      evidenceText: "",
+      citations: [],
+      latencyMs: 0,
+      errorMessage: err instanceof Error ? err.message : String(err),
+    }));
+  };
 
   const fetchSharedGrounding = async (
     currentIntent: IntentResult,
@@ -1056,9 +1109,10 @@ export async function runPipelineStream(
       promptPair: promptsMap.layout,
     });
 
-    // Hop 2: PARALLEL Left-Track Data (native JSON) + Merge/Polish Agent + (Route B) Right-Track Custom UI Code Agent
+    // Hop 2: PARALLEL Left-Track Data (native JSON) + Merge/Polish Agent + (Route B) Right-Track Custom UI Code Agent + Parallel Web Fact-Check
     llmHops += 1;
     const hop2Start = Date.now();
+    startParallelWebEvidence(intent, widgetPlan, layoutPlan);
     const groundingSnippet = await fetchSharedGrounding(intent, widgetPlan);
     const [dt, polishRes, slotRes] = await Promise.all([
       fetchDataTrack(intent, widgetPlan, groundingSnippet),
@@ -1157,7 +1211,11 @@ export async function runPipelineStream(
           fetchImpl: options.fetchImpl,
         });
         widgetPlan = mergedRes.data.widgetPlan;
-        layoutPlan = mergedRes.data.layoutPlan;
+        layoutPlan = enforceUniversalPriorityLayout(
+          intent,
+          widgetPlan,
+          mergedRes.data.layoutPlan,
+        );
         integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan);
 
         // Self-healing: escalate to minimal thinking ONLY if hard integrity errors occurred
@@ -1193,7 +1251,11 @@ export async function runPipelineStream(
             },
           };
           widgetPlan = mergedRes.data.widgetPlan;
-          layoutPlan = mergedRes.data.layoutPlan;
+          layoutPlan = enforceUniversalPriorityLayout(
+            intent,
+            widgetPlan,
+            mergedRes.data.layoutPlan,
+          );
           integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan);
         }
 
@@ -1249,9 +1311,10 @@ export async function runPipelineStream(
         promptPair: promptsMap.layout,
       });
 
-      // Hop 3: PARALLEL Left-Track Data (native JSON) + Merge/Polish Agent + (Route B) Right-Track Custom UI Code Agent
+      // Hop 3: PARALLEL Left-Track Data (native JSON) + Merge/Polish Agent + (Route B) Right-Track Custom UI Code Agent + Parallel Web Fact-Check
       llmHops += 1;
       const hop3Start = Date.now();
+      startParallelWebEvidence(intent, widgetPlan, layoutPlan);
       const groundingSnippet = await fetchSharedGrounding(intent, widgetPlan);
       const [dt, polishRes, slotRes] = await Promise.all([
         fetchDataTrack(intent, widgetPlan, groundingSnippet),
@@ -1360,7 +1423,11 @@ export async function runPipelineStream(
         runCustomSlotAgent(intent, widgetPlan, undefined, groundingSnippet),
       ]);
 
-      layoutPlan = layoutRes.data;
+      layoutPlan = enforceUniversalPriorityLayout(
+        intent,
+        widgetPlan,
+        layoutRes.data,
+      );
       telemetryMap.layout = layoutRes.telemetry;
       if (layoutRes.reasoningContent) reasoningMap.layout = layoutRes.reasoningContent;
       dataTrack = dt.payload;
@@ -1378,12 +1445,16 @@ export async function runPipelineStream(
       });
 
       integrity = validatePipelineIntegrity(intent, widgetPlan, layoutPlan);
+      startParallelWebEvidence(intent, widgetPlan, layoutPlan);
       const polishRes = await runPolishPass(intent, widgetPlan, layoutPlan, integrity);
       polish = polishRes.polish;
       polishTelemetry = polishRes.telemetry;
       assemblyLatencyMs = Math.max(1, Date.now() - stagedAssemblyStart);
     }
   }
+
+  // Deterministic intra-widget item priority sorting (KPI accent/warning first, KV verdict first & source last, checklist urgent first)
+  dataTrack = sortWidgetPayloadByPriority(intent, widgetPlan, dataTrack);
 
   const quadrant = intent.quadrantAssessment.quadrant;
   const resolvedHardware: HardwareScenarioId =
@@ -1464,6 +1535,37 @@ export async function runPipelineStream(
   };
 
   onEvent({ type: "pipeline_complete", blueprint });
+
+  if (webEvidencePromise) {
+    onEvent({
+      type: "fact_patch_start",
+      queries: webFactQueries,
+      provider,
+    });
+    try {
+      const evidence = await webEvidencePromise;
+      const report = await reconcileDataTrackWithWebEvidence({
+        prompt: req.prompt,
+        intent,
+        widgetPlan,
+        layoutPlan,
+        dataTrack,
+        evidence,
+        baseUrl: serverCfg.baseUrl,
+        apiKey: options.apiKey,
+        fetchImpl: options.fetchImpl,
+      });
+      const patched = applyWebFactPatchesToBlueprint(blueprint, report);
+      onEvent({
+        type: "fact_patch_complete",
+        report: patched.webFactCheck ?? report,
+      });
+      return patched;
+    } catch {
+      // Non-blocking: UI already rendered cleanly via pipeline_complete
+    }
+  }
+
   return blueprint;
 }
 

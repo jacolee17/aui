@@ -98,6 +98,54 @@ export interface CrossHardwareConsistencyReport {
   perHardwareAccuracy: Partial<Record<HardwareScenarioId, number>>;
 }
 
+export const WebFactCitationSchema = z.object({
+  title: z.string().min(1),
+  url: z.string().url(),
+  sourceLabel: z.string().min(1),
+  snippet: z.string().optional(),
+});
+
+export type WebFactCitation = z.infer<typeof WebFactCitationSchema>;
+
+export const WebFactWidgetStatusSchema = z.object({
+  widgetId: z.string().min(1),
+  widgetTitle: z.string().min(1),
+  status: z.enum(["verified", "patched", "uncertain"]),
+  note: z.string().min(1),
+  sourceLabel: z.string().optional(),
+  sourceUrl: z.string().optional(),
+});
+
+export type WebFactWidgetStatus = z.infer<typeof WebFactWidgetStatusSchema>;
+
+export const WebFactPatchSchema = z.object({
+  widgetId: z.string().min(1),
+  widgetTitle: z.string().min(1),
+  fieldSummary: z.string().min(1),
+  beforeValue: z.string().min(1),
+  afterValue: z.string().min(1),
+  reason: z.string().min(1),
+  patchedPayloadJson: z.string().min(2),
+  sourceLabel: z.string().min(1),
+  sourceUrl: z.string().optional(),
+});
+
+export type WebFactPatch = z.infer<typeof WebFactPatchSchema>;
+
+export const WebFactCheckReportSchema = z.object({
+  status: z.enum(["verified", "patched", "skipped", "error"]),
+  providerLabel: z.string().min(1),
+  asOfDate: z.string().min(1),
+  latencyMs: z.number().default(0),
+  queries: z.array(z.string()).default([]),
+  summary: z.string().min(1),
+  sources: z.array(WebFactCitationSchema).default([]),
+  widgetStatuses: z.array(WebFactWidgetStatusSchema).default([]),
+  patches: z.array(WebFactPatchSchema).default([]),
+});
+
+export type WebFactCheckReport = z.infer<typeof WebFactCheckReportSchema>;
+
 export function formatFactAnchorForPrompt(anchor?: SharedFactAnchor): string {
   if (!anchor) {
     const today = formatTodayDateInfo();
@@ -411,3 +459,148 @@ export function auditCrossHardwareConsistency(
     perHardwareAccuracy,
   };
 }
+
+const NON_PATCHABLE_CONTROL_TYPES = new Set([
+  "parameter_slider",
+  "segmented_toggle",
+  "stepper_toggle_group",
+  "tab_switcher",
+  "filter_bar",
+  "date_time_picker",
+  "form_group",
+  "action_bar",
+]);
+
+/**
+ * Safely applies verified web fact-check patches onto a UiBlueprint's dataTrack.widgetData:
+ * - Never touches interactive control widgets (sliders/tabs/toggles/filters/actions).
+ * - Drops patches targeting unknown widgetIds or invalid/non-object JSON payloads.
+ * - Preserves already-hydrated HTTPS imageUrls inside media_gallery items if omitted by patch.
+ * - Re-computes blueprint.factVerification after patching.
+ */
+export function applyWebFactPatchesToBlueprint(
+  blueprint: UiBlueprint,
+  report: WebFactCheckReport,
+): UiBlueprint {
+  const widgetById = new Map(
+    blueprint.widgetPlan.widgets.map((w) => [w.id, w]),
+  );
+  const existingPayloadById = new Map<string, Record<string, unknown>>();
+  for (const entry of blueprint.dataTrack.widgetData) {
+    try {
+      const parsed = JSON.parse(entry.payloadJson) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        existingPayloadById.set(
+          entry.widgetId,
+          parsed as Record<string, unknown>,
+        );
+      }
+    } catch {
+      // ignore malformed original entry
+    }
+  }
+
+  const appliedPatches: WebFactPatch[] = [];
+  const nextPayloadJsonById = new Map<string, string>();
+
+  for (const patch of report.patches) {
+    const widget = widgetById.get(patch.widgetId);
+    if (!widget) continue;
+    if (NON_PATCHABLE_CONTROL_TYPES.has(widget.componentType)) continue;
+
+    let parsedPatch: unknown;
+    try {
+      parsedPatch = JSON.parse(patch.patchedPayloadJson);
+    } catch {
+      continue;
+    }
+    if (
+      !parsedPatch ||
+      typeof parsedPatch !== "object" ||
+      Array.isArray(parsedPatch) ||
+      Object.keys(parsedPatch as Record<string, unknown>).length === 0
+    ) {
+      continue;
+    }
+
+    const patchObj = { ...(parsedPatch as Record<string, unknown>) };
+
+    // Preserve verified HTTPS imageUrls on media_gallery items if patch omitted them
+    if (widget.componentType === "media_gallery" && Array.isArray(patchObj.items)) {
+      const prevItems = Array.isArray(existingPayloadById.get(widget.id)?.items)
+        ? (existingPayloadById.get(widget.id)!.items as Array<Record<string, unknown>>)
+        : [];
+      const prevUrlById = new Map<string, string>();
+      const prevUrlByTitle = new Map<string, string>();
+      for (const it of prevItems) {
+        if (typeof it?.imageUrl === "string" && /^https:\/\//i.test(it.imageUrl)) {
+          if (typeof it.id === "string") prevUrlById.set(it.id, it.imageUrl);
+          if (typeof it.title === "string") prevUrlByTitle.set(it.title, it.imageUrl);
+        }
+      }
+      patchObj.items = (patchObj.items as Array<Record<string, unknown>>).map(
+        (it, idx) => {
+          if (typeof it?.imageUrl === "string" && /^https:\/\//i.test(it.imageUrl)) {
+            return it;
+          }
+          const restored =
+            (typeof it?.id === "string" ? prevUrlById.get(it.id) : undefined) ??
+            (typeof it?.title === "string" ? prevUrlByTitle.get(it.title) : undefined) ??
+            (typeof prevItems[idx]?.imageUrl === "string"
+              ? (prevItems[idx].imageUrl as string)
+              : undefined);
+          return restored ? { ...it, imageUrl: restored } : it;
+        },
+      );
+    }
+
+    const serialized = JSON.stringify(patchObj);
+    nextPayloadJsonById.set(patch.widgetId, serialized);
+    appliedPatches.push({
+      ...patch,
+      patchedPayloadJson: serialized,
+    });
+  }
+
+  const existingIds = new Set(blueprint.dataTrack.widgetData.map((d) => d.widgetId));
+  const updatedWidgetData = blueprint.dataTrack.widgetData.map((entry) => {
+    const replacement = nextPayloadJsonById.get(entry.widgetId);
+    return replacement ? { ...entry, payloadJson: replacement } : entry;
+  });
+
+  // Append patched entries if a factual widget was missing from base widgetData
+  for (const [wid, payloadJson] of nextPayloadJsonById.entries()) {
+    if (!existingIds.has(wid)) {
+      updatedWidgetData.push({ widgetId: wid, payloadJson });
+    }
+  }
+
+  const normalizedReport: WebFactCheckReport = {
+    ...report,
+    status:
+      appliedPatches.length > 0
+        ? "patched"
+        : report.status === "patched"
+          ? "verified"
+          : report.status,
+    patches: appliedPatches,
+  };
+
+  const patchedBlueprint: UiBlueprint = {
+    ...blueprint,
+    dataTrack: {
+      ...blueprint.dataTrack,
+      widgetData: updatedWidgetData,
+    },
+    webFactCheck: normalizedReport,
+  };
+
+  return {
+    ...patchedBlueprint,
+    factVerification: auditBlueprintFacts(
+      patchedBlueprint,
+      patchedBlueprint.sharedFactAnchor,
+    ),
+  };
+}
+

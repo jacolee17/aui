@@ -32,9 +32,11 @@ import { QUADRANT_SHELLS } from "@/lib/catalog/quadrants";
 import { EVAL_WAVES, type EvalWaveId } from "@/lib/eval/simulated-waves";
 import { validatePipelineIntegrity } from "@/lib/pipeline/validator";
 import {
+  applyWebFactPatchesToBlueprint,
   auditCrossHardwareConsistency,
   type CrossHardwareConsistencyReport,
   type SharedFactAnchor,
+  type WebFactCheckReport,
 } from "@/lib/pipeline/fact-audit";
 import type { IntentResult } from "@/lib/schemas/intent";
 import type { LayoutPlanResult } from "@/lib/schemas/layout";
@@ -186,6 +188,8 @@ export function StudioWorkbench({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [exported, setExported] = useState(false);
   const [waveNonce, setWaveNonce] = useState(0);
+  const [factCheckRunning, setFactCheckRunning] = useState(false);
+  const [factCheckQueries, setFactCheckQueries] = useState<string[]>([]);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const multiAbortControllersRef = useRef<AbortController[]>([]);
@@ -217,6 +221,56 @@ export function StudioWorkbench({
     setWidgetDraftJson(JSON.stringify(bp.widgetPlan, null, 2));
     setSelectedWidgetId(null);
   }, []);
+
+  const handleRunManualFactCheck = useCallback(async () => {
+    const currentBp = blueprintRef.current;
+    if (!currentBp || factCheckRunning) return;
+    setFactCheckRunning(true);
+    setFactCheckQueries([`${currentBp.intent.taskTitle} 最新数据核验`]);
+    try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (browserApiKey.trim()) {
+        headers["x-ark-api-key"] = browserApiKey.trim();
+      }
+      const res = await fetch("/api/pipeline/fact-check", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          blueprint: currentBp,
+          provider: providerMode,
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        report?: WebFactCheckReport;
+        message?: string;
+      };
+      if (res.ok && json.ok && json.report) {
+        const nextReport = json.report;
+        setBlueprint((prev) => applyWebFactPatchesToBlueprint(prev, nextReport));
+        const activeHw = hardwareScenarioRef.current;
+        setMultiHwRuns((prev) => {
+          if (!prev || !prev[activeHw]?.blueprint) return prev;
+          return {
+            ...prev,
+            [activeHw]: {
+              ...prev[activeHw],
+              blueprint: applyWebFactPatchesToBlueprint(
+                prev[activeHw].blueprint!,
+                nextReport,
+              ),
+            },
+          };
+        });
+      }
+    } catch {
+      // non-blocking
+    } finally {
+      setFactCheckRunning(false);
+    }
+  }, [browserApiKey, factCheckRunning, providerMode]);
 
   const handleSelectHardwareScenario = useCallback(
     (next: HardwareScenarioId) => {
@@ -626,6 +680,7 @@ export function StudioWorkbench({
           setTelemetries(event.blueprint.telemetry);
           setLiveAssemblyTelemetry(event.blueprint.assemblyTelemetry);
           setAssemblyStatus("done");
+          setIsRunning(false);
           setIntentDraftJson(JSON.stringify(event.blueprint.intent, null, 2));
           setWidgetDraftJson(
             JSON.stringify(event.blueprint.widgetPlan, null, 2),
@@ -633,6 +688,14 @@ export function StudioWorkbench({
           if (!userPinnedTabRef.current) {
             setActiveTab("assembly");
           }
+        } else if (event.type === "fact_patch_start") {
+          setFactCheckRunning(true);
+          setFactCheckQueries(event.queries);
+        } else if (event.type === "fact_patch_complete") {
+          setFactCheckRunning(false);
+          setBlueprint((prev) =>
+            applyWebFactPatchesToBlueprint(prev, event.report),
+          );
         } else if (event.type === "error") {
           setErrorMsg(event.message);
           markRunningStagesErrored();
@@ -660,6 +723,7 @@ export function StudioWorkbench({
             executionMode,
             adaptiveThinking,
             llmPolish,
+            enableWebFactCheck: true,
             dataModel,
             startFrom,
             overrideIntent,
@@ -730,6 +794,7 @@ export function StudioWorkbench({
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null;
           setIsRunning(false);
+          setFactCheckRunning(false);
         }
       }
     },
@@ -886,6 +951,27 @@ export function StudioWorkbench({
             if (hardwareScenarioRef.current === hwId) {
               applyCompletedBlueprint(event.blueprint);
             }
+          } else if (event.type === "fact_patch_start") {
+            if (hardwareScenarioRef.current === hwId) {
+              setFactCheckRunning(true);
+              setFactCheckQueries(event.queries);
+            }
+          } else if (event.type === "fact_patch_complete") {
+            if (finishedBp) {
+              finishedBp = applyWebFactPatchesToBlueprint(
+                finishedBp,
+                event.report,
+              );
+              updateEntry({
+                blueprint: finishedBp,
+              });
+            }
+            if (hardwareScenarioRef.current === hwId) {
+              setFactCheckRunning(false);
+              setBlueprint((prev) =>
+                applyWebFactPatchesToBlueprint(prev, event.report),
+              );
+            }
           } else if (event.type === "error") {
             updateEntry({
               status: "error",
@@ -909,6 +995,7 @@ export function StudioWorkbench({
               executionMode,
               adaptiveThinking,
               llmPolish,
+              enableWebFactCheck: hwId === hardwareScenarioRef.current,
               dataModel,
               sharedFactAnchor: sharedAnchor,
               startFrom: "intent",
@@ -1967,6 +2054,9 @@ export function StudioWorkbench({
                       setFusionRoute("route_b");
                       void executePipeline(prompt, "intent", "route_b");
                     }}
+                    factCheckRunning={factCheckRunning}
+                    factCheckQueries={factCheckQueries}
+                    onRunFactCheck={handleRunManualFactCheck}
                     isRunning={isRunning || isMultiHwRunning}
                   />
                 ) : (

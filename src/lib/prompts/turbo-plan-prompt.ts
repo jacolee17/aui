@@ -8,7 +8,6 @@ import {
 import {
   HARDWARE_SCENARIOS,
   getDefaultHardwareAdaptation,
-  getGlassesWidgetPriority,
   isOpticalHudHardware,
   promptNeedsPhysicalSensor,
   type HardwareScenarioId,
@@ -17,6 +16,7 @@ import {
   formatFactAnchorForPrompt,
   type SharedFactAnchor,
 } from "@/lib/pipeline/fact-audit";
+import { enforceUniversalPriorityLayout } from "@/lib/pipeline/priority-engine";
 import {
   QUADRANT_IDS,
   QUADRANT_SHELLS,
@@ -544,42 +544,11 @@ export function hydrateTurboWire(
     });
   }
 
-  const finalSections: LayoutPlanResult["sections"] = isOpticalHud
-    ? (() => {
-        const allSlots = sections.flatMap((s) => s.slots);
-        const sortedSlots = allSlots
-          .map((slot, idx) => ({
-            slot,
-            idx,
-            priority: getGlassesWidgetPriority(
-              validWidgetMap.get(slot.widgetId)!.componentType,
-            ),
-          }))
-          .sort((a, b) => a.priority - b.priority || a.idx - b.idx)
-          .map(({ slot }) => ({ ...slot, colSpan: 12 }));
-        return [
-          {
-            id:
-              hardware === "android_xr_glasses"
-                ? "s_1_android_xr_hud"
-                : "s_1_glasses_hud",
-            title:
-              hardware === "android_xr_glasses"
-                ? "Android XR Glimmer 主动视觉 HUD（按优先级排序）"
-                : "Meta Display 主动视觉 HUD（按优先级排序）",
-            role: "primary_workspace" as const,
-            layoutType: "stack" as const,
-            slots: sortedSlots,
-          },
-        ];
-      })()
-    : sections;
-
-  const layoutPlan: LayoutPlanResult = {
+  const baseLayoutPlan: LayoutPlanResult = {
     archetype,
     viewport: isOpticalHud ? "inline_card" : shell.defaultViewport,
     gridColumns: 12,
-    sections: finalSections,
+    sections,
     designNotes: `${shell.shellName} · ${HARDWARE_SCENARIOS[hardware].shortLabel} · ${wire.intent.rationale}`,
     responsiveRules:
       hardware === "ai_glasses_rgb"
@@ -600,6 +569,12 @@ export function hydrateTurboWire(
                 ]
               : ["移动端与窄屏自动折叠为 12 列单列堆叠"],
   };
+
+  const layoutPlan = enforceUniversalPriorityLayout(
+    intent,
+    widgetPlan,
+    baseLayoutPlan,
+  );
 
   return TurboPlanResultSchema.parse({ intent, widgetPlan, layoutPlan });
 }

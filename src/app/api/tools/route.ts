@@ -8,6 +8,7 @@ import {
   sanitizeProxyUrl,
 } from "@/lib/connectors/live-apis";
 import { searchWebImages } from "@/lib/connectors/image-search";
+import { searchWebFacts } from "@/lib/connectors/web-search";
 import type {
   ConnectorCredentials,
   RouteTravelMode,
@@ -52,6 +53,7 @@ async function handleToolAction(
   action: string,
   params: Record<string, unknown>,
   credentials: ConnectorCredentials,
+  arkApiKey?: string,
 ) {
   const startedAt = Date.now();
   switch (action) {
@@ -68,6 +70,7 @@ async function handleToolAction(
               "OSRM 真实道路导航",
               "Open Exchange Rates 实时汇率",
               "百度全网实景图搜 / Wikimedia (免 Key)",
+              "火山方舟原生 Web Search / 维基百科",
             ],
           },
         },
@@ -223,12 +226,31 @@ async function handleToolAction(
       );
     }
 
+    case "web_search": {
+      const query = String(params.query ?? params.q ?? "").trim();
+      if (!query) {
+        return NextResponse.json(
+          { ok: false, code: "MISSING_QUERY", message: "请提供联网检索关键词 query" },
+          { status: 400 },
+        );
+      }
+      const data = await searchWebFacts({
+        query,
+        apiKey: arkApiKey,
+        limit: parseOptionalNumber(params.limit) ?? 5,
+      });
+      return NextResponse.json(
+        { ok: true, action, latencyMs: Date.now() - startedAt, data },
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
     default:
       return NextResponse.json(
         {
           ok: false,
           code: "UNSUPPORTED_ACTION",
-          message: `不支持的 action: ${action}（可选: status | weather | places | route | fx | images | images_batch）`,
+          message: `不支持的 action: ${action}（可选: status | weather | places | route | fx | images | images_batch | web_search）`,
         },
         { status: 400 },
       );
@@ -243,9 +265,10 @@ export async function GET(request: Request) {
   searchParams.forEach((value, key) => {
     params[key] = value;
   });
+  const arkApiKey = request.headers.get("x-ark-api-key")?.trim() || undefined;
 
   try {
-    return await handleToolAction(action, params, readCredentials(request));
+    return await handleToolAction(action, params, readCredentials(request), arkApiKey);
   } catch (err) {
     return NextResponse.json(
       {
@@ -278,8 +301,9 @@ export async function POST(request: Request) {
 
   const body = raw as Record<string, unknown>;
   const action = String(body.action ?? "status");
+  const arkApiKey = request.headers.get("x-ark-api-key")?.trim() || undefined;
   try {
-    return await handleToolAction(action, body, readCredentials(request));
+    return await handleToolAction(action, body, readCredentials(request), arkApiKey);
   } catch (err) {
     return NextResponse.json(
       {

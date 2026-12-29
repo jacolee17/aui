@@ -23,6 +23,7 @@ import {
 import { WIDGET_CATALOG_MAP } from "@/lib/catalog/components";
 import { HARDWARE_SCENARIOS } from "@/lib/catalog/hardware";
 import { QUADRANT_SHELLS } from "@/lib/catalog/quadrants";
+import { computeWidgetPriorityMap } from "@/lib/pipeline/priority-engine";
 import type { FusionRoute } from "@/lib/schemas/runtime";
 import type {
   IntegrityReport,
@@ -678,39 +679,60 @@ export function StageInspector({
                 ) : null}
 
                 <div className="space-y-2">
-                  {blueprint.widgetPlan.widgets.map((widget) => {
-                    const catalog = WIDGET_CATALOG_MAP[widget.componentType];
-                    const isSelected = selectedWidgetId === widget.id;
-                    return (
-                      <button
-                        key={widget.id}
-                        id={`inspector-widget-${widget.id}`}
-                        type="button"
-                        onClick={() => onSelectWidget(widget.id)}
-                        className={`flex w-full flex-col gap-1.5 rounded-lg border p-3 text-left transition ${
-                          isSelected
-                            ? "border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)]/50"
-                            : "border-[var(--border-hairline)] bg-white hover:border-[var(--border-strong)]"
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-[13px] font-semibold text-[var(--ink-primary)]">
-                                {widget.title}
-                              </span>
-                              <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
-                                {widget.componentType}
-                              </span>
+                  {(() => {
+                    const prioMap = computeWidgetPriorityMap(
+                      blueprint.intent,
+                      blueprint.widgetPlan,
+                      blueprint.layoutPlan,
+                    );
+                    return blueprint.widgetPlan.widgets.map((widget) => {
+                      const catalog = WIDGET_CATALOG_MAP[widget.componentType];
+                      const isSelected = selectedWidgetId === widget.id;
+                      const prio = prioMap[widget.id];
+                      return (
+                        <button
+                          key={widget.id}
+                          id={`inspector-widget-${widget.id}`}
+                          type="button"
+                          onClick={() => onSelectWidget(widget.id)}
+                          className={`flex w-full flex-col gap-1.5 rounded-lg border p-3 text-left transition ${
+                            isSelected
+                              ? "border-[var(--accent-cobalt)] bg-[var(--accent-cobalt-soft)]/50"
+                              : "border-[var(--border-hairline)] bg-white hover:border-[var(--border-strong)]"
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {prio ? (
+                                  <span
+                                    title={`排序 #${prio.rank} · ${prio.reason}`}
+                                    className={`rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-semibold ${
+                                      prio.tier === "P1"
+                                        ? "border-[#93c5fd] bg-[#eff6ff] text-[#1d4ed8]"
+                                        : prio.tier === "P2"
+                                          ? "border-[#cbd5e1] bg-[#f8fafc] text-[#334155]"
+                                          : "border-[#e2e8f0] bg-[#fafafa] text-[#64748b]"
+                                    }`}
+                                  >
+                                    {prio.tier} #{prio.rank}
+                                  </span>
+                                ) : null}
+                                <span className="text-[13px] font-semibold text-[var(--ink-primary)]">
+                                  {widget.title}
+                                </span>
+                                <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                                  {widget.componentType}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
+                                id: {widget.id} · {catalog?.labelZh} · {widget.sizeHint}
+                              </div>
                             </div>
-                            <div className="mt-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
-                              id: {widget.id} · {catalog?.labelZh} · {widget.sizeHint}
-                            </div>
+                            <span className="shrink-0 rounded border border-[var(--border-hairline)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
+                              {widget.priority}
+                            </span>
                           </div>
-                          <span className="shrink-0 rounded border border-[var(--border-hairline)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
-                            {widget.priority}
-                          </span>
-                        </div>
 
                         <p className="text-[12px] text-[var(--ink-secondary)]">
                           {widget.purpose}
@@ -739,8 +761,9 @@ export function StageInspector({
                           </div>
                         )}
                       </button>
-                    );
-                  })}
+                      );
+                    });
+                  })()}
                 </div>
               </>
             )}
@@ -1162,6 +1185,78 @@ export function StageInspector({
                       </div>
                     ))}
                   </div>
+                </div>
+              ) : null}
+
+              {blueprint.webFactCheck ? (
+                <div
+                  id="inspector-web-fact-check"
+                  className="rounded-lg border border-emerald-200/80 bg-emerald-50/30 p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12px] font-semibold text-emerald-950">
+                      右轨联网核对与热修（{blueprint.webFactCheck.providerLabel}）
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold ${
+                        blueprint.webFactCheck.patches.length > 0
+                          ? "bg-amber-100 text-amber-800"
+                          : "bg-emerald-100 text-emerald-800"
+                      }`}
+                    >
+                      {blueprint.webFactCheck.patches.length > 0
+                        ? `已热修 ${blueprint.webFactCheck.patches.length} 处`
+                        : "联网核验 ✓"}{" "}
+                      · {(blueprint.webFactCheck.latencyMs / 1000).toFixed(1)}s
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
+                    {blueprint.webFactCheck.summary}
+                  </p>
+                  {blueprint.webFactCheck.sources.length > 0 ? (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {blueprint.webFactCheck.sources.map((src, sIdx) => (
+                        <a
+                          key={`${src.url}-${sIdx}`}
+                          href={src.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-white px-2 py-0.5 text-[10.5px] text-emerald-800 hover:border-emerald-400 hover:underline"
+                        >
+                          <span className="font-semibold">{src.sourceLabel}</span>
+                          <span className="max-w-[160px] truncate text-[var(--ink-muted)]">
+                            {src.title}
+                          </span>
+                        </a>
+                      ))}
+                    </div>
+                  ) : null}
+                  {blueprint.webFactCheck.patches.length > 0 ? (
+                    <div className="mt-2.5 space-y-1.5">
+                      {blueprint.webFactCheck.patches.map((p, pIdx) => (
+                        <div
+                          key={`${p.widgetId}-${pIdx}`}
+                          className="rounded-md border border-amber-200 bg-amber-50/70 px-2.5 py-1.5 text-[11px]"
+                        >
+                          <div className="font-semibold text-amber-950">
+                            {p.widgetTitle} · {p.fieldSummary}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[10.5px]">
+                            <span className="text-rose-700 line-through">
+                              {p.beforeValue}
+                            </span>
+                            <span>→</span>
+                            <span className="font-semibold text-emerald-800">
+                              {p.afterValue}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-[10.5px] text-amber-900/90">
+                            依据：{p.reason}（{p.sourceLabel}）
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
             </div>

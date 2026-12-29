@@ -446,3 +446,206 @@ ${lastRawText.slice(0, 4000)}
     },
   };
 }
+
+export interface ArkWebSearchCitation {
+  title: string;
+  url: string;
+  sourceLabel: string;
+}
+
+export interface ArkWebSearchRequest {
+  input: string;
+  systemInstructions?: string;
+  /** Defaults to deepseek-v4-1-flash-261214 (verified to support /responses web_search) */
+  model?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  maxOutputTokens?: number;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+export interface ArkWebSearchResponse {
+  text: string;
+  citations: ArkWebSearchCitation[];
+  latencyMs: number;
+  model: string;
+  searchCallCount: number;
+}
+
+interface ArkResponsesOutputContent {
+  type?: string;
+  text?: string;
+  annotations?: Array<{
+    type?: string;
+    title?: string;
+    url?: string;
+  }>;
+}
+
+interface ArkResponsesOutputItem {
+  type?: string;
+  content?: ArkResponsesOutputContent[];
+}
+
+interface ArkResponsesEnvelope {
+  output?: ArkResponsesOutputItem[];
+  output_text?: string;
+  error?: {
+    message?: string;
+    code?: string;
+  };
+}
+
+export function formatWebSourceLabel(url: string): string {
+  try {
+    const host = new URL(url).hostname.replace(/^www\./i, "").toLowerCase();
+    if (host.includes("chinatax.gov.cn")) return "国家税务总局";
+    if (host.includes("mof.gov.cn")) return "财政部";
+    if (host.endsWith(".gov.cn")) return "中国政府网";
+    if (host.includes("wikipedia.org")) return "维基百科";
+    if (host.includes("baike.baidu.com")) return "百度百科";
+    if (host.includes("mafengwo.cn")) return "马蜂窝";
+    if (host.includes("ctrip.com")) return "携程";
+    if (host.includes("dianping.com")) return "大众点评";
+    if (host.includes("amap.com")) return "高德地图";
+    if (host.includes("zhihu.com")) return "知乎";
+    if (host.includes("xiaohongshu.com")) return "小红书";
+    if (host.includes("apple.com")) return "Apple 官网";
+    if (host.includes("meta.com")) return "Meta 官网";
+    if (host.includes("android.com") || host.includes("google.com")) return "Google / Android";
+    if (host.includes("picoxr.com")) return "PICO 官网";
+    if (host.includes("weather.com.cn") || host.includes("cma.gov.cn")) return "中国天气网";
+    if (host.includes("xinhuanet.com") || host.includes("news.cn")) return "新华网";
+    if (host.includes("people.com.cn")) return "人民网";
+    if (host.includes("12306.cn")) return "12306";
+    if (host.includes("jd.com")) return "京东";
+    if (host.includes("tmall.com") || host.includes("taobao.com")) return "淘宝/天猫";
+    return host.split(".").slice(-2).join(".");
+  } catch {
+    return "全网来源";
+  }
+}
+
+/**
+ * Call Volcengine Ark Responses API (`/v3/responses`) with built-in `web_search` tool.
+ * Reuses existing `ARK_API_KEY` with zero extra API keys needed.
+ */
+export async function callArkResponsesWebSearch(
+  request: ArkWebSearchRequest,
+): Promise<ArkWebSearchResponse> {
+  const rawApiKey = request.apiKey ?? process.env.ARK_API_KEY;
+  if (!rawApiKey || !rawApiKey.trim()) {
+    throw new ArkApiError("未配置 ARK_API_KEY，无法调用方舟原生联网搜索。", 401, "MISSING_ARK_API_KEY");
+  }
+  const trimmedApiKey = rawApiKey.trim();
+  const baseUrl = normalizeBaseUrl(request.baseUrl ?? process.env.ARK_BASE_URL);
+  const endpoint = `${baseUrl}/responses`;
+  const model = request.model?.trim() || "deepseek-v4-1-flash-261214";
+  const fetchFn = request.fetchImpl ?? fetch;
+  const timeoutMs = request.timeoutMs ?? 12_000;
+  const startedAt = Date.now();
+
+  const body: Record<string, unknown> = {
+    model,
+    input: request.systemInstructions
+      ? [
+          { role: "system", content: request.systemInstructions },
+          { role: "user", content: request.input },
+        ]
+      : request.input,
+    tools: [{ type: "web_search" }],
+    thinking: { type: "disabled" },
+    max_output_tokens: request.maxOutputTokens ?? 900,
+  };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetchFn(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${trimmedApiKey}`,
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    clearTimeout(timer);
+    const isAbort = err instanceof Error && err.name === "AbortError";
+    throw new ArkApiError(
+      isAbort
+        ? `方舟原生联网搜索超时（>${Math.round(timeoutMs / 1000)}s）`
+        : `方舟原生联网搜索网络异常：${err instanceof Error ? err.message : String(err)}`,
+      isAbort ? 504 : 502,
+      isAbort ? "ARK_WEB_SEARCH_TIMEOUT" : "ARK_WEB_SEARCH_NETWORK_ERROR",
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const rawText = await res.text();
+  if (!res.ok) {
+    let errMsg = rawText.slice(0, 300);
+    let errCode = `ARK_RESPONSES_HTTP_${res.status}`;
+    try {
+      const parsedErr = JSON.parse(rawText) as ArkResponsesEnvelope;
+      if (parsedErr.error?.message) errMsg = parsedErr.error.message;
+      if (parsedErr.error?.code) errCode = parsedErr.error.code;
+    } catch {
+      // keep raw snippet
+    }
+    throw new ArkApiError(`方舟联网搜索失败 (${res.status})：${errMsg}`, res.status, errCode);
+  }
+
+  let parsed: ArkResponsesEnvelope;
+  try {
+    parsed = JSON.parse(rawText) as ArkResponsesEnvelope;
+  } catch {
+    throw new ArkApiError("方舟 /responses 返回了非 JSON 响应体。", 502, "ARK_RESPONSES_INVALID_JSON");
+  }
+
+  const texts: string[] = [];
+  const citations: ArkWebSearchCitation[] = [];
+  const seenUrls = new Set<string>();
+  let searchCallCount = 0;
+
+  for (const item of parsed.output ?? []) {
+    if (item.type === "web_search_call") {
+      searchCallCount += 1;
+      continue;
+    }
+    if (item.type === "message" && Array.isArray(item.content)) {
+      for (const block of item.content) {
+        if (typeof block.text === "string" && block.text.trim()) {
+          texts.push(block.text.trim());
+        }
+        for (const ann of block.annotations ?? []) {
+          const url = typeof ann.url === "string" ? ann.url.trim() : "";
+          if (!/^https?:\/\//i.test(url)) continue;
+          const normUrl = url.replace(/#.*$/, "");
+          if (seenUrls.has(normUrl)) continue;
+          seenUrls.add(normUrl);
+          citations.push({
+            title: (ann.title?.trim() || formatWebSourceLabel(url)).slice(0, 80),
+            url,
+            sourceLabel: formatWebSourceLabel(url),
+          });
+        }
+      }
+    }
+  }
+
+  const combinedText = texts.join("\n").trim() || parsed.output_text?.trim() || "";
+  return {
+    text: combinedText,
+    citations: citations.slice(0, 8),
+    latencyMs: Math.max(1, Date.now() - startedAt),
+    model,
+    searchCallCount,
+  };
+}
+

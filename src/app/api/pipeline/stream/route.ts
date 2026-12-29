@@ -54,6 +54,7 @@ export async function POST(request: Request) {
         await runPipelineStream(parsed.data, writeEvent, {
           apiKey: headerApiKey,
           connectorCredentials: { amapKey, dianpingProxyUrl, dianpingApiKey },
+          streamWebFactCheck: parsed.data.enableWebFactCheck,
         });
       } catch (err) {
         if (err instanceof ArkApiError) {
