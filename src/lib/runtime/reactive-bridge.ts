@@ -932,12 +932,13 @@ export function resolveReactiveWidgetData(
         : null;
 
   if (viewsMap) {
-    const { matchedValue, consumedKeys } = resolveMappedSlice(
+    const { matchedValue, consumedKeys, matched } = resolveMappedSlice(
       viewsMap,
       viewCandidateTokens,
     );
     for (const ck of consumedKeys) consumedByViews.add(ck);
-    if (isPlainObjectRecord(matchedValue)) {
+    const hasOwnContent = looksLikeWidgetPayload(rawData);
+    if (isPlainObjectRecord(matchedValue) && (matched || !hasOwnContent)) {
       resolved = {
         ...rawData,
         ...matchedValue,
@@ -953,7 +954,7 @@ export function resolveReactiveWidgetData(
     const remainingForDays = viewCandidateTokens.filter(
       (t) => !consumedByViews.has(t.key),
     );
-    const { matchedValue, consumedKeys } = resolveMappedSlice(
+    const { matchedValue, consumedKeys, matched } = resolveMappedSlice(
       resolved.days,
       remainingForDays.length > 0 ? remainingForDays : viewCandidateTokens,
     );
@@ -963,7 +964,9 @@ export function resolveReactiveWidgetData(
       : isPlainObjectRecord(matchedValue) && Array.isArray(matchedValue.items)
         ? matchedValue.items
         : null;
-    if (dayItems && dayItems.length > 0) {
+    const hasExistingItems =
+      Array.isArray(resolved.items) && resolved.items.length > 0;
+    if (dayItems && dayItems.length > 0 && (matched || !hasExistingItems)) {
       resolved = { ...resolved, items: dayItems };
     }
   }
@@ -976,7 +979,7 @@ export function resolveReactiveWidgetData(
     const remainingForRoutes = viewCandidateTokens.filter(
       (t) => !consumedByViews.has(t.key),
     );
-    const { matchedValue, consumedKeys } = resolveMappedSlice(
+    const { matchedValue, consumedKeys, matched } = resolveMappedSlice(
       resolved.routes,
       remainingForRoutes.length > 0 ? remainingForRoutes : viewCandidateTokens,
     );
@@ -986,7 +989,9 @@ export function resolveReactiveWidgetData(
       : isPlainObjectRecord(matchedValue) && Array.isArray(matchedValue.stops)
         ? matchedValue.stops
         : null;
-    if (routeStops && routeStops.length > 0) {
+    const hasExistingStops =
+      Array.isArray(resolved.stops) && resolved.stops.length > 0;
+    if (routeStops && routeStops.length > 0 && (matched || !hasExistingStops)) {
       resolved = { ...resolved, stops: routeStops };
     }
   }

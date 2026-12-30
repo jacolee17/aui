@@ -100,6 +100,8 @@ import {
   parseStateMap,
   parseWidgetDataMap,
 } from "@/lib/runtime/compute-engine";
+import { buildColocatedLayoutBlocks } from "@/lib/runtime/control-colocation";
+import type { LayoutSlot } from "@/lib/schemas/layout";
 import type { UiBlueprint } from "@/lib/schemas/pipeline";
 import type { WidgetSpec } from "@/lib/schemas/widgets";
 
@@ -3696,96 +3698,42 @@ export function LiveUiRenderer({
     isSingleColumn,
   );
 
-  // Apple HIG Proximity & Docked Attachment:
-  // Any non-P1-global `segmented_toggle` or `tab_switcher` that occupies its own full-width row
-  // and controls EXACTLY ONE visible display widget is docked directly into that target card's
-  // top header/control bar instead of floating as a disconnected card.
-  const { sections, dockedControlsByTarget } = useMemo(() => {
-    const visibleIdSet = new Set<string>();
-    const multiColSlotIds = new Set<string>();
-
-    for (const sec of rawVisibleSections) {
-      for (const s of sec.slots) visibleIdSet.add(s.widgetId);
-      if (!isSingleColumn) {
-        let row: typeof sec.slots = [];
-        let used = 0;
-        const flush = () => {
-          if (row.length > 1) {
-            for (const s of row) multiColSlotIds.add(s.widgetId);
-          }
-          row = [];
-          used = 0;
-        };
-        for (const s of sec.slots) {
-          const span = Math.min(12, Math.max(1, s.colSpan));
-          if (row.length > 0 && used + span > 12) flush();
-          row.push(s);
-          used += span;
-          if (used >= 12) flush();
-        }
-        flush();
-      }
-    }
-
-    const dockedMap = new Map<string, WidgetSpec[]>();
-    const dockedIds = new Set<string>();
-
-    for (const sec of rawVisibleSections) {
-      for (const s of sec.slots) {
-        const w = widgetMap.get(s.widgetId);
-        if (!w) continue;
-        if (
-          w.componentType !== "segmented_toggle" &&
-          w.componentType !== "tab_switcher"
-        ) {
-          continue;
-        }
-        if (multiColSlotIds.has(w.id)) continue;
-        const prioMeta = priorityMap[w.id];
-        if (prioMeta?.isP1ControlDriver) continue;
-        const visibleTargets = (prioMeta?.drivesWidgetIds ?? []).filter((tid) =>
-          visibleIdSet.has(tid),
-        );
-        if (visibleTargets.length !== 1) continue;
-        const targetId = visibleTargets[0];
-        const targetWidget = widgetMap.get(targetId);
-        if (
-          !targetWidget ||
-          targetWidget.interactionRole !== "display" ||
-          targetWidget.componentType === "header_summary" ||
-          targetWidget.componentType === "alert_callout" ||
-          targetWidget.componentType === "action_bar"
-        ) {
-          continue;
-        }
-        const list = dockedMap.get(targetId) ?? [];
-        list.push(w);
-        dockedMap.set(targetId, list);
-        dockedIds.add(w.id);
-      }
-    }
-
-    if (dockedIds.size === 0) {
-      return { sections: rawVisibleSections, dockedControlsByTarget: dockedMap };
-    }
-
-    const filteredSections = rawVisibleSections
-      .map((sec) => ({
-        ...sec,
-        slots: sec.slots.filter((s) => !dockedIds.has(s.widgetId)),
-      }))
-      .filter((sec) => sec.slots.length > 0);
-
-    return {
-      sections: filteredSections.length > 0 ? filteredSections : rawVisibleSections,
-      dockedControlsByTarget: dockedMap,
-    };
-  }, [rawVisibleSections, isSingleColumn, priorityMap, widgetMap]);
+  // Co-locate toggles/controls directly with the exact information panels they drive:
+  // - 1-to-1 toggles dock right inside their target card's header / top strip.
+  // - Multi-panel toggles (and shared control clusters) fuse into a unified Linked Module Container
+  //   with an integrated top control bar directly above their linked panels.
+  const {
+    blocks: colocatedBlocks,
+    dockedControlsByTarget,
+    resolvedTargetsByControl,
+  } = useMemo(
+    () =>
+      buildColocatedLayoutBlocks({
+        visibleSections: rawVisibleSections,
+        widgetMap,
+        priorityMap,
+        baseWidgetData,
+        computeHandledKeysByWidget,
+        isSingleColumn,
+      }),
+    [
+      rawVisibleSections,
+      widgetMap,
+      priorityMap,
+      baseWidgetData,
+      computeHandledKeysByWidget,
+      isSingleColumn,
+    ],
+  );
 
   const hoveredTargetIds = useMemo(() => {
     if (!hoveredControlId) return new Set<string>();
-    return new Set(priorityMap[hoveredControlId]?.drivesWidgetIds ?? []);
-  }, [hoveredControlId, priorityMap]);
+    return new Set(
+      resolvedTargetsByControl.get(hoveredControlId) ??
+        priorityMap[hoveredControlId]?.drivesWidgetIds ??
+        [],
+    );
+  }, [hoveredControlId, resolvedTargetsByControl, priorityMap]);
 
   const controlWriteKeySet = useMemo(() => {
     const keys = new Set<string>();
@@ -3817,9 +3765,13 @@ export function LiveUiRenderer({
     () => new Set(computeOutcome.patchedWidgets),
     [computeOutcome.patchedWidgets],
   );
-  const hasLeadingHeader = sections[0]?.role === "header";
-  const primarySectionIdx = sections.findIndex(
-    (s) => s.role === "primary_workspace",
+  const firstBlock = colocatedBlocks[0];
+  const hasLeadingHeader =
+    firstBlock?.kind === "section" && firstBlock.role === "header";
+  const primarySectionIdx = colocatedBlocks.findIndex(
+    (b) =>
+      b.kind === "linked_group" ||
+      (b.kind === "section" && b.role === "primary_workspace"),
   );
   const customSlotAfterSectionIdx = !activeCustomSlot
     ? -1
@@ -3828,7 +3780,7 @@ export function LiveUiRenderer({
       : activeCustomSlot.placement === "after_primary"
         ? primarySectionIdx >= 0
           ? primarySectionIdx
-          : sections.length > 0
+          : colocatedBlocks.length > 0
             ? 0
             : -1
         : -1;
@@ -4936,318 +4888,493 @@ export function LiveUiRenderer({
           </div>
         ) : null}
 
-        {sections.map((section, sectionIdx) => {
-          const showCustomSlotHere =
-            activeCustomSlot && customSlotAfterSectionIdx === sectionIdx;
+        {(() => {
+          const renderSlotCard = (
+            slot: LayoutSlot,
+            slotIdx: number,
+            containerKey: string,
+            insideLinkedGroup = false,
+          ) => {
+            const widget = widgetMap.get(slot.widgetId);
+            if (!widget) return null;
+            const isSelected = selectedWidgetId === widget.id;
+            const isAlert = widget.componentType === "alert_callout";
+            const prio = priorityMap[widget.id];
+            const factSt = webFactStatusById.get(widget.id);
+            const isStandaloneControlStrip =
+              widget.componentType === "segmented_toggle" ||
+              widget.componentType === "tab_switcher" ||
+              widget.componentType === "filter_bar";
+            const drivenTargetIds =
+              resolvedTargetsByControl.get(widget.id) ??
+              prio?.drivesWidgetIds ??
+              [];
+            const drivenTargetNames = drivenTargetIds
+              .map((id) => widgetMap.get(id)?.title)
+              .filter((t): t is string => Boolean(t))
+              .slice(0, 3);
+            const isHoveredTarget = hoveredTargetIds.has(widget.id);
+            const isPulsing = Boolean(
+              livePulse &&
+                widget.interactionRole === "display" &&
+                (livePulse.stateKeys.some((k) =>
+                  widget.readsState.includes(k),
+                ) ||
+                  patchedWidgetIdSet.has(widget.id) ||
+                  (livePulse.stateKeys.some((k) =>
+                    controlWriteKeySet.has(k),
+                  ) &&
+                    (widget.componentType === "comparison_table" ||
+                      widget.componentType === "item_card_grid" ||
+                      widget.componentType === "media_gallery" ||
+                      widget.componentType === "calendar_agenda" ||
+                      widget.componentType === "bar_line_chart" ||
+                      widget.componentType === "kpi_metric_row" ||
+                      widget.componentType === "donut_breakdown_chart" ||
+                      widget.componentType === "timeline_schedule" ||
+                      widget.componentType === "map_route_placeholder" ||
+                      widget.componentType === "markdown_brief" ||
+                      widget.componentType === "key_value_details"))),
+            );
+            const dockedControls = dockedControlsByTarget.get(widget.id) ?? [];
+            const singleDockedCtrl =
+              dockedControls.length === 1 ? dockedControls[0] : null;
+            const singleDockedIsSegmented = Boolean(
+              singleDockedCtrl &&
+                (singleDockedCtrl.componentType === "segmented_toggle" ||
+                  singleDockedCtrl.componentType === "tab_switcher"),
+            );
+            const singleDockedOptionCount = singleDockedCtrl
+              ? (() => {
+                  const d = liveData[singleDockedCtrl.id] ?? {};
+                  return singleDockedCtrl.componentType === "tab_switcher"
+                    ? asRecordArray(d.tabs).length
+                    : asRecordArray(d.options).length;
+                })()
+              : 0;
+            const canInlineDockInHeader = Boolean(
+              singleDockedCtrl &&
+                singleDockedIsSegmented &&
+                !isSingleColumn &&
+                slot.colSpan >= 8 &&
+                singleDockedOptionCount > 0 &&
+                singleDockedOptionCount <= 3,
+            );
 
-          return (
-            <div key={`${section.id}-${sectionIdx}`} className="flex flex-col gap-3">
+            const cardPaddingClass = isStandaloneControlStrip
+              ? "px-3 py-2.5"
+              : blueprint.polish.density === "spacious"
+                ? "p-4"
+                : "p-3.5";
+
+            return (
               <div
-                className={
-                  isSingleColumn
-                    ? "flex flex-col gap-2.5"
-                    : "grid grid-cols-12 gap-3"
+                key={`${containerKey}-${slot.widgetId}-${slotIdx}`}
+                id={`live-slot-${slot.widgetId}`}
+                data-priority-tier={prio?.tier}
+                data-priority-rank={prio?.rank}
+                data-p1-control-driver={
+                  prio?.isP1ControlDriver ? "true" : undefined
                 }
-                style={
-                  !isSingleColumn
-                    ? { gridAutoFlow: "row dense" }
+                data-hig-control-bar={
+                  isStandaloneControlStrip ? "true" : undefined
+                }
+                data-hig-linked-highlight={
+                  isHoveredTarget ? "true" : undefined
+                }
+                data-in-linked-group={insideLinkedGroup ? "true" : undefined}
+                onMouseEnter={
+                  drivenTargetIds.length > 0
+                    ? () => setHoveredControlId(widget.id)
                     : undefined
                 }
+                onMouseLeave={
+                  drivenTargetIds.length > 0
+                    ? () =>
+                        setHoveredControlId((prev) =>
+                          prev === widget.id ? null : prev,
+                        )
+                    : undefined
+                }
+                onClick={() => onSelectWidget(slot.widgetId)}
+                style={{
+                  ...(!isSingleColumn
+                    ? {
+                        gridColumn: `span ${Math.min(12, Math.max(1, slot.colSpan))} / span ${Math.min(12, Math.max(1, slot.colSpan))}`,
+                        gridRow: `span ${Math.min(4, Math.max(1, slot.rowSpan))} / span ${Math.min(4, Math.max(1, slot.rowSpan))}`,
+                      }
+                    : {}),
+                  ...(isHoveredTarget && !isAlert
+                    ? {
+                        borderColor: accent,
+                        boxShadow: `0 0 0 1.5px ${accent}`,
+                      }
+                    : {}),
+                }}
+                className={`cursor-pointer transition-all ${
+                  isOpticalHud || isSpatialMr ? "rounded-2xl" : "rounded-xl"
+                } ${isPulsing ? "hig-live-pulse" : ""} ${
+                  isAlert
+                    ? ""
+                    : `border ${
+                        isAndroidXrHud
+                          ? `border-emerald-300/22 bg-[#121716] ${cardPaddingClass}`
+                          : isMetaHud
+                            ? `border-white/15 bg-[#14171d] ${cardPaddingClass}`
+                            : isSpatialMr
+                              ? `border-sky-100/18 bg-[#141d2e]/74 backdrop-blur-md ${cardPaddingClass}`
+                              : `${
+                                  isStandaloneControlStrip
+                                    ? "bg-[var(--surface-canvas)]/95"
+                                    : "bg-white"
+                                } ${cardPaddingClass}`
+                      }`
+                } ${
+                  isSelected && !isAlert
+                    ? isAndroidXrHud
+                      ? "border-[#34d399] ring-2 ring-[#34d399]/50"
+                      : isMetaHud
+                        ? "border-[#52a9ff] ring-2 ring-[#52a9ff]/45"
+                        : isSpatialMr
+                          ? "border-[#38bdf8] ring-2 ring-[#38bdf8]/45"
+                          : "ring-2 ring-[var(--accent-cobalt)]/25"
+                    : !isAlert && !isDarkSurface
+                      ? "border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
+                      : ""
+                }`}
               >
-                {section.slots.map((slot, slotIdx) => {
-                  const widget = widgetMap.get(slot.widgetId);
-                  if (!widget) return null;
-                  const isSelected = selectedWidgetId === widget.id;
-                  const isAlert = widget.componentType === "alert_callout";
-                  const prio = priorityMap[widget.id];
-                  const factSt = webFactStatusById.get(widget.id);
-                  const isStandaloneControlStrip =
-                    widget.componentType === "segmented_toggle" ||
-                    widget.componentType === "tab_switcher" ||
-                    widget.componentType === "filter_bar";
-                  const drivenTargetIds = prio?.drivesWidgetIds ?? [];
-                  const drivenTargetNames = drivenTargetIds
-                    .map((id) => widgetMap.get(id)?.title)
-                    .filter((t): t is string => Boolean(t))
-                    .slice(0, 3);
-                  const isHoveredTarget = hoveredTargetIds.has(widget.id);
-                  const isPulsing = Boolean(
-                    livePulse &&
-                      widget.interactionRole === "display" &&
-                      (livePulse.stateKeys.some((k) =>
-                        widget.readsState.includes(k),
-                      ) ||
-                        patchedWidgetIdSet.has(widget.id) ||
-                        (livePulse.stateKeys.some((k) =>
-                          controlWriteKeySet.has(k),
-                        ) &&
-                          (widget.componentType === "comparison_table" ||
-                            widget.componentType === "item_card_grid" ||
-                            widget.componentType === "media_gallery" ||
-                            widget.componentType === "calendar_agenda" ||
-                            widget.componentType === "bar_line_chart" ||
-                            widget.componentType === "kpi_metric_row" ||
-                            widget.componentType === "donut_breakdown_chart" ||
-                            widget.componentType === "timeline_schedule" ||
-                            widget.componentType === "map_route_placeholder" ||
-                            widget.componentType === "markdown_brief" ||
-                            widget.componentType === "key_value_details"))),
-                  );
-                  const dockedControls = dockedControlsByTarget.get(widget.id) ?? [];
-                  const singleDockedCtrl =
-                    dockedControls.length === 1 ? dockedControls[0] : null;
-                  const singleDockedOptionCount = singleDockedCtrl
-                    ? (() => {
-                        const d = liveData[singleDockedCtrl.id] ?? {};
-                        return singleDockedCtrl.componentType === "tab_switcher"
-                          ? asRecordArray(d.tabs).length
-                          : asRecordArray(d.options).length;
-                      })()
-                    : 0;
-                  const canInlineDockInHeader = Boolean(
-                    singleDockedCtrl &&
-                      !isSingleColumn &&
-                      slot.colSpan >= 8 &&
-                      singleDockedOptionCount > 0 &&
-                      singleDockedOptionCount <= 3,
-                  );
+                {!isAlert &&
+                widget.componentType !== "header_summary" &&
+                widget.componentType !== "action_bar" &&
+                !(widget.componentType === "tab_switcher" && drivenTargetNames.length === 0) ? (
+                  <div
+                    className={`${
+                      isStandaloneControlStrip ? "mb-2" : "mb-2.5"
+                    } flex flex-wrap items-center justify-between gap-2`}
+                  >
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      {prio ? (
+                        <span
+                          title={`优先级排序 #${prio.rank} · ${prio.reason}`}
+                          className={`shrink-0 rounded border px-1.5 py-0.2 font-mono text-[9px] font-semibold ${
+                            isDarkSurface
+                              ? prio.tier === "P1"
+                                ? "border-emerald-300/45 bg-emerald-400/15 text-emerald-200"
+                                : "border-white/20 bg-white/8 text-white/75"
+                              : prio.tier === "P1"
+                                ? "border-[#93c5fd] bg-[#eff6ff] text-[#1d4ed8]"
+                                : prio.tier === "P2"
+                                  ? "border-[#cbd5e1] bg-[#f8fafc] text-[#334155]"
+                                  : "border-[#e2e8f0] bg-[#fafafa] text-[#64748b]"
+                          }`}
+                        >
+                          {prio.isP1ControlDriver ? "P1 · 控参" : prio.tier}
+                        </span>
+                      ) : null}
+                      <span
+                        className={`font-semibold text-[var(--ink-primary)] ${
+                          isOpticalHud ? "text-[14px]" : "text-[12px]"
+                        }`}
+                      >
+                        {widget.title}
+                      </span>
+                      {(isStandaloneControlStrip ||
+                        (!isOpticalHud &&
+                          (widget.componentType === "stepper_toggle_group" ||
+                            widget.componentType === "parameter_slider"))) &&
+                      drivenTargetNames.length > 0 ? (
+                        <span
+                          title={`联动控制：${drivenTargetNames.join("、")}`}
+                          className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.2 text-[9.5px] font-medium ${
+                            isDarkSurface
+                              ? "bg-white/10 text-white/75"
+                              : "bg-black/[0.045] text-[var(--ink-muted)]"
+                          }`}
+                        >
+                          <Link2 className="h-2.5 w-2.5" style={{ color: accent }} />
+                          联动：{drivenTargetNames.join(" · ")}
+                          {drivenTargetIds.length > drivenTargetNames.length
+                            ? ` +${drivenTargetIds.length - drivenTargetNames.length}`
+                            : ""}
+                        </span>
+                      ) : null}
+                      {isPulsing ? (
+                        <span
+                          data-live-pulse-badge="true"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.2 text-[9.5px] font-semibold"
+                          style={{ backgroundColor: accentSoft, color: accent }}
+                        >
+                          <span
+                            className="h-1.5 w-1.5 rounded-full"
+                            style={{ backgroundColor: accent }}
+                          />
+                          已联动
+                        </span>
+                      ) : null}
+                      {factSt ? (
+                        <span
+                          data-web-fact-status={factSt.status}
+                          title={`${factSt.note}${factSt.sourceLabel ? ` · 来源：${factSt.sourceLabel}` : ""}`}
+                          className={`inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0.2 text-[9.5px] font-medium ${
+                            factSt.status === "patched"
+                              ? isDarkSurface
+                                ? "border-amber-300/45 bg-amber-400/20 text-amber-200"
+                                : "border-amber-300 bg-amber-50 text-amber-800"
+                              : factSt.status === "verified"
+                                ? isDarkSurface
+                                  ? "border-emerald-300/45 bg-emerald-400/20 text-emerald-200"
+                                  : "border-emerald-300 bg-emerald-50 text-emerald-800"
+                                : isDarkSurface
+                                  ? "border-white/20 bg-white/10 text-white/70"
+                                  : "border-slate-200 bg-slate-50 text-slate-600"
+                          }`}
+                        >
+                          {factSt.status === "patched"
+                            ? "已联网修正"
+                            : factSt.status === "verified"
+                              ? "已联网核验 ✓"
+                              : "待复核"}
+                        </span>
+                      ) : null}
+                    </div>
 
-                  const cardPaddingClass = isStandaloneControlStrip
-                    ? "px-3 py-2.5"
-                    : blueprint.polish.density === "spacious"
-                      ? "p-4"
-                      : "p-3.5";
-
-                  return (
-                    <div
-                      key={`${section.id}-${slot.widgetId}-${slotIdx}`}
-                      id={`live-slot-${slot.widgetId}`}
-                      data-priority-tier={prio?.tier}
-                      data-priority-rank={prio?.rank}
-                      data-p1-control-driver={
-                        prio?.isP1ControlDriver ? "true" : undefined
-                      }
-                      data-hig-control-bar={
-                        isStandaloneControlStrip ? "true" : undefined
-                      }
-                      data-hig-linked-highlight={
-                        isHoveredTarget ? "true" : undefined
-                      }
-                      onMouseEnter={
-                        drivenTargetIds.length > 0
-                          ? () => setHoveredControlId(widget.id)
-                          : undefined
-                      }
-                      onMouseLeave={
-                        drivenTargetIds.length > 0
-                          ? () =>
-                              setHoveredControlId((prev) =>
-                                prev === widget.id ? null : prev,
-                              )
-                          : undefined
-                      }
-                      onClick={() => onSelectWidget(slot.widgetId)}
-                      style={{
-                        ...(!isSingleColumn
-                          ? {
-                              gridColumn: `span ${Math.min(12, Math.max(1, slot.colSpan))} / span ${Math.min(12, Math.max(1, slot.colSpan))}`,
-                              gridRow: `span ${Math.min(4, Math.max(1, slot.rowSpan))} / span ${Math.min(4, Math.max(1, slot.rowSpan))}`,
-                            }
-                          : {}),
-                        ...(isHoveredTarget && !isAlert
-                          ? {
-                              borderColor: accent,
-                              boxShadow: `0 0 0 1.5px ${accent}`,
-                            }
-                          : {}),
-                      }}
-                      className={`cursor-pointer transition-all ${
-                        isOpticalHud || isSpatialMr ? "rounded-2xl" : "rounded-xl"
-                      } ${isPulsing ? "hig-live-pulse" : ""} ${
-                        isAlert
-                          ? ""
-                          : `border ${
-                              isAndroidXrHud
-                                ? `border-emerald-300/22 bg-[#121716] ${cardPaddingClass}`
-                                : isMetaHud
-                                  ? `border-white/15 bg-[#14171d] ${cardPaddingClass}`
-                                  : isSpatialMr
-                                    ? `border-sky-100/18 bg-[#141d2e]/74 backdrop-blur-md ${cardPaddingClass}`
-                                    : `${
-                                        isStandaloneControlStrip
-                                          ? "bg-[var(--surface-canvas)]/95"
-                                          : "bg-white"
-                                      } ${cardPaddingClass}`
-                            }`
-                      } ${
-                        isSelected && !isAlert
-                          ? isAndroidXrHud
-                            ? "border-[#34d399] ring-2 ring-[#34d399]/50"
-                            : isMetaHud
-                              ? "border-[#52a9ff] ring-2 ring-[#52a9ff]/45"
-                              : isSpatialMr
-                                ? "border-[#38bdf8] ring-2 ring-[#38bdf8]/45"
-                                : "ring-2 ring-[var(--accent-cobalt)]/25"
-                          : !isAlert && !isDarkSurface
-                            ? "border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
-                            : ""
+                    {canInlineDockInHeader && singleDockedCtrl ? (
+                      <div
+                        id={`live-slot-${singleDockedCtrl.id}`}
+                        data-hig-docked="inline"
+                        data-docked-to={widget.id}
+                        data-priority-tier={priorityMap[singleDockedCtrl.id]?.tier}
+                        data-priority-rank={priorityMap[singleDockedCtrl.id]?.rank}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectWidget(singleDockedCtrl.id);
+                        }}
+                        className="shrink-0"
+                      >
+                        <WidgetErrorBoundary
+                          key={singleDockedCtrl.id}
+                          widgetTitle={singleDockedCtrl.title}
+                        >
+                          {renderWidget(singleDockedCtrl, { compactDocked: true })}
+                        </WidgetErrorBoundary>
+                      </div>
+                    ) : !isOpticalHud ? (
+                      <span className="font-mono text-[9.5px] text-[var(--ink-muted)]">
+                        {widget.componentType}
+                      </span>
+                    ) : null}
+                  </div>
+                ) : isAlert && factSt ? (
+                  <div className="mb-1 flex justify-end">
+                    <span
+                      data-web-fact-status={factSt.status}
+                      title={`${factSt.note}${factSt.sourceLabel ? ` · 来源：${factSt.sourceLabel}` : ""}`}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[9.5px] font-medium ${
+                        factSt.status === "patched"
+                          ? "border-amber-300 bg-amber-50 text-amber-800"
+                          : "border-emerald-300 bg-emerald-50 text-emerald-800"
                       }`}
                     >
-                      {!isAlert &&
-                      widget.componentType !== "header_summary" &&
-                      widget.componentType !== "action_bar" &&
-                      !(widget.componentType === "tab_switcher" && drivenTargetNames.length === 0) ? (
-                        <div
-                          className={`${
-                            isStandaloneControlStrip ? "mb-2" : "mb-2.5"
-                          } flex flex-wrap items-center justify-between gap-2`}
-                        >
-                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                            {prio ? (
-                              <span
-                                title={`优先级排序 #${prio.rank} · ${prio.reason}`}
-                                className={`shrink-0 rounded border px-1.5 py-0.2 font-mono text-[9px] font-semibold ${
-                                  isDarkSurface
-                                    ? prio.tier === "P1"
-                                      ? "border-emerald-300/45 bg-emerald-400/15 text-emerald-200"
-                                      : "border-white/20 bg-white/8 text-white/75"
-                                    : prio.tier === "P1"
-                                      ? "border-[#93c5fd] bg-[#eff6ff] text-[#1d4ed8]"
-                                      : prio.tier === "P2"
-                                        ? "border-[#cbd5e1] bg-[#f8fafc] text-[#334155]"
-                                        : "border-[#e2e8f0] bg-[#fafafa] text-[#64748b]"
-                                }`}
-                              >
-                                {prio.isP1ControlDriver ? "P1 · 控参" : prio.tier}
-                              </span>
-                            ) : null}
-                            <span
-                              className={`font-semibold text-[var(--ink-primary)] ${
-                                isOpticalHud ? "text-[14px]" : "text-[12px]"
-                              }`}
-                            >
-                              {widget.title}
-                            </span>
-                            {(isStandaloneControlStrip ||
-                              (!isOpticalHud &&
-                                (widget.componentType === "stepper_toggle_group" ||
-                                  widget.componentType === "parameter_slider"))) &&
-                            drivenTargetNames.length > 0 ? (
-                              <span
-                                title={`联动控制：${drivenTargetNames.join("、")}`}
-                                className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.2 text-[9.5px] font-medium ${
-                                  isDarkSurface
-                                    ? "bg-white/10 text-white/75"
-                                    : "bg-black/[0.045] text-[var(--ink-muted)]"
-                                }`}
-                              >
-                                <Link2 className="h-2.5 w-2.5" style={{ color: accent }} />
-                                联动：{drivenTargetNames.join(" · ")}
-                                {drivenTargetIds.length > drivenTargetNames.length
-                                  ? ` +${drivenTargetIds.length - drivenTargetNames.length}`
-                                  : ""}
-                              </span>
-                            ) : null}
-                            {isPulsing ? (
-                              <span
-                                data-live-pulse-badge="true"
-                                className="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.2 text-[9.5px] font-semibold"
-                                style={{ backgroundColor: accentSoft, color: accent }}
-                              >
-                                <span
-                                  className="h-1.5 w-1.5 rounded-full"
-                                  style={{ backgroundColor: accent }}
-                                />
-                                已联动
-                              </span>
-                            ) : null}
-                            {factSt ? (
-                              <span
-                                data-web-fact-status={factSt.status}
-                                title={`${factSt.note}${factSt.sourceLabel ? ` · 来源：${factSt.sourceLabel}` : ""}`}
-                                className={`inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0.2 text-[9.5px] font-medium ${
-                                  factSt.status === "patched"
-                                    ? isDarkSurface
-                                      ? "border-amber-300/45 bg-amber-400/20 text-amber-200"
-                                      : "border-amber-300 bg-amber-50 text-amber-800"
-                                    : factSt.status === "verified"
-                                      ? isDarkSurface
-                                        ? "border-emerald-300/45 bg-emerald-400/20 text-emerald-200"
-                                        : "border-emerald-300 bg-emerald-50 text-emerald-800"
-                                      : isDarkSurface
-                                        ? "border-white/20 bg-white/10 text-white/70"
-                                        : "border-slate-200 bg-slate-50 text-slate-600"
-                                }`}
-                              >
-                                {factSt.status === "patched"
-                                  ? "已联网修正"
-                                  : factSt.status === "verified"
-                                    ? "已联网核验 ✓"
-                                    : "待复核"}
-                              </span>
-                            ) : null}
+                      {factSt.status === "patched"
+                        ? `已联网修正 · ${factSt.sourceLabel ?? "最新依据"}`
+                        : `已联网核验 ✓ · ${factSt.sourceLabel ?? "最新依据"}`}
+                    </span>
+                  </div>
+                ) : null}
+
+                {!canInlineDockInHeader && dockedControls.length > 0 ? (
+                  <div
+                    className={`mb-2.5 border-b pb-2.5 ${
+                      isDarkSurface
+                        ? "border-white/12"
+                        : "border-[var(--border-hairline)]"
+                    } ${
+                      !isSingleColumn && dockedControls.length >= 2
+                        ? "grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+                        : "flex flex-col gap-2"
+                    }`}
+                  >
+                    {dockedControls.map((ctrl) => (
+                      <div
+                        key={ctrl.id}
+                        id={`live-slot-${ctrl.id}`}
+                        data-hig-docked="attached"
+                        data-docked-to={widget.id}
+                        data-priority-tier={priorityMap[ctrl.id]?.tier}
+                        data-priority-rank={priorityMap[ctrl.id]?.rank}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectWidget(ctrl.id);
+                        }}
+                        className="flex min-w-0 flex-col gap-1"
+                      >
+                        {dockedControls.length >= 2 ||
+                        (ctrl.title && ctrl.title !== widget.title) ? (
+                          <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                            <span>{ctrl.title}</span>
                           </div>
+                        ) : null}
+                        <WidgetErrorBoundary
+                          key={ctrl.id}
+                          widgetTitle={ctrl.title}
+                        >
+                          {renderWidget(ctrl)}
+                        </WidgetErrorBoundary>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
 
-                          {canInlineDockInHeader && singleDockedCtrl ? (
-                            <div
-                              id={`live-slot-${singleDockedCtrl.id}`}
-                              data-hig-docked="inline"
-                              data-docked-to={widget.id}
-                              data-priority-tier={priorityMap[singleDockedCtrl.id]?.tier}
-                              data-priority-rank={priorityMap[singleDockedCtrl.id]?.rank}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onSelectWidget(singleDockedCtrl.id);
-                              }}
-                              className="shrink-0"
-                            >
-                              <WidgetErrorBoundary
-                                key={singleDockedCtrl.id}
-                                widgetTitle={singleDockedCtrl.title}
-                              >
-                                {renderWidget(singleDockedCtrl, { compactDocked: true })}
-                              </WidgetErrorBoundary>
-                            </div>
-                          ) : !isOpticalHud ? (
-                            <span className="font-mono text-[9.5px] text-[var(--ink-muted)]">
-                              {widget.componentType}
-                            </span>
-                          ) : null}
-                        </div>
-                      ) : isAlert && factSt ? (
-                        <div className="mb-1 flex justify-end">
-                          <span
-                            data-web-fact-status={factSt.status}
-                            title={`${factSt.note}${factSt.sourceLabel ? ` · 来源：${factSt.sourceLabel}` : ""}`}
-                            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[9.5px] font-medium ${
-                              factSt.status === "patched"
-                                ? "border-amber-300 bg-amber-50 text-amber-800"
-                                : "border-emerald-300 bg-emerald-50 text-emerald-800"
-                            }`}
-                          >
-                            {factSt.status === "patched"
-                              ? `已联网修正 · ${factSt.sourceLabel ?? "最新依据"}`
-                              : `已联网核验 ✓ · ${factSt.sourceLabel ?? "最新依据"}`}
-                          </span>
-                        </div>
-                      ) : null}
+                <WidgetErrorBoundary
+                  key={widget.id}
+                  widgetTitle={widget.title}
+                >
+                  {renderWidget(widget, { slotColSpan: slot.colSpan })}
+                </WidgetErrorBoundary>
+              </div>
+            );
+          };
 
-                      {!canInlineDockInHeader && dockedControls.length > 0 ? (
-                        <div className="mb-2.5 flex flex-col gap-1.5 border-b border-[var(--border-hairline)] pb-2.5">
-                          {dockedControls.map((ctrl) => (
+          return colocatedBlocks.map((block, blockIdx) => {
+            const showCustomSlotHere =
+              activeCustomSlot && customSlotAfterSectionIdx === blockIdx;
+
+            if (block.kind === "linked_group") {
+              const useTwoColControlBar =
+                !isSingleColumn && block.controls.length >= 2;
+              return (
+                <div
+                  key={`${block.id}-${blockIdx}`}
+                  className="flex flex-col gap-3"
+                >
+                  <div
+                    id={`live-linked-group-${block.id}`}
+                    data-hig-linked-group="true"
+                    data-linked-group-id={block.id}
+                    data-priority-tier={block.highestTier}
+                    className={`overflow-hidden border transition-all ${
+                      isAndroidXrHud
+                        ? "rounded-2xl border-emerald-300/32 bg-[#0d1211]"
+                        : isMetaHud
+                          ? "rounded-2xl border-white/22 bg-[#0f1318]"
+                          : isSpatialMr
+                            ? "rounded-[22px] border-sky-200/28 bg-[#0e1729]/58 backdrop-blur-md"
+                            : "rounded-2xl border-[var(--border-strong)]/80 bg-[var(--surface-canvas)]/55 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+                    }`}
+                  >
+                    {/* Integrated Control Header fused directly above its linked panels */}
+                    <div
+                      data-hig-linked-controls="true"
+                      className={`border-b ${
+                        isOpticalHud ? "px-3 py-2.5" : "px-3.5 py-2.5"
+                      } ${
+                        isAndroidXrHud
+                          ? "border-emerald-300/18 bg-emerald-400/[0.04]"
+                          : isMetaHud
+                            ? "border-white/12 bg-white/[0.04]"
+                            : isSpatialMr
+                              ? "border-sky-200/18 bg-sky-400/[0.06]"
+                              : "border-[var(--border-hairline)] bg-[var(--surface-canvas)]/95"
+                      }`}
+                    >
+                      <div
+                        className={
+                          useTwoColControlBar
+                            ? "grid grid-cols-1 items-start gap-3 md:grid-cols-2"
+                            : "flex flex-col gap-2.5"
+                        }
+                      >
+                        {block.controls.map((ctrl) => {
+                          const ctrlPrio = priorityMap[ctrl.id];
+                          const ctrlSelected = selectedWidgetId === ctrl.id;
+                          const ctrlTargets =
+                            resolvedTargetsByControl.get(ctrl.id) ??
+                            ctrlPrio?.drivesWidgetIds ??
+                            [];
+                          return (
                             <div
                               key={ctrl.id}
                               id={`live-slot-${ctrl.id}`}
-                              data-hig-docked="attached"
-                              data-docked-to={widget.id}
-                              data-priority-tier={priorityMap[ctrl.id]?.tier}
-                              data-priority-rank={priorityMap[ctrl.id]?.rank}
+                              data-hig-grouped-control="true"
+                              data-linked-group-id={block.id}
+                              data-priority-tier={ctrlPrio?.tier}
+                              data-priority-rank={ctrlPrio?.rank}
+                              data-p1-control-driver={
+                                ctrlPrio?.isP1ControlDriver ? "true" : undefined
+                              }
+                              onMouseEnter={
+                                ctrlTargets.length > 0
+                                  ? () => setHoveredControlId(ctrl.id)
+                                  : undefined
+                              }
+                              onMouseLeave={
+                                ctrlTargets.length > 0
+                                  ? () =>
+                                      setHoveredControlId((prev) =>
+                                        prev === ctrl.id ? null : prev,
+                                      )
+                                  : undefined
+                              }
                               onClick={(e) => {
                                 e.stopPropagation();
                                 onSelectWidget(ctrl.id);
                               }}
-                              className="flex flex-col gap-1"
+                              className={`flex min-w-0 cursor-pointer flex-col gap-1.5 rounded-lg transition-all ${
+                                ctrlSelected
+                                  ? isDarkSurface
+                                    ? "bg-white/[0.06] p-1.5 ring-1 ring-white/35"
+                                    : "bg-white/80 p-1.5 ring-2 ring-[var(--accent-cobalt)]/25"
+                                  : ""
+                              }`}
                             >
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  {ctrlPrio ? (
+                                    <span
+                                      title={`优先级排序 #${ctrlPrio.rank} · ${ctrlPrio.reason}`}
+                                      className={`shrink-0 rounded border px-1.5 py-0.2 font-mono text-[9px] font-semibold ${
+                                        isDarkSurface
+                                          ? ctrlPrio.tier === "P1"
+                                            ? "border-emerald-300/45 bg-emerald-400/15 text-emerald-200"
+                                            : "border-white/20 bg-white/8 text-white/75"
+                                          : ctrlPrio.tier === "P1"
+                                            ? "border-[#93c5fd] bg-[#eff6ff] text-[#1d4ed8]"
+                                            : "border-[#cbd5e1] bg-[#f8fafc] text-[#334155]"
+                                      }`}
+                                    >
+                                      {ctrlPrio.isP1ControlDriver
+                                        ? "P1 · 控参"
+                                        : ctrlPrio.tier}
+                                    </span>
+                                  ) : null}
+                                  <span
+                                    className={`truncate font-semibold text-[var(--ink-primary)] ${
+                                      isOpticalHud ? "text-[13px]" : "text-[11.5px]"
+                                    }`}
+                                  >
+                                    {ctrl.title}
+                                  </span>
+                                </div>
+                                {!isOpticalHud && ctrlTargets.length > 0 ? (
+                                  <span
+                                    title={`联动下方：${ctrlTargets
+                                      .map((tid) => widgetMap.get(tid)?.title)
+                                      .filter(Boolean)
+                                      .join("、")}`}
+                                    className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.2 text-[9.5px] font-medium ${
+                                      isDarkSurface
+                                        ? "bg-white/10 text-white/70"
+                                        : "bg-black/[0.045] text-[var(--ink-muted)]"
+                                    }`}
+                                  >
+                                    <Link2
+                                      className="h-2.5 w-2.5"
+                                      style={{ color: accent }}
+                                    />
+                                    联动下方 {ctrlTargets.length} 项
+                                  </span>
+                                ) : null}
+                              </div>
                               <WidgetErrorBoundary
                                 key={ctrl.id}
                                 widgetTitle={ctrl.title}
@@ -5255,40 +5382,95 @@ export function LiveUiRenderer({
                                 {renderWidget(ctrl)}
                               </WidgetErrorBoundary>
                             </div>
-                          ))}
-                        </div>
-                      ) : null}
-
-                      <WidgetErrorBoundary
-                        key={widget.id}
-                        widgetTitle={widget.title}
-                      >
-                        {renderWidget(widget, { slotColSpan: slot.colSpan })}
-                      </WidgetErrorBoundary>
+                          );
+                        })}
+                      </div>
                     </div>
-                  );
-                })}
-              </div>
 
-              {showCustomSlotHere ? (
-                <CustomSlotSandbox
-                  slot={activeCustomSlot}
-                  telemetry={blueprint.customSlotTelemetry}
-                  state={state}
-                  liveData={liveData}
-                  accent={accent}
-                  accentSoft={accentSoft}
-                  device={device}
-                  onPatchState={(patch) =>
-                    setState((prev) => ({ ...prev, ...patch }))
+                    {/* Linked Information Panels directly attached inside the same frame */}
+                    <div
+                      data-hig-linked-body="true"
+                      className={`${
+                        isOpticalHud ? "p-2.5" : "p-3"
+                      } ${
+                        isSingleColumn
+                          ? "flex flex-col gap-2.5"
+                          : "grid grid-cols-12 gap-3"
+                      }`}
+                      style={
+                        !isSingleColumn
+                          ? { gridAutoFlow: "row dense" }
+                          : undefined
+                      }
+                    >
+                      {block.slots.map((slot, slotIdx) =>
+                        renderSlotCard(slot, slotIdx, block.id, true),
+                      )}
+                    </div>
+                  </div>
+
+                  {showCustomSlotHere ? (
+                    <CustomSlotSandbox
+                      slot={activeCustomSlot}
+                      telemetry={blueprint.customSlotTelemetry}
+                      state={state}
+                      liveData={liveData}
+                      accent={accent}
+                      accentSoft={accentSoft}
+                      device={device}
+                      onPatchState={(patch) =>
+                        setState((prev) => ({ ...prev, ...patch }))
+                      }
+                      onRetryRouteB={onRunRouteB}
+                      isRunning={isRunning}
+                    />
+                  ) : null}
+                </div>
+              );
+            }
+
+            return (
+              <div
+                key={`${block.id}-${blockIdx}`}
+                className="flex flex-col gap-3"
+              >
+                <div
+                  className={
+                    isSingleColumn
+                      ? "flex flex-col gap-2.5"
+                      : "grid grid-cols-12 gap-3"
                   }
-                  onRetryRouteB={onRunRouteB}
-                  isRunning={isRunning}
-                />
-              ) : null}
-            </div>
-          );
-        })}
+                  style={
+                    !isSingleColumn
+                      ? { gridAutoFlow: "row dense" }
+                      : undefined
+                  }
+                >
+                  {block.slots.map((slot, slotIdx) =>
+                    renderSlotCard(slot, slotIdx, block.id, false),
+                  )}
+                </div>
+
+                {showCustomSlotHere ? (
+                  <CustomSlotSandbox
+                    slot={activeCustomSlot}
+                    telemetry={blueprint.customSlotTelemetry}
+                    state={state}
+                    liveData={liveData}
+                    accent={accent}
+                    accentSoft={accentSoft}
+                    device={device}
+                    onPatchState={(patch) =>
+                      setState((prev) => ({ ...prev, ...patch }))
+                    }
+                    onRetryRouteB={onRunRouteB}
+                    isRunning={isRunning}
+                  />
+                ) : null}
+              </div>
+            );
+          });
+        })()}
 
         {renderCustomSlotAtBottom && activeCustomSlot ? (
           <CustomSlotSandbox
