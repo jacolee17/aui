@@ -101,6 +101,7 @@ import {
   parseWidgetDataMap,
 } from "@/lib/runtime/compute-engine";
 import { buildColocatedLayoutBlocks } from "@/lib/runtime/control-colocation";
+import { auditControlEffectiveness } from "@/lib/runtime/control-effectiveness";
 import type { LayoutSlot } from "@/lib/schemas/layout";
 import type { UiBlueprint } from "@/lib/schemas/pipeline";
 import type { WidgetSpec } from "@/lib/schemas/widgets";
@@ -1092,7 +1093,10 @@ export function LiveUiRenderer({
     widget: WidgetSpec,
     options?: { compactDocked?: boolean; slotColSpan?: number },
   ) => {
-    const rawData = liveData[widget.id] ?? {};
+    const rawData =
+      controlEffectiveness.prunedControlPayloads[widget.id] ??
+      liveData[widget.id] ??
+      {};
     const { data, meta: reactiveMeta } = resolveReactiveWidgetData(
       widget,
       rawData,
@@ -3698,7 +3702,41 @@ export function LiveUiRenderer({
     isSingleColumn,
   );
 
+  const activeCustomSlotCode = activeCustomSlot
+    ? `${activeCustomSlot.boundStateKeys.join(" ")} ${activeCustomSlot.js} ${activeCustomSlot.html}`
+    : undefined;
+
+  // Runtime Control Effectiveness Audit:
+  // Simulates toggling every control/facet/option/slider/switch against visible display panels
+  // and prunes any dead no-op control (or dead individual facet/option) so zero useless toggles render.
+  const controlEffectiveness = useMemo(
+    () =>
+      auditControlEffectiveness({
+        visibleSections: rawVisibleSections,
+        allWidgets: blueprint.widgetPlan.widgets,
+        widgetMap,
+        initialState: initialStateMap,
+        baseWidgetData,
+        computeProfile: blueprint.dataTrack.computeProfile,
+        computeScript: blueprint.dataTrack.computeScript,
+        computeHandledKeysByWidget,
+        activeCustomSlotCode,
+      }),
+    [
+      rawVisibleSections,
+      blueprint.widgetPlan.widgets,
+      widgetMap,
+      initialStateMap,
+      baseWidgetData,
+      blueprint.dataTrack.computeProfile,
+      blueprint.dataTrack.computeScript,
+      computeHandledKeysByWidget,
+      activeCustomSlotCode,
+    ],
+  );
+
   // Co-locate toggles/controls directly with the exact information panels they drive:
+  // - Proven dead controls are dropped cleanly before layout reflow.
   // - 1-to-1 toggles dock right inside their target card's header / top strip.
   // - Multi-panel toggles (and shared control clusters) fuse into a unified Linked Module Container
   //   with an integrated top control bar directly above their linked panels.
@@ -3714,6 +3752,8 @@ export function LiveUiRenderer({
         priorityMap,
         baseWidgetData,
         computeHandledKeysByWidget,
+        deadControlIds: controlEffectiveness.deadControlIds,
+        effectiveTargetsByControl: controlEffectiveness.effectiveTargetsByControl,
         isSingleColumn,
       }),
     [
@@ -3722,6 +3762,8 @@ export function LiveUiRenderer({
       priorityMap,
       baseWidgetData,
       computeHandledKeysByWidget,
+      controlEffectiveness.deadControlIds,
+      controlEffectiveness.effectiveTargetsByControl,
       isSingleColumn,
     ],
   );
@@ -4946,7 +4988,10 @@ export function LiveUiRenderer({
             );
             const singleDockedOptionCount = singleDockedCtrl
               ? (() => {
-                  const d = liveData[singleDockedCtrl.id] ?? {};
+                  const d =
+                    controlEffectiveness.prunedControlPayloads[singleDockedCtrl.id] ??
+                    liveData[singleDockedCtrl.id] ??
+                    {};
                   return singleDockedCtrl.componentType === "tab_switcher"
                     ? asRecordArray(d.tabs).length
                     : asRecordArray(d.options).length;

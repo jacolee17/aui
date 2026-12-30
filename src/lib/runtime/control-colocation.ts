@@ -170,6 +170,10 @@ export function buildColocatedLayoutBlocks(params: {
   priorityMap: Record<string, WidgetPriorityMeta>;
   baseWidgetData: Record<string, Record<string, unknown>>;
   computeHandledKeysByWidget?: Record<string, ReadonlySet<string>>;
+  /** Optional control IDs proven to have zero visible runtime effect -> excluded cleanly */
+  deadControlIds?: ReadonlySet<string>;
+  /** Optional runtime-verified target display widget IDs per live control */
+  effectiveTargetsByControl?: ReadonlyMap<string, string[]>;
   isSingleColumn: boolean;
 }): ColocatedLayoutResult {
   const {
@@ -178,10 +182,12 @@ export function buildColocatedLayoutBlocks(params: {
     priorityMap,
     baseWidgetData,
     computeHandledKeysByWidget = {},
+    deadControlIds,
+    effectiveTargetsByControl,
     isSingleColumn,
   } = params;
 
-  // Flatten visible slots with stable reading-order index
+  // Flatten visible slots with stable reading-order index (skipping proven dead controls)
   const visibleOrderById = new Map<string, number>();
   const slotById = new Map<string, LayoutSlot>();
   const visibleDisplayIds: string[] = [];
@@ -190,6 +196,7 @@ export function buildColocatedLayoutBlocks(params: {
   let orderCounter = 0;
   for (const sec of visibleSections) {
     for (const slot of sec.slots) {
+      if (deadControlIds?.has(slot.widgetId)) continue;
       const w = widgetMap.get(slot.widgetId);
       if (!w || visibleOrderById.has(w.id)) continue;
       visibleOrderById.set(w.id, orderCounter++);
@@ -210,11 +217,27 @@ export function buildColocatedLayoutBlocks(params: {
   const visibleDisplaySet = new Set(visibleDisplayIds);
 
   // Resolve full driven target display widget IDs for every visible control
-  // (merges declared `drivesWidgetIds`, `readsState`/`payload.stateKey` overlap, and provable `computeScript` dependencies)
+  // Prefer runtime-verified `effectiveTargetsByControl` when provided so toggles only co-locate
+  // with the panels they ACTUALLY update (falling back to static metadata when omitted).
   const resolvedTargetsByControl = new Map<string, string[]>();
   for (const ctrlId of visibleControlIds) {
     const ctrl = widgetMap.get(ctrlId);
     if (!ctrl) continue;
+
+    const verifiedTargets = effectiveTargetsByControl?.get(ctrlId);
+    if (verifiedTargets && verifiedTargets.length > 0) {
+      const filtered = verifiedTargets
+        .filter((tid) => visibleDisplaySet.has(tid))
+        .sort(
+          (a, b) =>
+            (visibleOrderById.get(a) ?? 999) - (visibleOrderById.get(b) ?? 999),
+        );
+      if (filtered.length > 0) {
+        resolvedTargetsByControl.set(ctrlId, filtered);
+        continue;
+      }
+    }
+
     const writeKeys = extractControlWriteKeys(ctrl, baseWidgetData[ctrlId]);
     const writeKeySet = new Set(writeKeys);
     const targetSet = new Set<string>();
@@ -426,7 +449,9 @@ export function buildColocatedLayoutBlocks(params: {
 
     let flushIdx = 0;
     for (const slot of sec.slots) {
-      if (dockedControlIds.has(slot.widgetId)) continue;
+      if (deadControlIds?.has(slot.widgetId) || dockedControlIds.has(slot.widgetId)) {
+        continue;
+      }
       const grp = memberToGroup.get(slot.widgetId);
       if (grp) {
         if (!emittedGroupIds.has(grp.id)) {
