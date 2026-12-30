@@ -16,11 +16,19 @@ import type {
 } from "./types";
 
 import { TtlDedupeCache } from "./ttl-cache";
+import {
+  DISTRICT_GEO_COORDS,
+  normalizeCommonTradToSimp,
+} from "./city-detect";
 import { callArkResponsesWebSearch } from "@/lib/llm/ark-client";
 
 const USER_AGENT = "AUI-Studio/0.3 (+https://github.com/jacolee17/aui)";
 const weatherCache = new TtlDedupeCache<LiveWeatherResponse>(5 * 60 * 1000, 128);
 const placesCache = new TtlDedupeCache<LivePlacesResponse>(10 * 60 * 1000, 256);
+const geocodeCache = new TtlDedupeCache<{ lat: number; lng: number }>(
+  24 * 60 * 60 * 1000,
+  256,
+);
 const fxCache = new TtlDedupeCache<LiveFxResponse>(15 * 60 * 1000, 32);
 
 interface CityPreset {
@@ -736,22 +744,101 @@ async function fetchLiveWeatherUncached(
 }
 
 /**
+ * Resolves a WGS-84 anchor coordinate for AMap `place/around`:
+ * 1. Explicit caller lat/lng.
+ * 2. Built-in 0ms DISTRICT_GEO_COORDS lookup (70+ popular commercial districts).
+ * 3. Cached AMap v3/geocode/geo fallback for unlisted districts/landmarks.
+ */
+async function resolveAmapDistrictAnchor(params: {
+  city?: string;
+  district?: string;
+  lat?: number;
+  lng?: number;
+  amapKey?: string;
+  fetchImpl: typeof fetch;
+}): Promise<{ lat: number; lng: number } | null> {
+  if (params.lat !== undefined && params.lng !== undefined) {
+    return { lat: params.lat, lng: params.lng };
+  }
+  const district = params.district
+    ? normalizeCommonTradToSimp(params.district).trim()
+    : "";
+  if (!district) return null;
+
+  const builtIn = DISTRICT_GEO_COORDS[district];
+  if (builtIn) return builtIn;
+
+  if (!params.amapKey) return null;
+  const city = params.city ? normalizeCommonTradToSimp(params.city).trim() : "";
+  const geoKey = `${city}|${district}`.toLowerCase();
+  try {
+    return await geocodeCache.getOrCompute(
+      geoKey,
+      async () => {
+        const address = city && !district.includes(city) ? `${city}${district}` : district;
+        const geoUrl =
+          `https://restapi.amap.com/v3/geocode/geo?key=${encodeURIComponent(params.amapKey!)}` +
+          `&address=${encodeURIComponent(address)}` +
+          (city ? `&city=${encodeURIComponent(city)}` : "");
+        const data = await fetchJsonWithTimeout<{
+          status: string;
+          geocodes?: Array<{ location?: string }>;
+        }>(geoUrl, {}, 3500, params.fetchImpl);
+        const loc = data.status === "1" ? data.geocodes?.[0]?.location : undefined;
+        if (!loc) throw new Error("geocode empty");
+        const [lngStr, latStr] = loc.split(",");
+        const gcjLat = Number(latStr);
+        const gcjLng = Number(lngStr);
+        if (!Number.isFinite(gcjLat) || !Number.isFinite(gcjLng)) {
+          throw new Error("geocode invalid coords");
+        }
+        return gcj02ToWgs84(gcjLat, gcjLng);
+      },
+      { bypass: Boolean(params.fetchImpl !== fetch) },
+    );
+  } catch {
+    return null;
+  }
+}
+
+function firstNonEmptyString(val: unknown): string | undefined {
+  const raw = Array.isArray(val) ? val[0] : val;
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "[]") return undefined;
+  return trimmed;
+}
+
+function normalizeHttpsPhotoUrl(raw: unknown): string | undefined {
+  const s = firstNonEmptyString(raw);
+  if (!s) return undefined;
+  const upgraded = s.replace(/^http:\/\//i, "https://");
+  return /^https:\/\//i.test(upgraded) ? upgraded : undefined;
+}
+
+/**
  * Searches real nearby or city POIs / shops / cafes / restaurants / landmarks.
  * Tier 1: Dianping/Meituan enterprise proxy (if DIANPING_PROXY_URL set)
- * Tier 2: AMap POI v3 with extensions=all (real rating + avg cost + GCJ-02->WGS84)
+ * Tier 2A: AMap POI 2.0 v5 (`place/around` with district anchor or `place/text`, `show_fields=business,photos`)
+ * Tier 2B: AMap POI v3 graceful fallback (`extensions=all`)
  * Tier 3: Zero-key OpenStreetMap Nominatim real POI search
  */
 export async function fetchLivePlaces(params: {
   query: string;
   city?: string;
+  district?: string;
   lat?: number;
   lng?: number;
+  radiusM?: number;
   limit?: number;
   credentials?: ConnectorCredentials;
   fetchImpl?: typeof fetch;
 }): Promise<LivePlacesResponse> {
   const creds = resolveConnectorCredentials(params.credentials);
-  const query = params.query.trim();
+  const query = normalizeCommonTradToSimp(params.query.trim());
+  const district = params.district
+    ? normalizeCommonTradToSimp(params.district.trim())
+    : undefined;
   const limit = Math.min(8, Math.max(1, params.limit ?? 5));
   if (!query) {
     return {
@@ -768,10 +855,18 @@ export async function fetchLivePlaces(params: {
     : creds.amapKey
       ? "amap"
       : "osm";
-  const cacheKey = `${query.toLowerCase()}|${(params.city ?? "").toLowerCase()}|${params.lat ?? ""}|${params.lng ?? ""}|${limit}|${providerTag}`;
+  const cacheKey = `${query.toLowerCase()}|${(params.city ?? "").toLowerCase()}|${(
+    district ?? ""
+  ).toLowerCase()}|${params.lat ?? ""}|${params.lng ?? ""}|${params.radiusM ?? ""}|${limit}|${providerTag}`;
   return placesCache.getOrCompute(
     cacheKey,
-    () => fetchLivePlacesUncached(params, creds, query, limit),
+    () =>
+      fetchLivePlacesUncached(
+        { ...params, district },
+        creds,
+        query,
+        limit,
+      ),
     {
       bypass: Boolean(params.fetchImpl),
       shouldCache: (res) => res.places.length > 0,
@@ -783,8 +878,10 @@ async function fetchLivePlacesUncached(
   params: {
     query: string;
     city?: string;
+    district?: string;
     lat?: number;
     lng?: number;
+    radiusM?: number;
     limit?: number;
     credentials?: ConnectorCredentials;
     fetchImpl?: typeof fetch;
@@ -795,12 +892,15 @@ async function fetchLivePlacesUncached(
 ): Promise<LivePlacesResponse> {
   const fetchImpl = params.fetchImpl ?? fetch;
   const fetchedAt = new Date().toISOString();
+  const district = params.district?.trim() || undefined;
+  const scopedQuery =
+    district && !query.includes(district) ? `${district} ${query}` : query;
 
   // Tier 1: Enterprise Dianping / Meituan proxy adapter
   if (creds.dianpingProxyUrl) {
     try {
       const target = new URL(creds.dianpingProxyUrl);
-      target.searchParams.set("q", query);
+      target.searchParams.set("q", scopedQuery);
       if (params.city) target.searchParams.set("city", params.city);
       if (params.lat !== undefined && params.lng !== undefined) {
         target.searchParams.set("lat", String(params.lat));
@@ -858,7 +958,7 @@ async function fetchLivePlacesUncached(
         }
         if (dpPlaces.length > 0) {
           return {
-            query,
+            query: scopedQuery,
             city: params.city,
             provider: "dianping_proxy",
             providerLabel: "大众点评/美团企业代理 API",
@@ -872,21 +972,140 @@ async function fetchLivePlacesUncached(
     }
   }
 
-  // Tier 2: AMap POI v3 (official Gaode Web Service with real rating & avg cost)
+  // Tier 2: AMap POI 2.0 (v5) with district coordinate anchor -> seamless v3 fallback
   if (creds.amapKey) {
+    const anchor = await resolveAmapDistrictAnchor({
+      city: params.city,
+      district,
+      lat: params.lat,
+      lng: params.lng,
+      amapKey: creds.amapKey,
+      fetchImpl,
+    });
+    const radiusM = Math.min(25000, Math.max(500, params.radiusM ?? (district ? 3500 : 8000)));
+
+    // Tier 2A: AMap POI 2.0 (`v5/place/around` or `v5/place/text`) with `show_fields=business,photos`
     try {
-      const useAround = params.lat !== undefined && params.lng !== undefined;
+      let v5Url: string;
+      if (anchor) {
+        const gcj = wgs84ToGcj02(anchor.lat, anchor.lng);
+        v5Url =
+          `https://restapi.amap.com/v5/place/around?key=${encodeURIComponent(creds.amapKey)}` +
+          `&location=${gcj.lng.toFixed(6)},${gcj.lat.toFixed(6)}` +
+          `&keywords=${encodeURIComponent(query)}` +
+          `&radius=${radiusM}&sortrule=weight&page_size=${limit}&show_fields=business,photos`;
+      } else {
+        v5Url =
+          `https://restapi.amap.com/v5/place/text?key=${encodeURIComponent(creds.amapKey)}` +
+          `&keywords=${encodeURIComponent(scopedQuery)}` +
+          (params.city ? `&region=${encodeURIComponent(params.city)}&city_limit=true` : "") +
+          `&page_size=${limit}&show_fields=business,photos`;
+      }
+
+      const v5Data = await fetchJsonWithTimeout<{
+        status: string;
+        pois?: Array<{
+          id: string;
+          name: string;
+          type?: string;
+          address?: string | string[];
+          location?: string;
+          distance?: string | string[];
+          tel?: string | string[];
+          business?: {
+            rating?: string | string[];
+            cost?: string | string[];
+            tel?: string | string[];
+            opentime_today?: string | string[];
+            opentime_week?: string | string[];
+          };
+          biz_ext?: {
+            rating?: string | string[];
+            cost?: string | string[];
+          };
+          photos?: Array<{ url?: string; title?: string }>;
+        }>;
+      }>(v5Url, {}, 4800, fetchImpl);
+
+      if (v5Data.status === "1" && Array.isArray(v5Data.pois) && v5Data.pois.length > 0) {
+        const places: LivePlaceResult[] = [];
+        for (const poi of v5Data.pois.slice(0, limit)) {
+          const [lngStr, latStr] = (poi.location || "").split(",");
+          const gcjLat = Number(latStr);
+          const gcjLng = Number(lngStr);
+          if (!Number.isFinite(gcjLat) || !Number.isFinite(gcjLng)) continue;
+          const wgs = gcj02ToWgs84(gcjLat, gcjLng);
+          const ratingRaw =
+            firstNonEmptyString(poi.business?.rating) ??
+            firstNonEmptyString(poi.biz_ext?.rating);
+          const costRaw =
+            firstNonEmptyString(poi.business?.cost) ??
+            firstNonEmptyString(poi.biz_ext?.cost);
+          const costNum = costRaw ? Number(costRaw) : NaN;
+          const addrRaw = firstNonEmptyString(poi.address);
+          const telRaw =
+            firstNonEmptyString(poi.business?.tel) ??
+            firstNonEmptyString(poi.tel);
+          const openRaw =
+            firstNonEmptyString(poi.business?.opentime_today) ??
+            firstNonEmptyString(poi.business?.opentime_week);
+          const distRaw = firstNonEmptyString(poi.distance);
+          const photoUrl = normalizeHttpsPhotoUrl(poi.photos?.[0]?.url);
+
+          places.push({
+            id: poi.id || `amap5-${places.length}`,
+            name: poi.name,
+            address: addrRaw || params.city || "",
+            category: (poi.type || "POI").split(";").slice(-1)[0] || "POI",
+            lat: wgs.lat,
+            lng: wgs.lng,
+            rating: ratingRaw ? `${ratingRaw}分` : undefined,
+            cost:
+              Number.isFinite(costNum) && costNum > 0
+                ? `人均 ¥${Math.round(costNum)}`
+                : undefined,
+            openTime: openRaw,
+            photoUrl,
+            tel: telRaw,
+            distanceM:
+              distRaw && Number.isFinite(Number(distRaw))
+                ? Math.round(Number(distRaw))
+                : anchor
+                  ? Math.round(haversineKm(anchor.lat, anchor.lng, wgs.lat, wgs.lng) * 1000)
+                  : undefined,
+            source: "amap",
+            sourceLabel: "高德 POI 2.0",
+          });
+        }
+
+        if (places.length > 0) {
+          return {
+            query: scopedQuery,
+            city: params.city,
+            provider: "amap",
+            providerLabel: "高德地图 POI 2.0 API",
+            places,
+            fetchedAt,
+          };
+        }
+      }
+    } catch {
+      // Fall through cleanly to AMap POI v3
+    }
+
+    // Tier 2B: AMap POI v3 fallback (`extensions=all`)
+    try {
       let amapUrl: string;
-      if (useAround) {
-        const gcj = wgs84ToGcj02(params.lat!, params.lng!);
+      if (anchor) {
+        const gcj = wgs84ToGcj02(anchor.lat, anchor.lng);
         amapUrl =
           `https://restapi.amap.com/v3/place/around?key=${encodeURIComponent(creds.amapKey)}` +
           `&location=${gcj.lng.toFixed(6)},${gcj.lat.toFixed(6)}&keywords=${encodeURIComponent(query)}` +
-          `&radius=8000&offset=${limit}&extensions=all`;
+          `&radius=${radiusM}&sortrule=weight&offset=${limit}&extensions=all`;
       } else {
         amapUrl =
           `https://restapi.amap.com/v3/place/text?key=${encodeURIComponent(creds.amapKey)}` +
-          `&keywords=${encodeURIComponent(query)}` +
+          `&keywords=${encodeURIComponent(scopedQuery)}` +
           (params.city ? `&city=${encodeURIComponent(params.city)}` : "") +
           `&offset=${limit}&extensions=all`;
       }
@@ -905,8 +1124,9 @@ async function fetchLivePlacesUncached(
             rating?: string | string[];
             cost?: string | string[];
           };
+          photos?: Array<{ url?: string; title?: string }>;
         }>;
-      }>(amapUrl, {}, 5500, fetchImpl);
+      }>(amapUrl, {}, 5200, fetchImpl);
 
       if (data.status === "1" && Array.isArray(data.pois) && data.pois.length > 0) {
         const places: LivePlaceResult[] = [];
@@ -916,16 +1136,13 @@ async function fetchLivePlacesUncached(
           const gcjLng = Number(lngStr);
           if (!Number.isFinite(gcjLat) || !Number.isFinite(gcjLng)) continue;
           const wgs = gcj02ToWgs84(gcjLat, gcjLng);
-          const ratingRaw = Array.isArray(poi.biz_ext?.rating)
-            ? poi.biz_ext?.rating[0]
-            : poi.biz_ext?.rating;
-          const costRaw = Array.isArray(poi.biz_ext?.cost)
-            ? poi.biz_ext?.cost[0]
-            : poi.biz_ext?.cost;
-          const costNum = costRaw && costRaw !== "[]" ? Number(costRaw) : NaN;
-          const addrRaw = Array.isArray(poi.address) ? poi.address[0] : poi.address;
-          const telRaw = Array.isArray(poi.tel) ? poi.tel[0] : poi.tel;
-          const distRaw = Array.isArray(poi.distance) ? poi.distance[0] : poi.distance;
+          const ratingRaw = firstNonEmptyString(poi.biz_ext?.rating);
+          const costRaw = firstNonEmptyString(poi.biz_ext?.cost);
+          const costNum = costRaw ? Number(costRaw) : NaN;
+          const addrRaw = firstNonEmptyString(poi.address);
+          const telRaw = firstNonEmptyString(poi.tel);
+          const distRaw = firstNonEmptyString(poi.distance);
+          const photoUrl = normalizeHttpsPhotoUrl(poi.photos?.[0]?.url);
 
           places.push({
             id: poi.id || `amap-${places.length}`,
@@ -934,14 +1151,15 @@ async function fetchLivePlacesUncached(
             category: (poi.type || "POI").split(";").slice(-1)[0] || "POI",
             lat: wgs.lat,
             lng: wgs.lng,
-            rating: ratingRaw && ratingRaw !== "[]" ? `${ratingRaw}分` : undefined,
+            rating: ratingRaw ? `${ratingRaw}分` : undefined,
             cost: Number.isFinite(costNum) && costNum > 0 ? `人均 ¥${Math.round(costNum)}` : undefined,
-            tel: telRaw && telRaw !== "[]" ? telRaw : undefined,
+            photoUrl,
+            tel: telRaw,
             distanceM:
               distRaw && Number.isFinite(Number(distRaw))
                 ? Math.round(Number(distRaw))
-                : params.lat !== undefined && params.lng !== undefined
-                  ? Math.round(haversineKm(params.lat, params.lng, wgs.lat, wgs.lng) * 1000)
+                : anchor
+                  ? Math.round(haversineKm(anchor.lat, anchor.lng, wgs.lat, wgs.lng) * 1000)
                   : undefined,
             source: "amap",
             sourceLabel: "高德 POI",
@@ -950,7 +1168,7 @@ async function fetchLivePlacesUncached(
 
         if (places.length > 0) {
           return {
-            query,
+            query: scopedQuery,
             city: params.city,
             provider: "amap",
             providerLabel: "高德地图 POI API",
@@ -978,7 +1196,9 @@ async function fetchLivePlacesUncached(
 
   const runNominatim = async (bounded: boolean): Promise<NominatimItem[]> => {
     const searchText =
-      params.city && !query.includes(params.city) ? `${params.city} ${query}` : query;
+      params.city && !scopedQuery.includes(params.city)
+        ? `${params.city} ${scopedQuery}`
+        : scopedQuery;
     const url = new URL("https://nominatim.openstreetmap.org/search");
     url.searchParams.set("q", bounded && params.lat !== undefined ? query : searchText);
     url.searchParams.set("format", "jsonv2");

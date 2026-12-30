@@ -21,6 +21,7 @@ import {
   extractDistrictOrLandmark,
   extractKnownCities,
   extractLocalPlaceCue,
+  normalizeCommonTradToSimp,
 } from "./city-detect";
 
 export {
@@ -29,6 +30,7 @@ export {
   extractDistrictOrLandmark,
   extractKnownCities,
   extractLocalPlaceCue,
+  normalizeCommonTradToSimp,
 };
 
 export function detectGroundingNeeds(
@@ -48,13 +50,15 @@ export function detectGroundingNeeds(
   needsImages: boolean;
   imageQuery: string | null;
 } {
-  const combined = [
-    userPrompt,
-    intent.taskDomain,
-    intent.taskTitle,
-    intent.userGoal,
-    ...intent.fiveQuestions.acquisitionPlan.map((a) => `${a.infoName} ${a.detail}`),
-  ].join(" ");
+  const combined = normalizeCommonTradToSimp(
+    [
+      userPrompt,
+      intent.taskDomain,
+      intent.taskTitle,
+      intent.userGoal,
+      ...intent.fiveQuestions.acquisitionPlan.map((a) => `${a.infoName} ${a.detail}`),
+    ].join(" "),
+  );
 
   const cities = detectTargetCities(userPrompt, intent, 3);
   const city = cities[0] ?? null;
@@ -98,8 +102,9 @@ export function detectGroundingNeeds(
   );
   const needsImages =
     hasGalleryWidget ||
+    placeCue.isLocalRanking ||
     Boolean(placeCue.keyword) ||
-    /实拍|图片|图集|照片|画廊|打卡|景点|美食|烤羊肉|咖啡馆|穿搭|风景|探店|日料/i.test(combined);
+    /实拍|图片|图集|照片|画廊|打卡|景点|美食|烤羊肉|咖啡馆|穿搭|风景|探店|日料|铁板烧/i.test(combined);
   const locationLabel = placeCue.district
     ? `${city ?? ""} ${placeCue.district}`.trim()
     : cities.slice(0, 2).join(" ");
@@ -227,6 +232,7 @@ export async function gatherLiveGrounding(
   if (needs.needsPlaces && needs.city && needs.placesKeyword) {
     const city = needs.city;
     const keyword = needs.placesKeyword;
+    const district = needs.district ?? undefined;
     tasks.push(
       (async () => {
         const started = Date.now();
@@ -234,6 +240,7 @@ export async function gatherLiveGrounding(
           const res = await fetchLivePlaces({
             query: keyword,
             city,
+            district,
             limit: 5,
             credentials: options?.credentials,
             fetchImpl: options?.fetchImpl,

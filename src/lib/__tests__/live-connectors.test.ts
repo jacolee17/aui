@@ -281,4 +281,286 @@ describe("Live API connectors (AMap / Dianping adapter / OSM / OSRM / Open-Meteo
     expect(grounding.promptSnippet).toContain("14.5°C");
     expect(grounding.promptSnippet).toContain("大理古城");
   });
+
+  it("extracts Traditional Chinese & open-vocabulary local POI queries (中关村附近铁板燒 / 螺蛳粉 / 攀岩馆) without hijacking weather/itineraries", async () => {
+    const {
+      extractLocalPlaceCue,
+      isMainlandChinaCity,
+      normalizeCommonTradToSimp,
+    } = await import("@/lib/connectors/city-detect");
+    const { extractImageSearchQuery } = await import("@/lib/connectors/image-search");
+    const { promptWantsWebImages } = await import("@/lib/pipeline/fact-anchor");
+
+    expect(normalizeCommonTradToSimp("中關村附近鐵板燒")).toBe("中关村附近铁板烧");
+    expect(extractLocalPlaceCue("中关村附近铁板燒")).toEqual({
+      keyword: "铁板烧",
+      district: "中关村",
+      isLocalRanking: true,
+    });
+    expect(extractLocalPlaceCue("中關村附近鐵板燒")).toEqual({
+      keyword: "铁板烧",
+      district: "中关村",
+      isLocalRanking: true,
+    });
+    expect(promptWantsWebImages("中关村附近铁板燒")).toBe(true);
+    expect(extractImageSearchQuery("中关村附近铁板燒")).toBe("中关村 铁板烧");
+
+    // Open-vocabulary venues NOT in any hardcoded food list
+    const climbing = extractLocalPlaceCue("望京附近室内攀岩馆");
+    expect(climbing.district).toBe("望京");
+    expect(climbing.keyword).toBe("室内攀岩馆");
+    expect(climbing.isLocalRanking).toBe(true);
+
+    const pharmacy = extractLocalPlaceCue("三里屯周边推荐24小时药店");
+    expect(pharmacy.district).toBe("三里屯");
+    expect(pharmacy.keyword).toBe("24小时药店");
+    expect(pharmacy.isLocalRanking).toBe(true);
+
+    // Must NOT falsely classify weather comparisons or multi-day itineraries as single-venue rankings
+    expect(extractLocalPlaceCue("元旦去昆明还是厦门天气怎么样").isLocalRanking).toBe(false);
+    expect(extractLocalPlaceCue("大理3天2晚环洱海松弛感行程").isLocalRanking).toBe(false);
+
+    expect(isMainlandChinaCity("北京")).toBe(true);
+    expect(isMainlandChinaCity("东京")).toBe(false);
+    expect(isMainlandChinaCity("台北")).toBe(false);
+  });
+
+  it("queries AMap POI 2.0 (v5/place/around) with built-in Zhongguancun anchor coords, openTime, and HTTPS merchant photoUrl", async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes("restapi.amap.com/v5/place/around")) {
+        return new Response(
+          JSON.stringify({
+            status: "1",
+            pois: [
+              {
+                id: "B0FFG123",
+                name: "大渔铁板烧（中关村食宝街店）",
+                type: "餐饮服务;外国餐厅;日本料理",
+                address: "海淀区中关村大街15号食宝街2层",
+                location: "116.322800,39.984500",
+                distance: "340",
+                business: {
+                  rating: "4.8",
+                  cost: "198.00",
+                  tel: "010-82610001",
+                  opentime_today: "11:00-21:30",
+                },
+                photos: [
+                  { url: "http://store.is.autonavi.com/showpic/teppan-1.jpg", title: "招牌铁板烧" },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    const res = await fetchLivePlaces({
+      query: "铁板燒",
+      city: "北京",
+      district: "中关村",
+      credentials: { amapKey: "test-amap-v5-key" },
+      fetchImpl: mockFetch,
+    });
+
+    expect(requestedUrls[0]).toContain("restapi.amap.com/v5/place/around");
+    expect(requestedUrls[0]).toContain("show_fields=business,photos");
+    expect(decodeURIComponent(requestedUrls[0])).toContain("keywords=铁板烧");
+    expect(res.provider).toBe("amap");
+    expect(res.providerLabel).toBe("高德地图 POI 2.0 API");
+    expect(res.places).toHaveLength(1);
+    expect(res.places[0].name).toBe("大渔铁板烧（中关村食宝街店）");
+    expect(res.places[0].rating).toBe("4.8分");
+    expect(res.places[0].cost).toBe("人均 ¥198");
+    expect(res.places[0].openTime).toBe("11:00-21:30");
+    expect(res.places[0].photoUrl).toBe("https://store.is.autonavi.com/showpic/teppan-1.jpg");
+    expect(res.places[0].distanceM).toBe(340);
+  });
+
+  it("runs hybrid Step 0 fact-anchor: AMap POI 2.0 primary + shop-anchored web_search enrichment, and normalized web_search fallback when no AMap key", async () => {
+    const { buildSharedFactAnchor } = await import("@/lib/pipeline/fact-anchor");
+
+    // Case A: With AMAP key -> locks real AMap venues & merchant photos FIRST, then enriches those exact shops
+    const capturedBodiesA: string[] = [];
+    const amapHybridFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes("restapi.amap.com/v5/place/around")) {
+        return new Response(
+          JSON.stringify({
+            status: "1",
+            pois: [
+              {
+                id: "AMAP-1",
+                name: "大渔铁板烧（中关村店）",
+                type: "餐饮服务;铁板烧",
+                address: "中关村食宝街2层",
+                location: "116.322800,39.984500",
+                distance: "320",
+                business: { rating: "4.8", cost: "198", opentime_today: "11:00-21:30" },
+                photos: [{ url: "https://store.is.autonavi.com/showpic/dayu.jpg" }],
+              },
+              {
+                id: "AMAP-2",
+                name: "第五季铁板烧（海淀黄庄店）",
+                type: "餐饮服务;铁板烧",
+                address: "知春路118号",
+                location: "116.326000,39.978000",
+                distance: "880",
+                business: { rating: "4.7", cost: "235", opentime_today: "11:30-22:00" },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/responses")) {
+        const body = String(init?.body ?? "");
+        capturedBodiesA.push(body);
+        return new Response(
+          JSON.stringify({
+            output_text: "大渔铁板烧招牌火焰牛排、法式鹅肝；第五季铁板烧招牌黑椒牛仔骨与现烤生蚝。",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/chat/completions")) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    coreVerdict: "中关村周边高德实测铁板烧首推大渔与第五季",
+                    canonicalFacts: [
+                      { key: "top1", label: "首推", value: "大渔铁板烧（中关村店）4.8分 ¥198" },
+                      { key: "top2", label: "备选", value: "第五季铁板烧（海淀黄庄店）4.7分 ¥235" },
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    };
+
+    const anchorA = await buildSharedFactAnchor({
+      prompt: "中关村附近铁板燒",
+      provider: "ark",
+      baseUrl: "https://ark.example.com/api/v3",
+      apiKey: "test-ark-key",
+      credentials: { amapKey: "test-amap-key" },
+      fetchImpl: amapHybridFetch,
+    });
+
+    expect(anchorA.liveGroundingSnippet).toContain("高德地图 POI 2.0 API");
+    expect(anchorA.liveGroundingSnippet).toContain("大渔铁板烧（中关村店）");
+    expect(anchorA.liveGroundingSnippet).toContain("招牌火焰牛排");
+    expect(anchorA.webImages[0]?.imageUrl).toBe("https://store.is.autonavi.com/showpic/dayu.jpg");
+    // Verify web_search enrichment was anchored strictly to AMap's exact shop names
+    expect(capturedBodiesA[0]).toContain("大渔铁板烧（中关村店）");
+
+    // Case B: Without AMAP key -> triggers normalized web_search ("北京中关村铁板烧", NOT "景点")
+    const capturedBodiesB: string[] = [];
+    const fallbackFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes("/responses")) {
+        capturedBodiesB.push(String(init?.body ?? ""));
+        return new Response(
+          JSON.stringify({
+            output_text:
+              "1. 大渔铁板烧（中关村店）｜4.8分｜人均¥198｜火焰牛排、鹅肝｜食宝街2层\n" +
+              "2. 第五季铁板烧｜4.7分｜人均¥235｜牛仔骨、生蚝｜海淀黄庄",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/chat/completions")) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    coreVerdict: "中关村附近铁板烧首推大渔铁板烧",
+                    canonicalFacts: [
+                      { key: "t1", label: "Top1", value: "大渔铁板烧 4.8分 ¥198" },
+                      { key: "t2", label: "Top2", value: "第五季铁板烧 4.7分 ¥235" },
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    };
+
+    const anchorB = await buildSharedFactAnchor({
+      prompt: "中关村附近铁板燒",
+      provider: "ark",
+      baseUrl: "https://ark.example.com/api/v3",
+      apiKey: "test-ark-key",
+      fetchImpl: fallbackFetch,
+    });
+
+    expect(capturedBodiesB[0]).toContain("北京中关村铁板烧");
+    expect(anchorB.liveGroundingSnippet).toContain("大渔铁板烧");
+    expect(anchorB.canonicalFacts.some((f) => f.key === "live_local_top_1")).toBe(true);
+  });
+
+  it("defensively strips stray numeric placeholders inside TurboWireSchema intent.decisions and intent.acq", async () => {
+    const { TurboWireSchema } = await import("@/lib/prompts/turbo-plan-prompt");
+    const parsed = TurboWireSchema.parse({
+      intent: {
+        uiNeeded: true,
+        primaryIntent: "compare_options",
+        taskDomain: "本地美食",
+        taskTitle: "中关村铁板烧",
+        coreProblem: "选出中关村附近高分铁板烧",
+        nextActions: ["看门店对比", "按人均筛选"],
+        decisions: [1, 2, { k: "budget", q: "人均预算", range: "100-300" }],
+        requiredInfo: ["评分与人均"],
+        acq: [1, 2, { n: "实测榜单", ch: "tool_or_api", rt: "external_api", d: "高德/联网" }],
+        runtime: "static_json",
+        eff: 6,
+        cnt: 7,
+        quadrant: "Q2_WORKBENCH",
+        rationale: "多店横评与筛选",
+      },
+      state: [],
+      widgets: [
+        { id: "w_h", type: "header_summary", title: "中关村铁板烧", reads: [], writes: [], hint: "结论" },
+        { id: "w_kpi", type: "kpi_metric_row", title: "核心指标", reads: [], writes: [], hint: "人均与评分" },
+      ],
+      layout: {
+        archetype: "single_column_flow",
+        sections: [
+          {
+            role: "primary_workspace",
+            title: "HUD",
+            type: "stack",
+            slots: [
+              { w: "w_h", span: 12, emp: "normal" },
+              { w: "w_kpi", span: 12, emp: "hero" },
+            ],
+          },
+        ],
+      },
+    });
+    expect(parsed.intent.decisions).toEqual([
+      { k: "budget", q: "人均预算", range: "100-300" },
+    ]);
+    expect(parsed.intent.acq).toHaveLength(1);
+    expect(parsed.intent.acq[0].n).toBe("实测榜单");
+  });
 });

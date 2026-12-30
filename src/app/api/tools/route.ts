@@ -105,8 +105,10 @@ async function handleToolAction(
       const data = await fetchLivePlaces({
         query,
         city: typeof params.city === "string" ? params.city : undefined,
+        district: typeof params.district === "string" ? params.district : undefined,
         lat: parseOptionalNumber(params.lat),
         lng: parseOptionalNumber(params.lng),
+        radiusM: parseOptionalNumber(params.radiusM),
         limit: parseOptionalNumber(params.limit),
         credentials,
       });

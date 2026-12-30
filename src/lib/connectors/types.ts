@@ -18,6 +18,8 @@ export interface LivePlaceResult {
   lng: number;
   rating?: string;
   cost?: string;
+  openTime?: string;
+  photoUrl?: string;
   tel?: string;
   distanceM?: number;
   source: PlacesProviderId;
@@ -86,7 +88,7 @@ export interface LiveFxResponse {
   updatedAt: string;
 }
 
-export type ImageProviderId = "serper" | "baidu" | "wikimedia" | "wikipedia";
+export type ImageProviderId = "amap" | "serper" | "baidu" | "wikimedia" | "wikipedia";
 
 export interface WebImageResult {
   id: string;

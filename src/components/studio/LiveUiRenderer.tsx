@@ -3010,21 +3010,28 @@ export function LiveUiRenderer({
         const liveEntry = galleryLiveImages[widget.id];
         const hasLiveImages = Boolean(liveEntry && liveEntry.images.length > 0);
 
+        const anchorImages = blueprint.sharedFactAnchor?.webImages ?? [];
         const blueprintItems = asRecordArray(data.items).map((it, idx) => {
           const itemId = String(it.id ?? `media-${idx}`);
           const autoHit = autoHydratedImages[`${widget.id}:${itemId}`];
+          const anchorHit =
+            anchorImages.length > 0
+              ? anchorImages[idx % anchorImages.length]
+              : undefined;
           const resolvedImageUrl = isSafeImageUrl(it.imageUrl)
             ? it.imageUrl.trim()
             : autoHit && isSafeImageUrl(autoHit.imageUrl)
               ? autoHit.imageUrl.trim()
-              : undefined;
+              : anchorHit && isSafeImageUrl(anchorHit.imageUrl)
+                ? anchorHit.imageUrl.trim()
+                : undefined;
           const resolvedSourceLabel = it.sourceLabel
             ? String(it.sourceLabel)
-            : autoHit?.sourceLabel;
+            : autoHit?.sourceLabel ?? anchorHit?.sourceLabel;
           const resolvedSourceUrl =
             typeof it.sourceUrl === "string" && /^https?:\/\//i.test(it.sourceUrl.trim())
               ? it.sourceUrl.trim()
-              : autoHit?.sourceUrl;
+              : autoHit?.sourceUrl ?? anchorHit?.sourceUrl;
           return {
             id: itemId,
             value: it.value !== undefined && it.value !== null ? String(it.value) : undefined,
@@ -3171,7 +3178,7 @@ export function LiveUiRenderer({
                       搜「{activeMapStop}」实景图
                     </button>
                   ) : null}
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     <input
                       id={`live-media-search-input-${widget.id}`}
                       type="text"
@@ -3189,7 +3196,7 @@ export function LiveUiRenderer({
                         }
                       }}
                       placeholder="搜 Web 实景图..."
-                      className="w-32 rounded-md border border-[var(--border-strong)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+                      className="min-w-[110px] flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
                     />
                     <button
                       id={`live-media-search-btn-${widget.id}`}
@@ -3198,7 +3205,7 @@ export function LiveUiRenderer({
                       onClick={() =>
                         void handleFetchGalleryImages(widget.id, searchInputVal)
                       }
-                      className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-white transition hover:opacity-90 disabled:opacity-50"
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium text-white transition hover:opacity-90 disabled:opacity-50"
                       style={{ backgroundColor: accent }}
                     >
                       {liveEntry?.loading ? (
@@ -3218,7 +3225,7 @@ export function LiveUiRenderer({
                             return next;
                           })
                         }
-                        className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                        className="shrink-0 whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                       >
                         还原
                       </button>

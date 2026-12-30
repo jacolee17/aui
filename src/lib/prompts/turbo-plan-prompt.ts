@@ -102,29 +102,59 @@ export const TurboWireSchema = z.object({
       .union([z.array(z.unknown()), z.string()])
       .transform((v) => sanitizeShortTextList(v, ["查看核心结论与关键指标"])),
     decisions: z
-      .array(
-        z.object({
-          k: z.coerce.string().min(1),
-          q: z.coerce.string().min(1),
-          range: z.union([z.string(), z.number(), z.array(z.unknown())]).transform((v) =>
-            typeof v === "string" ? v : Array.isArray(v) ? v.join("/") : String(v),
-          ),
-        }),
-      )
-      .default([]),
+      .array(z.unknown())
+      .default([])
+      .transform((arr) => {
+        const out: Array<{ k: string; q: string; range: string }> = [];
+        for (const item of arr) {
+          if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+          const rec = item as Record<string, unknown>;
+          const k = String(rec.k ?? rec.key ?? "").trim();
+          const q = String(rec.q ?? rec.question ?? "").trim();
+          if (!k || !q) continue;
+          const rawRange = rec.range;
+          const range =
+            typeof rawRange === "string"
+              ? rawRange
+              : Array.isArray(rawRange)
+                ? rawRange.join("/")
+                : rawRange !== undefined && rawRange !== null
+                  ? String(rawRange)
+                  : "可选";
+          out.push({ k, q, range });
+        }
+        return out;
+      }),
     requiredInfo: z
       .union([z.array(z.unknown()), z.string()])
       .transform((v) => sanitizeShortTextList(v, ["核心结论与实测数据"])),
     acq: z
-      .array(
-        z.object({
-          n: z.coerce.string().min(1),
-          ch: z.enum(ACQUISITION_CHANNELS).catch("llm_knowledge"),
-          rt: z.enum(COMPUTE_RUNTIMES).catch("none"),
-          d: z.coerce.string().default("").transform((v) => v.trim() || "按硬件与算力规则获取"),
-        }),
-      )
-      .default([]),
+      .array(z.unknown())
+      .default([])
+      .transform((arr) => {
+        const chSchema = z.enum(ACQUISITION_CHANNELS).catch("llm_knowledge");
+        const rtSchema = z.enum(COMPUTE_RUNTIMES).catch("none");
+        const out: Array<{
+          n: string;
+          ch: (typeof ACQUISITION_CHANNELS)[number];
+          rt: (typeof COMPUTE_RUNTIMES)[number];
+          d: string;
+        }> = [];
+        for (const item of arr) {
+          if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+          const rec = item as Record<string, unknown>;
+          const n = String(rec.n ?? rec.infoName ?? "").trim();
+          if (!n) continue;
+          const d = String(rec.d ?? rec.detail ?? "").trim() || "按硬件与算力规则获取";
+          out.push({
+            n,
+            ch: chSchema.parse(rec.ch ?? rec.channel),
+            rt: rtSchema.parse(rec.rt ?? rec.runtime),
+            d,
+          });
+        }
+        return out;
+      }),
     hw: z
       .object({
         inputs: z

@@ -12,6 +12,8 @@ import {
 import {
   extractKnownCities,
   extractLocalPlaceCue,
+  isMainlandChinaCity,
+  normalizeCommonTradToSimp,
 } from "@/lib/connectors/city-detect";
 import {
   extractImageSearchQuery,
@@ -42,10 +44,13 @@ export {
 } from "@/lib/pipeline/fact-audit";
 
 export function promptWantsWebImages(prompt: string): boolean {
+  const norm = normalizeCommonTradToSimp(prompt);
+  const cue = extractLocalPlaceCue(norm);
   return (
-    Boolean(extractLocalPlaceCue(prompt).keyword) ||
-    /景点|打卡|旅游|旅行|行程|实拍|图片|图集|照片|画廊|咖啡|餐厅|美食|日料|寿司|居酒屋|火锅|烤肉|烧烤|探店|烤羊肉|菜谱|食材|穿搭|装修|酒店|民宿|风景|洱海|鼓浪屿|东京|京都|台北|大理|厦门|昆明|北京|上海|博物馆|商品|手机|耳机|汽车|露营|拍照|摄影/i.test(
-      prompt,
+    cue.isLocalRanking ||
+    Boolean(cue.keyword) ||
+    /景点|打卡|旅游|旅行|行程|实拍|图片|图集|照片|画廊|咖啡|餐厅|美食|日料|铁板烧|寿司|居酒屋|火锅|烤肉|烧烤|探店|烤羊肉|菜谱|食材|穿搭|装修|酒店|民宿|风景|洱海|鼓浪屿|东京|京都|台北|大理|厦门|昆明|北京|上海|博物馆|商品|手机|耳机|汽车|露营|拍照|摄影/i.test(
+      norm,
     )
   );
 }
@@ -69,7 +74,8 @@ const AnchorLlmSchema = z.object({
  * Generates a single authoritative fact baseline ONCE per prompt before fanning out
  * across multiple hardware platforms, guaranteeing identical dates, live API readings
  * (including multi-city comparisons like 昆明 vs 厦门 and local dining/venue rankings
- * like 中关村日料店), core numbers, and verified web images.
+ * via AMap POI 2.0 primary + Volcano Ark web_search enrichment/fallback), core numbers,
+ * and verified web/merchant images.
  */
 export async function buildSharedFactAnchor(params: {
   prompt: string;
@@ -83,46 +89,53 @@ export async function buildSharedFactAnchor(params: {
   const startedAt = Date.now();
   const today = formatTodayDateInfo();
   const prompt = params.prompt.trim();
-  const targetCities = extractKnownCities(prompt, 3);
+  const normPrompt = normalizeCommonTradToSimp(prompt);
+  const targetCities = extractKnownCities(normPrompt, 3);
   const city = targetCities[0] ?? null;
-  const placeCue = extractLocalPlaceCue(prompt);
+  const placeCue = extractLocalPlaceCue(normPrompt);
 
   const needsWeather =
     targetCities.length > 0 &&
     /天气|气温|下雨|带伞|穿衣|降雨|预报|旅行|行程|旅游|出行|出差|游玩|攻略|周末|安排|打卡|气候|暖和|冷|热|避寒|避暑|过冬|度假|还是|对比|weather|forecast/i.test(
-      prompt,
+      normPrompt,
     );
-  const hasCommercialPlacesKey = Boolean(
-    params.credentials?.amapKey?.trim() ||
-      process.env.AMAP_WEB_KEY?.trim() ||
-      params.credentials?.dianpingProxyUrl?.trim() ||
+  const hasAmapKey = Boolean(
+    params.credentials?.amapKey?.trim() || process.env.AMAP_WEB_KEY?.trim(),
+  );
+  const hasDianpingProxy = Boolean(
+    params.credentials?.dianpingProxyUrl?.trim() ||
       process.env.DIANPING_PROXY_URL?.trim(),
   );
-  const needsLocalRankingWebSearch = Boolean(
+  const hasCommercialPlacesKey = hasAmapKey || hasDianpingProxy;
+  const canUseAmapForCity = Boolean(
+    city && (hasDianpingProxy || (hasAmapKey && isMainlandChinaCity(city))),
+  );
+  const hasArkKey = Boolean(params.apiKey || process.env.ARK_API_KEY);
+  const runHybridLocalRankingLane = Boolean(
     placeCue.isLocalRanking &&
-      params.provider === "ark" &&
-      (params.apiKey || process.env.ARK_API_KEY),
+      (canUseAmapForCity || (params.provider === "ark" && hasArkKey)),
   );
   const needsPlaces =
     Boolean(city) &&
-    !needsLocalRankingWebSearch &&
+    !runHybridLocalRankingLane &&
     (Boolean(placeCue.keyword) ||
       (hasCommercialPlacesKey &&
-        /旅行|行程|旅游|探店|打卡|路线|周边|附近|鼓浪屿/i.test(prompt)) ||
-      /地图|导航|路线|探店|附近/i.test(prompt));
+        /旅行|行程|旅游|探店|打卡|路线|周边|附近|鼓浪屿/i.test(normPrompt)) ||
+      /地图|导航|路线|探店|附近/i.test(normPrompt));
   const placesKeyword = placeCue.keyword ?? "景点";
 
   let fxCur: string | null = null;
-  if (/东京|京都|大阪|日本|日元|JPY/i.test(prompt)) fxCur = "JPY";
-  else if (/台北|台湾|台币|TWD/i.test(prompt)) fxCur = "TWD";
-  else if (/香港|港币|HKD/i.test(prompt)) fxCur = "HKD";
-  else if (/新加坡|新币|SGD/i.test(prompt)) fxCur = "SGD";
-  else if (/首尔|韩国|韩元|KRW/i.test(prompt)) fxCur = "KRW";
-  else if (/美国|美元|USD|汇率/i.test(prompt)) fxCur = "USD";
+  if (/东京|京都|大阪|日本|日元|JPY/i.test(normPrompt)) fxCur = "JPY";
+  else if (/台北|台湾|台币|TWD/i.test(normPrompt)) fxCur = "TWD";
+  else if (/香港|港币|HKD/i.test(normPrompt)) fxCur = "HKD";
+  else if (/新加坡|新币|SGD/i.test(normPrompt)) fxCur = "SGD";
+  else if (/首尔|韩国|韩元|KRW/i.test(normPrompt)) fxCur = "KRW";
+  else if (/美国|美元|USD|汇率/i.test(normPrompt)) fxCur = "USD";
   const needsFx =
-    Boolean(fxCur) && /预算|汇率|费用|价格|花销|元|JPY|USD|TWD|budget/i.test(prompt);
+    Boolean(fxCur) &&
+    /预算|汇率|费用|价格|花销|元|JPY|USD|TWD|budget/i.test(normPrompt);
 
-  const wantsImages = promptWantsWebImages(prompt);
+  const wantsImages = promptWantsWebImages(normPrompt);
 
   const traces: LiveDataSourceTrace[] = [];
   const sections: string[] = [];
@@ -135,77 +148,215 @@ export async function buildSharedFactAnchor(params: {
     },
   ];
   let webImages: WebImageResult[] = [];
+  const amapMerchantImages: WebImageResult[] = [];
   let imageTrace: LiveDataSourceTrace | null = null;
   const fetchedWeatherCities = new Set<string>();
   let imageLanePromise: Promise<void> | null = null;
   let localRankingLanePromise: Promise<void> | null = null;
 
-  if (params.provider === "ark" || !params.fetchImpl) {
+  if (params.provider === "ark" || !params.fetchImpl || canUseAmapForCity) {
     const factApiTasks: Array<Promise<void>> = [];
 
-    // Lane C: Parallel live local-POI / dining ranking web search at t=0 (e.g., "中关村附近评分最好的日料店")
-    if (needsLocalRankingWebSearch) {
+    // Lane C: Hybrid Local POI & Dining Ranking Lane
+    // Priority 1 (China Mainland + AMAP_WEB_KEY / Dianping): Fast ~250ms AMap POI 2.0 `place/around`
+    //            for 100% real venues, exact meters, coords, opening hours & merchant photos,
+    //            optionally enriched with signature-dish web_search anchored strictly to those real shops.
+    // Priority 2 (No AMap key / Overseas / AMap empty): Volcano Ark Beijing native `web_search`.
+    if (runHybridLocalRankingLane) {
       const locationStr = [city, placeCue.district]
         .filter((s, idx, arr) => Boolean(s) && arr.indexOf(s) === idx)
         .join("");
-      const targetTopic = `${locationStr}${placeCue.keyword ?? ""}` || prompt.slice(0, 28);
+      const targetTopic =
+        `${locationStr}${placeCue.keyword ?? ""}` || normPrompt.slice(0, 28);
+
       localRankingLanePromise = (async () => {
-        const wsStart = Date.now();
-        try {
-          const ws = await callArkResponsesWebSearch({
-            input: `${targetTopic}评分最高Top4，每行1家严格按「1. 店名｜评分｜人均｜招牌菜｜地址/营业提示」输出，220字内。`,
-            systemInstructions:
-              "你是本地生活与美食探店检索员。务必先用 web_search 查询点评/携程/高德真实口碑，直接按要求输出 4 行真实高分门店，严禁编造。",
-            apiKey: params.apiKey,
-            baseUrl: params.baseUrl,
-            maxOutputTokens: 340,
-            timeoutMs: 11_000,
-            fetchImpl: params.fetchImpl,
-          });
-          if (ws.text.trim()) {
-            const rawLines = ws.text
-              .split(/\r?\n|(?=\s*\d+[.、]\s+)/)
-              .map((l) => l.replace(/\*\*/g, "").trim())
-              .filter((l) => /^\d+[.、]/.test(l))
-              .slice(0, 4);
-            const compact = ws.text.replace(/\s+/g, " ").trim().slice(0, 680);
-            sections.push(
-              `- 【真实探店榜单 · 火山方舟联网检索】检索「${targetTopic}」（基准 ${today.displayZh}）：${compact}`,
-            );
-            if (rawLines.length >= 2) {
-              rawLines.forEach((line, idx) => {
-                const cleanLine = line.replace(/^\d+[.、]\s*/, "").trim();
+        let lockedByCommercialPoi = false;
+
+        if (canUseAmapForCity && city && placeCue.keyword) {
+          const poiStart = Date.now();
+          try {
+            const res = await fetchLivePlaces({
+              query: placeCue.keyword,
+              city,
+              district: placeCue.district ?? undefined,
+              limit: 5,
+              credentials: params.credentials,
+              fetchImpl: params.fetchImpl,
+            });
+            if (res.provider !== "osm" && res.places.length > 0) {
+              lockedByCommercialPoi = true;
+              const topPlaces = res.places.slice(0, 4);
+              const lines = topPlaces.map((p, idx) => {
+                const dist =
+                  p.distanceM !== undefined
+                    ? p.distanceM >= 1000
+                      ? `${(p.distanceM / 1000).toFixed(1)}km`
+                      : `${p.distanceM}m`
+                    : "";
+                const meta = [
+                  p.rating,
+                  p.cost,
+                  dist ? `距${placeCue.district ?? city}${dist}` : "",
+                  p.openTime ? `营业${p.openTime}` : "",
+                  p.address,
+                  `lat:${p.lat.toFixed(4)},lng:${p.lng.toFixed(4)}`,
+                ]
+                  .filter(Boolean)
+                  .join("｜");
+                return `${idx + 1}. ${p.name}｜${meta}`;
+              });
+
+              sections.push(
+                `- 【真实在营门店 · ${res.providerLabel}】检索「${targetTopic}」（基准 ${today.displayZh}）：${lines.join(" ； ")}`,
+              );
+              topPlaces.forEach((p, idx) => {
+                const dist =
+                  p.distanceM !== undefined
+                    ? p.distanceM >= 1000
+                      ? `${(p.distanceM / 1000).toFixed(1)}km`
+                      : `${p.distanceM}m`
+                    : "";
+                const summary = [
+                  p.name,
+                  p.rating,
+                  p.cost,
+                  dist,
+                  p.openTime ? `营业 ${p.openTime}` : "",
+                  p.address,
+                ]
+                  .filter(Boolean)
+                  .join("｜");
                 apiFacts.push({
                   key: `live_local_top_${idx + 1}`,
                   label: `${targetTopic} Top${idx + 1}`,
-                  value: cleanLine.slice(0, 120),
+                  value: summary.slice(0, 140),
                   source: "live_api",
                 });
+                if (p.photoUrl) {
+                  amapMerchantImages.push({
+                    id: `amap-photo-${p.id}`,
+                    title: p.name,
+                    imageUrl: p.photoUrl,
+                    sourceLabel: res.providerLabel,
+                    caption: [p.rating, p.cost, dist].filter(Boolean).join(" · "),
+                  });
+                }
               });
-            } else {
-              apiFacts.push({
-                key: "live_local_ranking",
-                label: `${targetTopic}实测口碑榜`,
-                value: compact.slice(0, 180),
-                source: "live_api",
+
+              traces.push({
+                kind: "places",
+                provider: res.provider,
+                providerLabel: res.providerLabel,
+                query: targetTopic,
+                latencyMs: Date.now() - poiStart,
+                summary: `命中 ${topPlaces.length} 家真实在营门店（如 ${topPlaces[0].name}）`,
+                ok: true,
+              });
+
+              // Optional soft enrichment: ask web_search ONLY for signature dishes/highlights
+              // of these exact AMap shops so we never invent non-existent venues
+              if (params.provider === "ark" && hasArkKey) {
+                const enrichStart = Date.now();
+                const shopNames = topPlaces.map((p) => p.name).join("、");
+                try {
+                  const ws = await callArkResponsesWebSearch({
+                    input: `针对${locationStr}这${topPlaces.length}家真实门店「${shopNames}」，每家仅用1句话补充招牌菜与真实点评口碑亮点（严禁替换或新增其他店名），160字内。`,
+                    systemInstructions:
+                      "你是美食点评补全员。仅针对用户给出的真实店名查询招牌菜与口碑亮点，禁止编造新店名。",
+                    apiKey: params.apiKey,
+                    baseUrl: params.baseUrl,
+                    maxOutputTokens: 240,
+                    timeoutMs: 6500,
+                    fetchImpl: params.fetchImpl,
+                  });
+                  if (ws.text.trim()) {
+                    const compact = ws.text.replace(/\s+/g, " ").trim().slice(0, 420);
+                    sections.push(
+                      `- 【招牌菜与口碑补全 · 火山方舟联网检索】针对高德锁定门店补充：${compact}`,
+                    );
+                    traces.push({
+                      kind: "places",
+                      provider: "ark_web_search",
+                      providerLabel: "火山方舟点评招牌菜补全",
+                      query: shopNames.slice(0, 32),
+                      latencyMs: Date.now() - enrichStart,
+                      summary: compact.slice(0, 64),
+                      ok: true,
+                    });
+                  }
+                } catch {
+                  // Non-blocking: AMap already locked complete verified venues!
+                }
+              }
+            }
+          } catch (err) {
+            console.warn(
+              `[AUI][fact-anchor] AMap/commercial POI failed for "${targetTopic}", falling back to web_search: ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            );
+          }
+        }
+
+        // Fallback (or primary when no AMap key / overseas): Volcano Ark native web_search
+        if (!lockedByCommercialPoi && params.provider === "ark" && hasArkKey) {
+          const wsStart = Date.now();
+          try {
+            const ws = await callArkResponsesWebSearch({
+              input: `${targetTopic}评分最高Top4，每行1家严格按「1. 店名｜评分｜人均｜招牌菜｜地址/营业提示」输出，220字内。`,
+              systemInstructions:
+                "你是本地生活与美食探店检索员。务必先用 web_search 查询点评/携程/高德真实口碑，直接按要求输出 4 行真实高分门店，严禁编造。",
+              apiKey: params.apiKey,
+              baseUrl: params.baseUrl,
+              maxOutputTokens: 340,
+              timeoutMs: 11_000,
+              fetchImpl: params.fetchImpl,
+            });
+            if (ws.text.trim()) {
+              const rawLines = ws.text
+                .split(/\r?\n|(?=\s*\d+[.、]\s+)/)
+                .map((l) => l.replace(/\*\*/g, "").trim())
+                .filter((l) => /^\d+[.、]/.test(l))
+                .slice(0, 4);
+              const compact = ws.text.replace(/\s+/g, " ").trim().slice(0, 680);
+              sections.push(
+                `- 【真实探店榜单 · 火山方舟联网检索】检索「${targetTopic}」（基准 ${today.displayZh}）：${compact}`,
+              );
+              if (rawLines.length >= 2) {
+                rawLines.forEach((line, idx) => {
+                  const cleanLine = line.replace(/^\d+[.、]\s*/, "").trim();
+                  apiFacts.push({
+                    key: `live_local_top_${idx + 1}`,
+                    label: `${targetTopic} Top${idx + 1}`,
+                    value: cleanLine.slice(0, 120),
+                    source: "live_api",
+                  });
+                });
+              } else {
+                apiFacts.push({
+                  key: "live_local_ranking",
+                  label: `${targetTopic}实测口碑榜`,
+                  value: compact.slice(0, 180),
+                  source: "live_api",
+                });
+              }
+              traces.push({
+                kind: "places",
+                provider: "ark_web_search",
+                providerLabel: "火山方舟联网探店榜单",
+                query: targetTopic,
+                latencyMs: Date.now() - wsStart,
+                summary: (rawLines[0] || compact).slice(0, 64),
+                ok: true,
               });
             }
-            traces.push({
-              kind: "places",
-              provider: "ark_web_search",
-              providerLabel: "火山方舟联网探店榜单",
-              query: targetTopic,
-              latencyMs: Date.now() - wsStart,
-              summary: (rawLines[0] || compact).slice(0, 64),
-              ok: true,
-            });
+          } catch (err) {
+            console.warn(
+              `[AUI][fact-anchor] Ark local ranking web_search failed for "${targetTopic}": ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            );
           }
-        } catch (err) {
-          console.warn(
-            `[AUI][fact-anchor] Ark local ranking web_search failed for "${targetTopic}": ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
         }
       })();
     }
@@ -285,6 +436,7 @@ export async function buildSharedFactAnchor(params: {
             const res = await fetchLivePlaces({
               query: placesKeyword,
               city,
+              district: placeCue.district ?? undefined,
               limit: 5,
               credentials: params.credentials,
               fetchImpl: params.fetchImpl,
@@ -295,15 +447,28 @@ export async function buildSharedFactAnchor(params: {
                   (p, i) =>
                     `${i + 1}.${p.name}(${p.category}, lat:${p.lat}, lng:${p.lng}${
                       p.rating ? `, ${p.rating}` : ""
-                    }${p.cost ? `, ${p.cost}` : ""})`,
+                    }${p.cost ? `, ${p.cost}` : ""}${p.openTime ? `, 营业${p.openTime}` : ""})`,
                 )
                 .join("；");
+              for (const p of res.places.slice(0, 4)) {
+                if (p.photoUrl) {
+                  amapMerchantImages.push({
+                    id: `amap-photo-${p.id}`,
+                    title: p.name,
+                    imageUrl: p.photoUrl,
+                    sourceLabel: res.providerLabel,
+                    caption: [p.rating, p.cost].filter(Boolean).join(" · "),
+                  });
+                }
+              }
               sections.push(
-                `- 【真实地点/商户 · ${res.providerLabel}】关键词「${city} ${placesKeyword}」返回 ${res.places.length} 条真实结果：${listStr}`,
+                `- 【真实地点/商户 · ${res.providerLabel}】关键词「${city} ${
+                  placeCue.district ? `${placeCue.district} ` : ""
+                }${placesKeyword}」返回 ${res.places.length} 条真实结果：${listStr}`,
               );
               apiFacts.push({
                 key: "live_places_top",
-                label: `${city}${placesKeyword}实测点位`,
+                label: `${city}${placeCue.district ?? ""}${placesKeyword}实测点位`,
                 value: res.places
                   .slice(0, 4)
                   .map((p) => p.name)
@@ -314,7 +479,7 @@ export async function buildSharedFactAnchor(params: {
                 kind: "places",
                 provider: res.provider,
                 providerLabel: res.providerLabel,
-                query: `${city} ${placesKeyword}`,
+                query: `${city} ${placeCue.district ?? ""} ${placesKeyword}`.replace(/\s+/g, " ").trim(),
                 latencyMs: Date.now() - s,
                 summary: `命中 ${res.places.length} 个真实点位（如 ${res.places[0].name}）`,
                 ok: true,
@@ -566,6 +731,17 @@ export async function buildSharedFactAnchor(params: {
     canonicalFacts.push(f);
   }
 
+  // Prefer official AMap merchant photos ahead of generic Baidu fallback photos
+  const mergedImages: WebImageResult[] = [];
+  const seenImgUrls = new Set<string>();
+  for (const img of [...amapMerchantImages, ...webImages]) {
+    const key = img.imageUrl.trim().toLowerCase();
+    if (!key || seenImgUrls.has(key)) continue;
+    seenImgUrls.add(key);
+    mergedImages.push(img);
+    if (mergedImages.length >= 4) break;
+  }
+
   return {
     asOfDate: today.displayZh,
     isoDate: today.isoDate,
@@ -574,7 +750,7 @@ export async function buildSharedFactAnchor(params: {
     canonicalFacts,
     liveGroundingSnippet,
     liveDataSources: traces,
-    webImages,
+    webImages: mergedImages,
     generatedAt: new Date().toISOString(),
     latencyMs: Math.max(1, Date.now() - startedAt),
     provider: params.provider,

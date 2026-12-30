@@ -4,6 +4,7 @@ import type {
   WebImageResult,
 } from "./types";
 import { TtlDedupeCache } from "./ttl-cache";
+import { normalizeCommonTradToSimp } from "./city-detect";
 import type { WidgetPlanResult } from "@/lib/schemas/widgets";
 import type { DataTrackPayload } from "@/lib/schemas/runtime";
 
@@ -429,16 +430,16 @@ async function fetchSerperImages(
  * Cleans verbose Chinese user prompts into crisp visual image search terms.
  */
 export function extractImageSearchQuery(raw: string): string {
-  const cleaned = raw
+  const cleaned = normalizeCommonTradToSimp(raw)
     .replace(
-      /(我要|我想|帮我|请问|请给|给我|准备|但不确定|需要|怎么|如何|推荐|攻略|方案|界面|对比|分析|计划|一下|多少|几天|预算|左右|元|块|人民币|参考图集|实景参考|的|了|吗|呢)/g,
+      /(我要|我想|帮我|请问|请给|给我|准备|但不确定|需要|怎么|如何|推荐|攻略|方案|界面|对比|分析|计划|一下|多少|几天|预算|左右|元|块|人民币|参考图集|实景参考|附近|周边|旁边|一带|评分最高|评分最好|最好|最高|好吃|好玩|必吃|哪家|的|了|吗|呢)/g,
       " ",
     )
     .replace(/[，。！？、；：（）()【】\[\]""''<>《》\n\r\t·]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   const tokens = cleaned.split(" ").filter((t) => t.length >= 2).slice(0, 4);
-  return tokens.join(" ") || raw.trim().slice(0, 24);
+  return tokens.join(" ") || normalizeCommonTradToSimp(raw).trim().slice(0, 24);
 }
 
 /**
