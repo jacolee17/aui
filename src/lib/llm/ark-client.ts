@@ -216,7 +216,14 @@ export async function callArkStructured<T>(
   const sleepBackoff = (ms: number) =>
     new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-  async function sendChat(userContent: string): Promise<{
+  async function sendChat(
+    userContent: string,
+    retryOverrides?: {
+      thinkingMode?: "enabled" | "disabled" | "auto";
+      reasoningEffort?: "minimal" | "low" | "medium" | "high";
+      temperature?: number;
+    },
+  ): Promise<{
     rawText: string;
     reasoningContent?: string;
     finishReason?: string;
@@ -230,10 +237,11 @@ export async function callArkStructured<T>(
         model: request.config.model,
         system: request.prompt.system,
         user: userContent,
-        temperature,
+        temperature: retryOverrides?.temperature ?? temperature,
         maxTokens: request.maxTokens,
-        thinkingMode: request.config.thinkingMode,
-        reasoningEffort: request.config.reasoningEffort,
+        thinkingMode: retryOverrides?.thinkingMode ?? request.config.thinkingMode,
+        reasoningEffort:
+          retryOverrides?.reasoningEffort ?? request.config.reasoningEffort,
         useThinkingParams,
         responseFormatMode,
         schemaName: strictFormat?.name ?? request.schemaName,
@@ -412,11 +420,20 @@ export async function callArkStructured<T>(
 
   if (!validation.ok) {
     repairedByRetry = true;
+    const isArrayDegeneration =
+      (validation.reason.match(/expected object, received (?:number|string)/g)
+        ?.length ?? 0) >= 2;
     const truncatedHint =
       firstAttempt.finishReason === "length"
         ? "\n注意：上一次输出因超过 token 上限被中途截断（finish_reason=length），请务必精简代码长度，避免大段注释与冗余重复元素。"
         : "";
-    const repairUserPrompt = `${request.prompt.user}
+    const repairUserPrompt = isArrayDegeneration
+      ? `${request.prompt.user}
+
+---
+注意：你上一次输出退化成了数字/字符串占位数组（${validation.reason.slice(0, 260)}）。
+请完全重新生成合法 JSON：**state、widgets、layout.sections、decisions、acq 等数组中的每一项都必须是完整 JSON 对象 \`{...}\`，严禁输出 \`[1,2,3]\` 等数字或字符串占位**！直接输出完整合法 JSON 对象。`
+      : `${request.prompt.user}
 
 ---
 你上一次的 JSON 输出未通过校验：
@@ -429,7 +446,19 @@ ${lastRawText.slice(0, 4000)}
 
 请仅修复上述问题，并严格重新输出一个合法的 JSON 对象（不要输出额外解释）。`;
 
-    firstAttempt = await sendChat(repairUserPrompt);
+    firstAttempt = await sendChat(
+      repairUserPrompt,
+      isArrayDegeneration
+        ? {
+            thinkingMode:
+              request.config.thinkingMode === "disabled"
+                ? "enabled"
+                : request.config.thinkingMode,
+            reasoningEffort: "minimal",
+            temperature: Math.min(0.45, temperature + 0.15),
+          }
+        : undefined,
+    );
     lastRawText = firstAttempt.rawText;
     if (firstAttempt.reasoningContent) {
       lastReasoning = firstAttempt.reasoningContent;

@@ -50,6 +50,10 @@ import {
 import { InteractiveMap2D } from "@/components/studio/InteractiveMap2D";
 import { CustomSlotSandbox } from "@/components/studio/CustomSlotSandbox";
 import {
+  AppleComparisonCardGrid,
+  AppleComparisonTable,
+} from "@/components/studio/AppleComparisonViews";
+import {
   fetchClientFx,
   fetchClientImages,
   fetchClientImagesBatch,
@@ -1699,119 +1703,21 @@ export function LiveUiRenderer({
         });
         const highlightCol = typeof data.highlightCol === "number" ? data.highlightCol : -1;
         return (
-          <div className="flex flex-col">
-            {renderReactiveMetaStrip(reactiveMeta)}
-            {rows.length === 0 && reactiveMeta?.emptyByFilter ? (
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--surface-canvas)] px-3 py-4 text-[12px] text-[var(--ink-secondary)]"
-              >
-                <span>当前筛选条件下暂无匹配项</span>
-                <button
-                  type="button"
-                  onClick={() => clearFilterKeys(reactiveMeta.filterStateKeys)}
-                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-white"
-                  style={{ backgroundColor: accent }}
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  清除筛选 · 显示全部
-                </button>
-              </div>
-            ) : (
-              <div className="overflow-x-auto rounded-lg border border-[var(--border-hairline)]">
-                <table className="w-full border-collapse text-left text-[11.5px]">
-                  <thead>
-                    <tr className="bg-[var(--surface-muted)]">
-                      {columns.map((col, idx) => (
-                        <th
-                          key={`${col}-${idx}`}
-                          className="whitespace-nowrap border-b border-[var(--border-hairline)] px-2.5 py-1.5 font-semibold text-[var(--ink-primary)]"
-                          style={
-                            idx === highlightCol
-                              ? { backgroundColor: accentSoft, color: accent }
-                              : undefined
-                          }
-                        >
-                          {col}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border-hairline)]">
-                    {rows.map((row, rIdx) => {
-                      const isRowFocused = matchesFocusedEntity(
-                        focusedEntity?.name,
-                        [row.dimension, ...row.values],
-                      );
-                      return (
-                        <tr
-                          key={`${row.dimension}-${rIdx}`}
-                          id={`live-table-row-${widget.id}-${rIdx}`}
-                          role="button"
-                          tabIndex={0}
-                          aria-pressed={isRowFocused}
-                          data-focused-entity={isRowFocused ? "true" : undefined}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleFocusedEntity(row.dimension, widget.id);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              toggleFocusedEntity(row.dimension, widget.id);
-                            }
-                          }}
-                          className={`cursor-pointer transition-colors ${
-                            isRowFocused
-                              ? ""
-                              : isDarkSurface
-                                ? "bg-transparent hover:bg-white/[0.04]"
-                                : "bg-white hover:bg-[var(--surface-canvas)]"
-                          }`}
-                          style={
-                            isRowFocused
-                              ? {
-                                  backgroundColor: isDarkSurface
-                                    ? accentSoft
-                                    : `${accentSoft}b3`,
-                                  boxShadow: `inset 3px 0 0 0 ${accent}`,
-                                }
-                              : undefined
-                          }
-                        >
-                          <td className="min-w-[112px] max-w-[172px] px-2.5 py-2 leading-snug font-medium text-[var(--ink-primary)]">
-                            <span className="inline-flex items-start gap-1.5">
-                              {isRowFocused ? (
-                                <span
-                                  className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
-                                  style={{ backgroundColor: accent }}
-                                />
-                              ) : null}
-                              <span>{row.dimension}</span>
-                            </span>
-                          </td>
-                          {row.values.map((val, vIdx) => (
-                            <td
-                              key={`${rIdx}-${vIdx}`}
-                              className="min-w-[64px] px-2.5 py-2 leading-snug text-[var(--ink-primary)]"
-                              style={
-                                !isRowFocused && vIdx + 1 === highlightCol
-                                  ? { backgroundColor: `${accentSoft}80`, fontWeight: 500 }
-                                  : undefined
-                              }
-                            >
-                              {val}
-                            </td>
-                          ))}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
+          <AppleComparisonTable
+            widgetId={widget.id}
+            columns={columns}
+            rows={rows}
+            highlightCol={highlightCol}
+            accent={accent}
+            accentSoft={accentSoft}
+            isDarkSurface={isDarkSurface}
+            isCompactViewport={device === "mobile" || isOpticalHud}
+            focusedEntityName={focusedEntity?.name}
+            onToggleFocus={toggleFocusedEntity}
+            reactiveMeta={reactiveMeta}
+            renderReactiveMetaStrip={renderReactiveMetaStrip}
+            clearFilterKeys={clearFilterKeys}
+          />
         );
       }
 
@@ -2041,117 +1947,19 @@ export function LiveUiRenderer({
             .filter(Boolean),
         }));
         return (
-          <div className="flex flex-col">
-            {renderReactiveMetaStrip(reactiveMeta)}
-            {items.length === 0 && reactiveMeta?.emptyByFilter ? (
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--surface-canvas)] px-3 py-4 text-[12px] text-[var(--ink-secondary)]"
-              >
-                <span>当前筛选条件下暂无匹配卡片</span>
-                <button
-                  type="button"
-                  onClick={() => clearFilterKeys(reactiveMeta.filterStateKeys)}
-                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-white"
-                  style={{ backgroundColor: accent }}
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  清除筛选 · 显示全部
-                </button>
-              </div>
-            ) : (
-              <div className={`grid gap-2.5 ${device === "mobile" || isOpticalHud ? "grid-cols-1" : "grid-cols-2"}`}>
-                {items.map((it, idx) => {
-                  const isCardFocused = matchesFocusedEntity(
-                    focusedEntity?.name,
-                    [it.title, it.subtitle],
-                  );
-                  return (
-                    <div
-                      key={`${it.title}-${idx}`}
-                      id={`live-card-${widget.id}-${idx}`}
-                      role="button"
-                      tabIndex={0}
-                      aria-pressed={isCardFocused}
-                      data-focused-entity={isCardFocused ? "true" : undefined}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleFocusedEntity(it.title, widget.id);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          toggleFocusedEntity(it.title, widget.id);
-                        }
-                      }}
-                      className="cursor-pointer rounded-xl border bg-[var(--surface-canvas)] p-3 text-left transition-all hover:border-[var(--border-strong)]"
-                      style={{
-                        borderColor: isCardFocused
-                          ? accent
-                          : "var(--border-hairline)",
-                        boxShadow: isCardFocused
-                          ? `0 0 0 1.5px ${accent}`
-                          : undefined,
-                        backgroundColor: isCardFocused
-                          ? isDarkSurface
-                            ? accentSoft
-                            : `${accentSoft}66`
-                          : undefined,
-                      }}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--ink-primary)]">
-                            {isCardFocused ? (
-                              <span
-                                className="h-1.5 w-1.5 shrink-0 rounded-full"
-                                style={{ backgroundColor: accent }}
-                              />
-                            ) : null}
-                            <span className="truncate">{it.title}</span>
-                          </div>
-                          <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                            {it.subtitle}
-                          </div>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          {isCardFocused ? (
-                            <span
-                              className="rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold"
-                              style={{ backgroundColor: accentSoft, color: accent }}
-                            >
-                              已聚焦
-                            </span>
-                          ) : null}
-                          {it.badge ? (
-                            <span
-                              className="rounded-md px-1.5 py-0.5 text-[10px] font-medium"
-                              style={{ backgroundColor: accentSoft, color: accent }}
-                            >
-                              {it.badge}
-                            </span>
-                          ) : null}
-                        </div>
-                      </div>
-                      {it.tags.length > 0 ? (
-                        <div className="mt-2 flex flex-wrap gap-1">
-                          {it.tags.map((t, tIdx) => (
-                            <span
-                              key={`${t}-${tIdx}`}
-                              className="rounded-md bg-white px-1.5 py-0.5 text-[10px] text-[var(--ink-secondary)]"
-                            >
-                              {t}
-                            </span>
-                          ))}
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+          <AppleComparisonCardGrid
+            widgetId={widget.id}
+            items={items}
+            accent={accent}
+            accentSoft={accentSoft}
+            isDarkSurface={isDarkSurface}
+            isCompactViewport={device === "mobile" || isOpticalHud}
+            focusedEntityName={focusedEntity?.name}
+            onToggleFocus={toggleFocusedEntity}
+            reactiveMeta={reactiveMeta}
+            renderReactiveMetaStrip={renderReactiveMetaStrip}
+            clearFilterKeys={clearFilterKeys}
+          />
         );
       }
 

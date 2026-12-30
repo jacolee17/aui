@@ -118,9 +118,9 @@ const WIDGET_DATA_SHAPE_MAP: Record<WidgetType, string> = {
   kpi_metric_row:
     '- `kpi_metric_row`: `{ "metrics": [{ "label": string, "value": string, "delta"?: string, "tone"?: "accent"|"positive"|"warning"|"neutral" }], "stateKey"?: string, "views"?: { "<optionVal>": { "metrics": [...] } } }`',
   comparison_table:
-    '- `comparison_table`: `{ "columns": string[], "highlightCol"?: number, "rows": [{ "dimension": string, "values": string[], "category"?: string }] }`',
+    '- `comparison_table`: `{ "columns": string[], "highlightCol"?: number, "rows": [{ "dimension": string, "values": string[], "category"?: string }], "stateKey"?: string, "views"?: { "<optionVal>": { "columns"?: string[], "rows": [...] } } }`（双对象 A vs B 优先 `columns:["维度","A","B"]`；数值用规范单位如 `10~17°C`/`20%`/`4.9分`/`¥250` 以触发区间条与对比条）',
   item_card_grid:
-    '- `item_card_grid`: `{ "items": [{ "title": string, "subtitle": string, "badge"?: string, "tags"?: string[], "category"?: string }] }`',
+    '- `item_card_grid`: `{ "items": [{ "title": string, "subtitle": string, "badge"?: string, "tags"?: string[], "category"?: string }], "stateKey"?: string, "views"?: { "<optionVal>": { "items": [...] } } }`（若受日期/档位切换控制务必按选项拆入 `views`，每视图仅保留当前档位对比对象，勿把多档位卡片混堆）',
   timeline_schedule:
     '- `timeline_schedule`: `{ "items": [{ "time": string, "title": string, "location"?: string, "duration"?: string, "note"?: string }], "stateKey"?: string, "days"?: { "<tabId>": Item[] } }`',
   key_value_details:

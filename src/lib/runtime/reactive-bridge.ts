@@ -352,17 +352,77 @@ function detectTableColumnIndices(columns: unknown): {
   return { ratingCol, priceCol, distCol };
 }
 
+const FILTER_SYNONYM_GROUPS: readonly (readonly string[])[] = [
+  ["1/1", "01/01", "1-1", "01-01", "1月1日", "1月1号", "元旦", "新年"],
+  ["今日", "今天", "当日", "实况", "当前", "实时", "today", "now"],
+  ["明日", "明天", "次日", "tomorrow"],
+  ["后日", "后天"],
+  ["周末", "周六", "周日", "双休", "weekend"],
+  ["工作日", "平日", "weekday"],
+  ["室内", "馆内", "indoor"],
+  ["户外", "室外", "outdoor"],
+];
+
+/**
+ * Expands a filter/toggle token into equivalent date/temporal/mode synonyms
+ * (e.g. `"1/1"` <-> `"元旦"` / `"1月1日"`, `"今日"` <-> `"实况"` / `"今天"`),
+ * plus dynamic M/D <-> M月D日 normalization.
+ */
+export function expandFilterTokenSynonyms(tokenLower: string): string[] {
+  const clean = tokenLower.trim().toLowerCase();
+  if (!clean) return [];
+  const out = new Set<string>([clean]);
+
+  for (const group of FILTER_SYNONYM_GROUPS) {
+    if (group.some((alias) => clean === alias || (clean.length >= 2 && clean.includes(alias)))) {
+      for (const alias of group) out.add(alias);
+    }
+  }
+
+  // Dynamic M/D or M-D or M月D日/号 equivalence (e.g. 12/30 <-> 12月30日)
+  const mdMatch =
+    clean.match(/^0?(\d{1,2})[/-]0?(\d{1,2})$/) ??
+    clean.match(/^0?(\d{1,2})月0?(\d{1,2})[日号]?$/);
+  if (mdMatch) {
+    const m = Number(mdMatch[1]);
+    const d = Number(mdMatch[2]);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      const mm = String(m).padStart(2, "0");
+      const dd = String(d).padStart(2, "0");
+      out.add(`${m}/${d}`);
+      out.add(`${mm}/${dd}`);
+      out.add(`${m}-${d}`);
+      out.add(`${mm}-${dd}`);
+      out.add(`${m}月${d}日`);
+      out.add(`${m}月${d}号`);
+    }
+  }
+
+  return Array.from(out);
+}
+
+function tokenMatchesText(haystackLower: string, synonyms: readonly string[]): boolean {
+  return synonyms.some(
+    (syn) => syn.length >= 2 && haystackLower.includes(syn),
+  );
+}
+
 function itemMatchesFilterToken(
   item: Record<string, unknown>,
   tokenLower: string,
 ): { hasMeta: boolean; matched: boolean; textMatched: boolean } {
+  const synonyms = expandFilterTokenSynonyms(tokenLower);
   let hasMeta = false;
   for (const key of FILTER_META_KEYS) {
     const v = item[key];
     if (typeof v === "string" && v.trim()) {
       hasMeta = true;
       const vl = v.trim().toLowerCase();
-      if (vl === tokenLower || vl.includes(tokenLower) || tokenLower.includes(vl)) {
+      if (
+        synonyms.some(
+          (syn) => vl === syn || vl.includes(syn) || (vl.length >= 2 && syn.includes(vl)),
+        )
+      ) {
         return { hasMeta: true, matched: true, textMatched: true };
       }
     }
@@ -374,9 +434,10 @@ function itemMatchesFilterToken(
     if (tagStrings.length > 0) {
       hasMeta = true;
       if (
-        tagStrings.some(
-          (ts) =>
-            ts === tokenLower || ts.includes(tokenLower) || tokenLower.includes(ts),
+        tagStrings.some((ts) =>
+          synonyms.some(
+            (syn) => ts === syn || ts.includes(syn) || (ts.length >= 2 && syn.includes(ts)),
+          ),
         )
       ) {
         return { hasMeta: true, matched: true, textMatched: true };
@@ -384,10 +445,9 @@ function itemMatchesFilterToken(
     }
   }
 
-  // Fallback full-item text match (e.g. "居酒屋", "寿司", "Omakase", "海西")
+  // Fallback full-item text match (e.g. "1/1" -> "元旦", "今日" -> "实况", "居酒屋", "Omakase")
   const combinedLower = collectItemText(item).toLowerCase();
-  const textMatched =
-    tokenLower.length >= 2 && combinedLower.includes(tokenLower);
+  const textMatched = tokenMatchesText(combinedLower, synonyms);
   return { hasMeta, matched: false, textMatched };
 }
 
@@ -432,6 +492,31 @@ export function matchesFocusedEntity(
 }
 
 /**
+ * Apple HIG Single-Selection Focus Matcher for collections/tables:
+ * If ANY peer item in the same widget has an exact normalized title match for `focusedEntity`
+ * (e.g. "厦门" vs "厦门实况"), ONLY exact-matching items highlight — preventing false double-selection
+ * while keeping fuzzy substring matching intact for cross-widget highlighting (e.g. table -> map pin).
+ */
+export function matchesFocusedEntityInCollection(
+  focusedEntity: string | null | undefined,
+  itemPrimaryTitle: string,
+  candidates: Array<string | undefined | null>,
+  peerPrimaryTitles: readonly string[],
+): boolean {
+  if (!focusedEntity) return false;
+  const targetNorm = normalizeEntityToken(focusedEntity);
+  if (targetNorm.length < 2) return false;
+
+  const hasExactPeer = peerPrimaryTitles.some(
+    (peer) => normalizeEntityToken(peer) === targetNorm,
+  );
+  if (hasExactPeer) {
+    return normalizeEntityToken(itemPrimaryTitle) === targetNorm;
+  }
+  return matchesFocusedEntity(focusedEntity, candidates);
+}
+
+/**
  * Resolves declarative cross-widget reactivity on display widgets:
  * 1. `views` / `byState` slice switching driven by `stateKey` or `widget.readsState[0]`.
  * 2. Numeric price/budget range filtering (e.g. "300元以下", "100-300元").
@@ -463,14 +548,18 @@ export function resolveReactiveWidgetData(
       "activeTab";
     const activeVal = String(state[stateKey] ?? "").trim();
     const activeLower = activeVal.toLowerCase();
+    const activeSyns = expandFilterTokenSynonyms(activeLower);
     let slice = activeVal ? viewsMap[activeVal] : undefined;
     if (!slice && activeVal) {
-      const matchedKey = Object.keys(viewsMap).find(
-        (k) =>
-          k.toLowerCase() === activeLower ||
-          k.toLowerCase().includes(activeLower) ||
-          activeLower.includes(k.toLowerCase()),
-      );
+      const matchedKey = Object.keys(viewsMap).find((k) => {
+        const kl = k.toLowerCase();
+        return (
+          kl === activeLower ||
+          kl.includes(activeLower) ||
+          activeLower.includes(kl) ||
+          activeSyns.some((syn) => kl === syn || kl.includes(syn) || (kl.length >= 2 && syn.includes(kl)))
+        );
+      });
       if (matchedKey) slice = viewsMap[matchedKey];
     }
     if (!slice) slice = Object.values(viewsMap)[0];
