@@ -15,16 +15,37 @@ export type PriorityTier = "P1" | "P2" | "P3";
 
 export interface WidgetPriorityMeta {
   widgetId: string;
+  componentType?: WidgetType;
   rank: number;
   tier: PriorityTier;
   score: number;
   reason: string;
+  /** True when hidden from the Live UI canvas by priority policy (P3, or non-P1 media_gallery) */
+  hiddenByPolicy?: boolean;
+  /** Human-readable explanation when hiddenByPolicy is true */
+  hiddenReason?: string;
   /** True when an interactive control is promoted to P1 because its writesState directly drives ≥1 P1 display widget */
   isP1ControlDriver?: boolean;
   /** IDs of P1 display widgets directly driven by this control */
   drivesP1WidgetIds?: string[];
   /** IDs of ALL non-header display widgets directly driven by this control (for HIG proximity & docking) */
   drivesWidgetIds?: string[];
+}
+
+/**
+ * Priority visibility policy shared by upstream pruning and Live UI rendering:
+ * - P3 widgets are never displayed on canvas.
+ * - Image widget (`media_gallery`) is ONLY displayed when classified as P1
+ *   (`priority === "primary" && emphasis === "hero"`). Non-P1 `media_gallery` is pruned/hidden.
+ */
+export function isWidgetHiddenByPriorityPolicy(
+  componentType: WidgetType | undefined,
+  tier: PriorityTier | undefined,
+): boolean {
+  if (!tier) return false;
+  if (tier === "P3") return true;
+  if (componentType === "media_gallery" && tier !== "P1") return true;
+  return false;
 }
 
 const SECTION_ROLE_ORDER: Record<
@@ -1066,12 +1087,26 @@ export function computeWidgetPriorityMap(
         Boolean(isP1ControlDriver),
       );
 
+      const hiddenByPolicy = isWidgetHiddenByPriorityPolicy(
+        w.componentType,
+        tier,
+      );
+      const hiddenReason =
+        w.componentType === "media_gallery" && tier !== "P1"
+          ? "图片控件非 P1 不展示"
+          : tier === "P3"
+            ? "P3 低优先级不展示"
+            : undefined;
+
       result[w.id] = {
         widgetId: w.id,
+        componentType: w.componentType,
         rank,
         tier,
         score,
         reason,
+        hiddenByPolicy: hiddenByPolicy || undefined,
+        hiddenReason,
         isP1ControlDriver: isP1ControlDriver || undefined,
         drivesP1WidgetIds:
           isP1ControlDriver && drivenP1Ids && drivenP1Ids.length > 0
@@ -1088,19 +1123,25 @@ export function computeWidgetPriorityMap(
 }
 
 /**
- * Filters out all P3 widgets from the Live UI canvas (showing only P1 & P2)
- * and automatically reflows surviving 12-col rows so removing a P3 sibling
+ * Filters out undisplayed widgets from the Live UI canvas:
+ * - all P3 widgets, AND
+ * - any `media_gallery` widget whose tier is not P1 (P2/P3 image galleries are omitted).
+ * Automatically reflows surviving 12-col rows so removing a hidden sibling
  * never leaves an awkward blank column gap.
  */
 export function filterVisiblePrioritySections(
   sections: LayoutPlanResult["sections"],
   priorityMap: Record<string, WidgetPriorityMeta>,
   isSingleColumn: boolean,
+  widgetTypeById?: ReadonlyMap<string, WidgetType>,
 ): {
   visibleSections: LayoutPlanResult["sections"];
   hiddenP3Count: number;
+  hiddenNonP1MediaCount: number;
+  hiddenPolicyCount: number;
 } {
   let hiddenP3Count = 0;
+  let hiddenNonP1MediaCount = 0;
   const visibleSections: LayoutPlanResult["sections"] = [];
 
   for (const sec of sections) {
@@ -1111,9 +1152,20 @@ export function filterVisiblePrioritySections(
 
     for (const row of rows) {
       const kept = row.filter((slot) => {
-        const isP3 = priorityMap[slot.widgetId]?.tier === "P3";
+        const meta = priorityMap[slot.widgetId];
+        const resolvedType =
+          meta?.componentType ?? widgetTypeById?.get(slot.widgetId);
+        const isP3 = meta?.tier === "P3";
+        const isNonP1Media =
+          resolvedType === "media_gallery" &&
+          meta != null &&
+          meta.tier !== "P1";
         if (isP3) {
           hiddenP3Count += 1;
+          return false;
+        }
+        if (isNonP1Media || meta?.hiddenByPolicy) {
+          hiddenNonP1MediaCount += 1;
           return false;
         }
         return true;
@@ -1153,12 +1205,22 @@ export function filterVisiblePrioritySections(
     }
   }
 
-  // Defensive safeguard: never return an empty canvas if every slot were somehow P3
+  // Defensive safeguard: never return an empty canvas if every slot were hidden
   if (visibleSections.length === 0 && sections.length > 0) {
-    return { visibleSections: sections, hiddenP3Count: 0 };
+    return {
+      visibleSections: sections,
+      hiddenP3Count: 0,
+      hiddenNonP1MediaCount: 0,
+      hiddenPolicyCount: 0,
+    };
   }
 
-  return { visibleSections, hiddenP3Count };
+  return {
+    visibleSections,
+    hiddenP3Count,
+    hiddenNonP1MediaCount,
+    hiddenPolicyCount: hiddenP3Count + hiddenNonP1MediaCount,
+  };
 }
 
 export interface PrunedP3WidgetSummary {
@@ -1317,9 +1379,19 @@ function buildPrunedWidgetPlan(
     reason: entry.reason,
   }));
 
-  const skipNote = `已前置跳过 ${prunedWidgets.length} 个 P3 控件（${prunedWidgets
+  const prunedMediaCount = prunedWidgets.filter(
+    (w) => w.componentType === "media_gallery",
+  ).length;
+  const prunedOtherCount = prunedWidgets.length - prunedMediaCount;
+  const skipCategory =
+    prunedMediaCount > 0 && prunedOtherCount > 0
+      ? "非展示控件（P3 / 非 P1 图片）"
+      : prunedMediaCount > 0
+        ? "非 P1 图片控件"
+        : "P3 控件";
+  const skipNote = `已前置跳过 ${prunedWidgets.length} 个${skipCategory}（${prunedWidgets
     .map((w) => w.title)
-    .join("、")}），不进入后续数据、润色与核验推理以节省时间。`;
+    .join("、")}），不进入后续数据、图搜、润色与核验推理以节省时间。`;
 
   const nextWidgetPlan: WidgetPlanResult = {
     ...widgetPlan,
@@ -1340,8 +1412,9 @@ function buildPrunedWidgetPlan(
 }
 
 /**
- * Stage-2-only upstream P3 pruning (used in `debug_staged` before Stage 3 Layout + Data Track + Route B run in parallel)
- * so guaranteed-P3 widgets never enter layout planning or Hop 2 inference.
+ * Stage-2-only upstream pruning (used in `debug_staged` before Stage 3 Layout + Data Track + Route B run in parallel)
+ * so guaranteed-P3 widgets and non-primary `media_gallery` widgets (which can never become P1)
+ * never enter layout planning or Hop 2 inference.
  */
 export function pruneP3WidgetPlanOnly(widgetPlan: WidgetPlanResult): {
   widgetPlan: WidgetPlanResult;
@@ -1360,6 +1433,16 @@ export function pruneP3WidgetPlanOnly(widgetPlan: WidgetPlanResult): {
     );
     if (classified.tier === "P3") {
       initialPruned.push({ widget: w, reason: classified.reason });
+    } else if (
+      w.componentType === "media_gallery" &&
+      w.priority !== "primary"
+    ) {
+      // Only a `primary` media_gallery placed in a `hero` slot can become P1;
+      // secondary/supporting media_gallery can never reach P1, so prune at Stage 2.
+      initialPruned.push({
+        widget: w,
+        reason: "图片控件非 P1（仅 primary+hero 主视觉图集展示），前置跳过",
+      });
     } else {
       initialKept.push(w);
     }
@@ -1377,11 +1460,12 @@ export function pruneP3WidgetPlanOnly(widgetPlan: WidgetPlanResult): {
 }
 
 /**
- * Upstream P3 pruning gate executed immediately after Hop 1 (`turbo_2hop` / `fast_merged`)
+ * Upstream priority pruning gate executed immediately after Hop 1 (`turbo_2hop` / `fast_merged`)
  * or Stage 3 Layout (`debug_staged`), BEFORE Hop 2 (`Data Track`, `Polish`, `Route B Custom UI`,
- * `Web Fact-Check`, and `Live Grounding`) runs.
- * Strips all P3 widgets from `widgetPlan` & `layoutPlan`, cleans orphaned states/contracts,
- * and auto-reflows surviving 12-col rows so downstream agents spend 0 tokens on undisplayed widgets.
+ * `Web Fact-Check`, and `Live Grounding` / per-item image hydration) runs.
+ * Strips all P3 widgets AND any non-P1 `media_gallery` widgets from `widgetPlan` & `layoutPlan`,
+ * cleans orphaned states/contracts, and auto-reflows surviving 12-col rows so downstream agents
+ * spend 0 tokens and 0 image-search calls on undisplayed widgets.
  */
 export function pruneP3WidgetsBeforeDownstream(
   intent: IntentResult,
@@ -1400,6 +1484,11 @@ export function pruneP3WidgetsBeforeDownstream(
     const meta = priorityMap[w.id];
     if (meta?.tier === "P3") {
       initialPruned.push({ widget: w, reason: meta.reason });
+    } else if (w.componentType === "media_gallery" && meta?.tier !== "P1") {
+      initialPruned.push({
+        widget: w,
+        reason: "图片控件非 P1（仅 P1 主视觉图集展示），前置跳过",
+      });
     } else {
       initialKept.push(w);
     }
@@ -1410,7 +1499,7 @@ export function pruneP3WidgetsBeforeDownstream(
   }
 
   const {
-    widgetPlan: nextWidgetPlan,
+    widgetPlan: builtWidgetPlan,
     keptIdSet,
     prunedWidgets,
   } = buildPrunedWidgetPlan(widgetPlan, initialKept, initialPruned);
@@ -1425,7 +1514,9 @@ export function pruneP3WidgetsBeforeDownstream(
     hardware === "smartphone" ||
     layoutPlan.viewport === "inline_card";
 
-  // Build effective tier map marking both direct P3 and any cascade-pruned controls as P3 for clean 12-col row reflow
+  // Build effective tier map marking direct P3, non-P1 media_gallery, and cascade-pruned controls
+  // as hidden for clean 12-col row reflow. If a sole body media_gallery was rescued, promote it to P1 hero.
+  const rescuedMediaIds = new Set<string>();
   const effectiveTierMap: Record<string, WidgetPriorityMeta> = {
     ...priorityMap,
   };
@@ -1433,25 +1524,56 @@ export function pruneP3WidgetsBeforeDownstream(
     if (!keptIdSet.has(w.id)) {
       effectiveTierMap[w.id] = {
         widgetId: w.id,
+        componentType: w.componentType,
         rank: priorityMap[w.id]?.rank ?? 99,
         tier: "P3",
         score: priorityMap[w.id]?.score ?? 999,
-        reason: "前置跳过 P3",
+        reason: "前置跳过非展示控件",
+        hiddenByPolicy: true,
       };
-    } else if (effectiveTierMap[w.id]?.tier === "P3") {
-      // Rescued body content widget stays visible
+    } else if (
+      effectiveTierMap[w.id]?.tier === "P3" ||
+      effectiveTierMap[w.id]?.hiddenByPolicy
+    ) {
+      // Rescued sole body widget stays visible
+      if (w.componentType === "media_gallery") {
+        rescuedMediaIds.add(w.id);
+      }
       effectiveTierMap[w.id] = {
         ...effectiveTierMap[w.id],
-        tier: "P2",
+        tier: w.componentType === "media_gallery" ? "P1" : "P2",
+        hiddenByPolicy: undefined,
+        hiddenReason: undefined,
       };
     }
   }
 
-  const { visibleSections } = filterVisiblePrioritySections(
+  const nextWidgetPlan: WidgetPlanResult =
+    rescuedMediaIds.size > 0
+      ? {
+          ...builtWidgetPlan,
+          widgets: builtWidgetPlan.widgets.map((w) =>
+            rescuedMediaIds.has(w.id) ? { ...w, priority: "primary" as const } : w,
+          ),
+        }
+      : builtWidgetPlan;
+
+  const { visibleSections: rawSections } = filterVisiblePrioritySections(
     layoutPlan.sections,
     effectiveTierMap,
     isSingleColumn,
   );
+  const visibleSections =
+    rescuedMediaIds.size > 0
+      ? rawSections.map((sec) => ({
+          ...sec,
+          slots: sec.slots.map((s) =>
+            rescuedMediaIds.has(s.widgetId)
+              ? { ...s, emphasis: "hero" as const }
+              : s,
+          ),
+        }))
+      : rawSections;
 
   const reflowedLayout = enforceUniversalPriorityLayout(
     intent,

@@ -145,7 +145,7 @@ export const HARDWARE_SCENARIOS: Record<
 3. **Focus is the Cursor · 四向焦点导航 + Neural Band sEMG**：无触屏无悬停，交互仅靠四向焦点 + 捏合确认 + 旋腕微调；\`nextActions\` 体现「抬眼直接看清全部判定与关键数据」及「如需微调，用 Neural Band 轻捏/旋腕」。
 4. **光学加色显示 + 不限数量但高密度合并**：纯黑=透明，深灰卡+微光描边；**先完整覆盖所有必要信息（不设 ≤4 硬上限）**，再按“可合并就合并”原则提升信息密度，\`contentScore\` 按真实信息复杂度如实打分。`,
     planningPromptGuidance:
-      "目标硬件为【Meta Ray-Ban Display（主动视觉全显 · 仅规划 P1/P2 高密度版）】：① **完整覆盖所有必要决策信息**，**严禁默认用户会语音追问**；② **合并同类控件提升信息密度**（多数值→1个 `kpi_metric_row`/`gauge_activity_ring`；多候选店/榜单→`item_card_grid` + `media_gallery` 实拍参考；营业/预约/风险提示→`alert_callout`；多步进与开关→1个 `stepper_toggle_group`；**严禁输出不展示的 P3 控件如 `disclosure_sheet`/`action_bar`**，严禁冗余无联动 Tab/Checkbox）；③ **全部按 P1→P2 优先级单列排序**（`single_column_flow`，`colSpan: 12`）：`header_summary` → `alert_callout` → `kpi_metric_row`/`gauge_activity_ring` → `media_gallery` → 合并快捷操控 → `item_card_grid`/`step_progress`/`timeline_schedule`/图表 → `key_value_details`。禁用 `comparison_table`、`form_group`、`calendar_agenda`。",
+      "目标硬件为【Meta Ray-Ban Display（主动视觉全显 · 仅规划 P1/P2 高密度版）】：① **完整覆盖所有必要决策信息**，**严禁默认用户会语音追问**；② **合并同类控件提升信息密度**（多数值→1个 `kpi_metric_row`/`gauge_activity_ring`；多候选店/榜单→`item_card_grid`；营业/预约/风险提示→`alert_callout`；多步进与开关→1个 `stepper_toggle_group`；**`media_gallery` 仅在看图本身为 P1 主视觉时规划，非 P1 勿规划**；**严禁输出不展示的 P3 控件如 `disclosure_sheet`/`action_bar`**，严禁冗余无联动 Tab/Checkbox）；③ **全部按 P1→P2 优先级单列排序**（`single_column_flow`，`colSpan: 12`）：`header_summary` → `alert_callout` → `kpi_metric_row`/`gauge_activity_ring` →（仅 P1 主视觉时 `media_gallery`）→ 合并快捷操控 → `item_card_grid`/`step_progress`/`timeline_schedule`/图表 → `key_value_details`。禁用 `comparison_table`、`form_group`、`calendar_agenda`。",
   },
 
   android_xr_glasses: {
@@ -194,7 +194,7 @@ export const HARDWARE_SCENARIOS: Record<
 3. **Jetpack Glimmer 焦点交互模型（Tap/Swipe + Outline Focus）**：眼镜无屏内触控、禁用点击水波纹，交互依托「镜腿触控板滑动切换翡翠青轮廓焦点 + 轻点确认」及「Gemini 语音直达」；\`nextActions\` 体现「抬眼扫读 Glimmer 卡片核心结论」及「镜腿滑选/轻点切换档位或勾选」。
 4. **Glimmer 高对比合并与全量呈现**：纯黑=透明、深灰透明 Surface + 宽字距字体（≥14dp）+ 目标间距 ≥8dp；先完整覆盖所有必要信息再合并同类控件提升信息密度，禁用超宽 \`comparison_table\` / \`form_group\` / \`calendar_agenda\`。`,
     planningPromptGuidance:
-      "目标硬件为【Android XR AI Glasses（Jetpack Compose Glimmer · 仅规划 P1/P2 规范）】：① 主动视觉全显、不假设用户语音追问；② 合并同类控件提升信息密度（多候选店/榜单→`item_card_grid` + `media_gallery` 实拍图；营业/风险提醒→`alert_callout`），**省略不展示的 P3 控件（`disclosure_sheet`/`action_bar`）**，绝不堆砌无用或重复 Tab/Checkbox；③ 单列按 P1→P2 优先级排布（`single_column_flow`，`colSpan: 12`）：`header_summary` → `alert_callout` → `kpi_metric_row`/`gauge_activity_ring` → `media_gallery` → 合并微操控件 → `item_card_grid`/`step_progress`/`timeline_schedule`/图表 → `key_value_details`。禁用 `comparison_table`、`form_group`、`calendar_agenda`。",
+      "目标硬件为【Android XR AI Glasses（Jetpack Compose Glimmer · 仅规划 P1/P2 规范）】：① 主动视觉全显、不假设用户语音追问；② 合并同类控件提升信息密度（多候选店/榜单→`item_card_grid`；营业/风险提醒→`alert_callout`；**`media_gallery` 仅在看图本身为 P1 主视觉时规划，非 P1 勿规划**），**省略不展示的 P3 控件（`disclosure_sheet`/`action_bar`）**，绝不堆砌无用或重复 Tab/Checkbox；③ 单列按 P1→P2 优先级排布（`single_column_flow`，`colSpan: 12`）：`header_summary` → `alert_callout` → `kpi_metric_row`/`gauge_activity_ring` →（仅 P1 主视觉时 `media_gallery`）→ 合并微操控件 → `item_card_grid`/`step_progress`/`timeline_schedule`/图表 → `key_value_details`。禁用 `comparison_table`、`form_group`、`calendar_agenda`。",
   },
 
   pico_os_6: {

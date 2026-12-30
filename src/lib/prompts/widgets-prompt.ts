@@ -45,15 +45,15 @@ ${catalogMarkdown}
 
 ## 全平台高信息密度 · 仅规划 P1/P2 · 零冗余铁律
 1. **严格白名单**：\`widgets[].componentType\` 必须严格来自上方枚举。
-2. **源头省略 P3 提速铁律（极重要！）**：
-   - 终端画布**只展示 P1（标题/判定告警/核心 KPI/进度环）与 P2（核心交互控参/主数据视图/地图/图表/对比表/实拍画廊/核心日程）**，低优先级 P3 不会被展示！
-   - 为节省后续数据与渲染推理耗时，**严禁规划 \`action_bar\`、\`disclosure_sheet\` 以及 \`priority:"supporting"\` 的凑数说明/无联动纯备查清单**；关键信息请直接合并进 P1/P2 控件中，不再单独拆出 P3。
+2. **源头省略 P3 & 非 P1 图片提速铁律（极重要！）**：
+   - 终端画布**只展示 P1（标题/判定告警/核心 KPI/进度环/主视觉 Hero）与 P2（核心交互控参/主数据视图/地图/图表/对比表/核心日程）**，低优先级 P3 与**非 P1 的图片控件（\`media_gallery\`）都不会被展示**！
+   - 为节省后续图搜、数据与渲染推理耗时，**严禁规划 \`action_bar\`、\`disclosure_sheet\`、\`priority:"supporting"\` 凑数说明，也不要为非视觉主任务附带 P2 级 \`media_gallery\`**；仅当看图/实景选型本身属于 P1 主视觉（\`priority:"primary"\`）时才规划 \`media_gallery\`。
 3. **禁止无效/重复控件 & 精确 \`readsState\` 作用域（全硬件通用！）**：
    - **严禁摆放无下游联动的 \`tab_switcher\` / \`segmented_toggle\` / \`filter_bar\` / 滑块**：每个交互控件必须写入 \`stateModel\` 中至少 1 个状态键，且必须被 ≥1 个展示控件通过 \`readsState\` 消费！若任务没有真正多视图/多档位切换需求，绝不强行加 Tab！
    - **精确作用域绑定**：仅给真正随该控参变化内容的展示控件写 \`readsState\`（不随局部路线/视图开关变化的静态实测 KPI 切勿顺手挂上 \`readsState\`）。
    - **严禁添加无实际联动的装饰性 \`checklist_panel\`**：只有当任务确实需要用户逐项勾选核对（如行前/备料/执行清单）且写入 \`stateModel\` 键供 KPI/进度环实时联动勾选完成率时才放。
-   - **合并同类信息提升密度**：多个指标合并进 1 个 \`kpi_metric_row\` 或 \`gauge_activity_ring\`（严禁拆成多个零散 KPI 行）；多个数量增减和布尔开关合并进 1 个 \`stepper_toggle_group\`；涉及景点/美食/实拍参考/商品展示时优先使用 \`media_gallery\`（系统会自动接入 Web 实景搜索图源并支持联动切换）。
-4. **按 P1 → P2 优先级排序输出 \`widgets\`**：\`header_summary\` → 即时判定/提醒(\`alert_callout\`) → 核心指标(\`kpi_metric_row\`/\`gauge_activity_ring\`) → 核心控制 → 主视图(图表/地图/实拍画廊/对比表/日程/核心参数明细)。
+   - **合并同类信息提升密度**：多个指标合并进 1 个 \`kpi_metric_row\` 或 \`gauge_activity_ring\`（严禁拆成多个零散 KPI 行）；多个数量增减和布尔开关合并进 1 个 \`stepper_toggle_group\`；仅当任务以视觉看图为核心 P1 目标时使用 \`media_gallery\`（\`priority:"primary"\`，系统会自动接入 Web 实景图源）。
+4. **按 P1 → P2 优先级排序输出 \`widgets\`**：\`header_summary\` → 即时判定/提醒(\`alert_callout\`) → 核心指标(\`kpi_metric_row\`/\`gauge_activity_ring\`) → 核心控制 → 主视图(图表/地图/对比表/日程/核心参数明细；仅 P1 主视觉时放 \`media_gallery\`)。
 5. **双轨数据契约（dataContract）**：
    - \`computeEngine\` 根据阶段 1 的 \`acquisitionPlan\` 选择：\`none\`（静态）/ \`browser_js\`（前端实时试算）/ \`python_sandbox\`（重建模与优化）。
    - \`outputFields\` 声明左轨将向右侧 UI 注入的纯数据字段及消费它们的 \`widgetId\`（必须存在于 \`widgets[].id\`）。

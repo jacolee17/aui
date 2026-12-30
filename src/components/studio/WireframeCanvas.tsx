@@ -256,11 +256,11 @@ export function WireframeCanvas({
                           <div className="flex flex-wrap items-center gap-1.5">
                             {prio ? (
                               <span
-                                title={`排序 #${prio.rank} · ${prio.reason}${prio.tier === "P3" ? "（主画布已隐藏）" : ""}`}
+                                title={`排序 #${prio.rank} · ${prio.reason}${prio.hiddenByPolicy || prio.tier === "P3" ? `（${prio.hiddenReason ?? "主画布已隐藏"}）` : ""}`}
                                 className={`rounded border px-1 py-0.2 font-mono text-[9px] font-semibold ${TIER_PILL_STYLES[prio.tier]}`}
                               >
                                 {prio.isP1ControlDriver ? "P1 · 控参" : prio.tier} #{prio.rank}
-                                {prio.tier === "P3" ? " · 隐藏" : ""}
+                                {prio.hiddenByPolicy || prio.tier === "P3" ? " · 隐藏" : ""}
                               </span>
                             ) : null}
                             <span className="truncate text-[12px] font-semibold text-[var(--ink-primary)]">

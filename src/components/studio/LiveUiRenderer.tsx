@@ -418,6 +418,7 @@ export function LiveUiRenderer({
     const batch: Array<{ id: string; query: string }> = [];
     for (const w of blueprint.widgetPlan.widgets) {
       if (w.componentType !== "media_gallery") continue;
+      if (priorityMap[w.id]?.tier !== "P1") continue;
       const payload = baseWidgetData[w.id];
       const rawItems = asRecordArray(payload?.items);
       rawItems.forEach((it, idx) => {
@@ -447,7 +448,7 @@ export function LiveUiRenderer({
     return () => {
       cancelled = true;
     };
-  }, [blueprint.widgetPlan.widgets, baseWidgetData, detectedCity]);
+  }, [blueprint.widgetPlan.widgets, baseWidgetData, detectedCity, priorityMap]);
 
   const isWeatherBlueprint = useMemo(() => {
     const combined = `${blueprint.prompt} ${blueprint.intent.taskTitle} ${blueprint.intent.taskDomain}`;
@@ -3617,12 +3618,15 @@ export function LiveUiRenderer({
   const isSingleColumn =
     device === "mobile" || isOpticalHud || isInlineCard;
 
-  const { visibleSections: rawVisibleSections, hiddenP3Count } =
-    filterVisiblePrioritySections(
-      blueprint.layoutPlan.sections,
-      priorityMap,
-      isSingleColumn,
-    );
+  const {
+    visibleSections: rawVisibleSections,
+    hiddenP3Count,
+    hiddenNonP1MediaCount,
+  } = filterVisiblePrioritySections(
+    blueprint.layoutPlan.sections,
+    priorityMap,
+    isSingleColumn,
+  );
 
   // Apple HIG Proximity & Docked Attachment:
   // Any non-P1-global `segmented_toggle` or `tab_switcher` that occupies its own full-width row
@@ -3817,29 +3821,46 @@ export function LiveUiRenderer({
           </span>
           {(() => {
             const upstreamPruned = blueprint.prunedP3Widgets ?? [];
+            const upstreamNonP1MediaCount = upstreamPruned.filter(
+              (w) => w.componentType === "media_gallery",
+            ).length;
+            const upstreamP3Count =
+              upstreamPruned.length - upstreamNonP1MediaCount;
+            const totalHiddenAtRender = hiddenP3Count + hiddenNonP1MediaCount;
+
             if (upstreamPruned.length > 0) {
               const skippedNames = upstreamPruned
                 .map((w) => w.title)
                 .join("、");
+              const parts: string[] = [];
+              if (upstreamP3Count > 0) parts.push(`${upstreamP3Count} P3`);
+              if (upstreamNonP1MediaCount > 0)
+                parts.push(`${upstreamNonP1MediaCount} 非P1图片`);
               return (
                 <span
                   id="live-hidden-p3-badge"
                   className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-800"
-                  title={`已前置跳过 ${upstreamPruned.length} 个 P3（${skippedNames}），未进入后续数据/润色/核验推理以节省时间`}
+                  title={`已前置跳过 ${upstreamPruned.length} 个非展示控件（${skippedNames}），未进入后续数据/图搜/润色/核验推理以节省时间`}
                 >
-                  仅推理 P1/P2 · 已前置跳过 {upstreamPruned.length} 个 P3
-                  {hiddenP3Count > 0 ? ` (+隐藏 ${hiddenP3Count})` : ""}
+                  仅推理展示控件 · 已跳过 {parts.join(" + ")}
+                  {totalHiddenAtRender > 0
+                    ? ` (+隐藏 ${totalHiddenAtRender})`
+                    : ""}
                 </span>
               );
             }
-            if (hiddenP3Count > 0) {
+            if (totalHiddenAtRender > 0) {
+              const hiddenParts: string[] = [];
+              if (hiddenP3Count > 0) hiddenParts.push(`${hiddenP3Count} P3`);
+              if (hiddenNonP1MediaCount > 0)
+                hiddenParts.push(`${hiddenNonP1MediaCount} 非P1图片`);
               return (
                 <span
                   id="live-hidden-p3-badge"
                   className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-white px-2 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]"
-                  title="按优先级策略仅展示 P1/P2 核心控件，低优先级 P3 辅助控件已隐藏"
+                  title="按优先级策略不展示 P3 控件与非 P1 图片控件"
                 >
-                  仅展 P1/P2 · 已隐藏 {hiddenP3Count} 个 P3
+                  仅展核心 · 已隐藏 {hiddenParts.join(" + ")}
                 </span>
               );
             }
@@ -3848,9 +3869,9 @@ export function LiveUiRenderer({
                 <span
                   id="live-hidden-p3-badge"
                   className="inline-flex items-center gap-1 rounded-full border border-emerald-200/80 bg-emerald-50/70 px-2 py-0.5 font-mono text-[10px] text-emerald-800"
-                  title="上游规划阶段已严格省略 P3 控件，全链路仅推理 P1/P2 核心模块"
+                  title="上游规划阶段已严格省略 P3 与非 P1 图片控件，全链路零冗余"
                 >
-                  仅推理 P1/P2 · 零 P3 冗余
+                  仅推理展示控件 · 零冗余
                 </span>
               );
             }

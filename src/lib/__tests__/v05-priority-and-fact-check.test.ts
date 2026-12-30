@@ -20,6 +20,8 @@ import {
   computeWidgetPriorityMap,
   enforceUniversalPriorityLayout,
   filterVisiblePrioritySections,
+  isWidgetHiddenByPriorityPolicy,
+  pruneP3WidgetPlanOnly,
   pruneP3WidgetsBeforeDownstream,
   sortWidgetPayloadByPriority,
 } from "@/lib/pipeline/priority-engine";
@@ -741,16 +743,16 @@ describe("v0.5 — 5-Platform Deterministic Priority Engine & Right-Track Web Fa
     expect(prioMap.w_p3_disc.tier).toBe("P3");
     expect(prioMap.w_p3_brief.tier).toBe("P3");
 
-    // Live UI filtering removes ALL P3 slots cleanly
-    const { visibleSections, hiddenP3Count } = filterVisiblePrioritySections(
-      sortedHud.sections,
-      prioMap,
-      true,
-    );
+    // Live UI filtering removes ALL P3 slots AND any non-P1 media_gallery cleanly
+    const { visibleSections, hiddenP3Count, hiddenNonP1MediaCount } =
+      filterVisiblePrioritySections(sortedHud.sections, prioMap, true);
     expect(hiddenP3Count).toBe(2);
-    const visibleTiers = visibleSections
-      .flatMap((s) => s.slots)
-      .map((s) => prioMap[s.widgetId].tier);
+    expect(hiddenNonP1MediaCount).toBe(1);
+    const visibleIds = visibleSections.flatMap((s) =>
+      s.slots.map((slot) => slot.widgetId),
+    );
+    expect(visibleIds).not.toContain("w_p2_gallery");
+    const visibleTiers = visibleIds.map((id) => prioMap[id].tier);
     expect(visibleTiers).not.toContain("P3");
 
     // Desktop 12-col reflow: a 7+5 row whose 5-col sibling is P3 expands the surviving P2 sibling cleanly to colSpan 12!
@@ -1525,5 +1527,155 @@ describe("v0.5 — 5-Platform Deterministic Priority Engine & Right-Track Web Fa
         expect(pair.system).not.toContain("眼镜HUD 1~4");
       }
     }
+  });
+
+  it("hides and upstream-prunes non-P1 media_gallery (with 12-col reflow & cascade control pruning) while preserving P1 primary+hero media_gallery", () => {
+    expect(isWidgetHiddenByPriorityPolicy("media_gallery", "P1")).toBe(false);
+    expect(isWidgetHiddenByPriorityPolicy("media_gallery", "P2")).toBe(true);
+    expect(isWidgetHiddenByPriorityPolicy("media_gallery", "P3")).toBe(true);
+    expect(isWidgetHiddenByPriorityPolicy("comparison_table", "P2")).toBe(false);
+
+    const bp = buildWaveBlueprint("wave_q2_dali");
+    const desktopIntent = structuredClone(bp.intent);
+    desktopIntent.hardwareAdaptation.hardware = "default";
+
+    // Case A: Non-P1 (P2 side-rail) media_gallery alongside an 8-col P1 comparison_table
+    const wpNonP1 = {
+      ...bp.widgetPlan,
+      stateModel: [
+        {
+          key: "galleryTab",
+          label: "图集分类",
+          valueType: "string" as const,
+          defaultValue: "菜品",
+          description: "仅控制侧栏非P1图集",
+        },
+      ],
+      dataContract: {
+        computeEngine: "browser_js" as const,
+        outputFields: [
+          {
+            key: "table_data",
+            label: "门店横评",
+            shape: "table",
+            consumedByWidgets: ["w_table"],
+          },
+          {
+            key: "gallery_data",
+            label: "侧栏图集",
+            shape: "gallery",
+            consumedByWidgets: ["w_gallery_p2"],
+          },
+        ],
+      },
+      widgets: [
+        { ...bp.widgetPlan.widgets[0], id: "w_head", componentType: "header_summary" as const, priority: "primary" as const, interactionRole: "display" as const, readsState: [], writesState: [] },
+        { ...bp.widgetPlan.widgets[0], id: "w_kpi", componentType: "kpi_metric_row" as const, priority: "primary" as const, interactionRole: "display" as const, readsState: [], writesState: [] },
+        { ...bp.widgetPlan.widgets[0], id: "w_gal_ctrl", componentType: "segmented_toggle" as const, priority: "secondary" as const, interactionRole: "input" as const, readsState: ["galleryTab"], writesState: ["galleryTab"] },
+        { ...bp.widgetPlan.widgets[0], id: "w_table", componentType: "comparison_table" as const, priority: "primary" as const, interactionRole: "display" as const, readsState: [], writesState: [] },
+        { ...bp.widgetPlan.widgets[0], id: "w_gallery_p2", componentType: "media_gallery" as const, title: "实拍图集", priority: "secondary" as const, interactionRole: "display" as const, readsState: ["galleryTab"], writesState: [] },
+      ],
+    };
+
+    const layoutNonP1: LayoutPlanResult = {
+      ...bp.layoutPlan,
+      sections: [
+        {
+          id: "sec_h",
+          title: "头",
+          role: "header",
+          layoutType: "stack",
+          slots: [
+            { widgetId: "w_head", colSpan: 12, rowSpan: 1, minHeight: "sm", emphasis: "normal", notes: "" },
+            { widgetId: "w_kpi", colSpan: 12, rowSpan: 1, minHeight: "sm", emphasis: "hero", notes: "" },
+          ],
+        },
+        {
+          id: "sec_main",
+          title: "主区",
+          role: "primary_workspace",
+          layoutType: "split",
+          slots: [
+            { widgetId: "w_gal_ctrl", colSpan: 12, rowSpan: 1, minHeight: "sm", emphasis: "normal", notes: "" },
+            { widgetId: "w_table", colSpan: 8, rowSpan: 1, minHeight: "lg", emphasis: "hero", notes: "" },
+            { widgetId: "w_gallery_p2", colSpan: 4, rowSpan: 1, minHeight: "lg", emphasis: "normal", notes: "" },
+          ],
+        },
+      ],
+    };
+
+    // 1. Render-time filter hides P2 media_gallery and expands 8-col table cleanly to 12 cols
+    const prioNonP1 = computeWidgetPriorityMap(desktopIntent, wpNonP1, layoutNonP1);
+    expect(prioNonP1.w_gallery_p2.tier).toBe("P2");
+    expect(prioNonP1.w_gallery_p2.hiddenByPolicy).toBe(true);
+    const filtered = filterVisiblePrioritySections(layoutNonP1.sections, prioNonP1, false);
+    expect(filtered.hiddenNonP1MediaCount).toBe(1);
+    const mainSlots = filtered.visibleSections.find((s) => s.id === "sec_main")!.slots;
+    expect(mainSlots.map((s) => s.widgetId)).not.toContain("w_gallery_p2");
+    expect(mainSlots.find((s) => s.widgetId === "w_table")?.colSpan).toBe(12);
+
+    // 2. Upstream pruning strips P2 media_gallery AND cascade-drops w_gal_ctrl + orphaned galleryTab state
+    const pruned = pruneP3WidgetsBeforeDownstream(desktopIntent, wpNonP1, layoutNonP1);
+    expect(pruned.prunedWidgets.map((w) => w.id)).toEqual(
+      expect.arrayContaining(["w_gallery_p2", "w_gal_ctrl"]),
+    );
+    expect(pruned.widgetPlan.widgets.map((w) => w.id)).not.toContain("w_gallery_p2");
+    expect(pruned.widgetPlan.widgets.map((w) => w.id)).not.toContain("w_gal_ctrl");
+    expect(pruned.widgetPlan.stateModel).toHaveLength(0);
+    const prunedTableSlot = pruned.layoutPlan.sections
+      .flatMap((s) => s.slots)
+      .find((s) => s.widgetId === "w_table");
+    expect(prunedTableSlot?.colSpan).toBe(12);
+
+    // 3. Stage-2-only pruning drops secondary media_gallery early while keeping primary media_gallery for Stage 3
+    const stage2Pruned = pruneP3WidgetPlanOnly(wpNonP1);
+    expect(stage2Pruned.prunedWidgets.map((w) => w.id)).toContain("w_gallery_p2");
+
+    // Case B: P1 visual-hero media_gallery (priority: "primary" + emphasis: "hero") MUST remain visible!
+    const wpP1Hero = {
+      ...wpNonP1,
+      widgets: wpNonP1.widgets.map((w) =>
+        w.id === "w_gallery_p2"
+          ? { ...w, id: "w_gallery_p1", priority: "primary" as const }
+          : w,
+      ),
+      dataContract: {
+        ...wpNonP1.dataContract,
+        outputFields: wpNonP1.dataContract.outputFields.map((f) => ({
+          ...f,
+          consumedByWidgets: f.consumedByWidgets.map((id) =>
+            id === "w_gallery_p2" ? "w_gallery_p1" : id,
+          ),
+        })),
+      },
+    };
+    const layoutP1Hero: LayoutPlanResult = {
+      ...layoutNonP1,
+      sections: layoutNonP1.sections.map((sec) => ({
+        ...sec,
+        slots: sec.slots.map((s) =>
+          s.widgetId === "w_gallery_p2"
+            ? { ...s, widgetId: "w_gallery_p1", emphasis: "hero" as const }
+            : s,
+        ),
+      })),
+    };
+
+    const stage2Kept = pruneP3WidgetPlanOnly(wpP1Hero);
+    expect(stage2Kept.widgetPlan.widgets.map((w) => w.id)).toContain("w_gallery_p1");
+
+    const prioP1 = computeWidgetPriorityMap(desktopIntent, wpP1Hero, layoutP1Hero);
+    expect(prioP1.w_gallery_p1.tier).toBe("P1");
+    expect(prioP1.w_gallery_p1.hiddenByPolicy).toBeUndefined();
+
+    const prunedP1 = pruneP3WidgetsBeforeDownstream(desktopIntent, wpP1Hero, layoutP1Hero);
+    expect(prunedP1.prunedWidgets).toHaveLength(0);
+    expect(prunedP1.widgetPlan.widgets.map((w) => w.id)).toContain("w_gallery_p1");
+
+    const visibleP1 = filterVisiblePrioritySections(layoutP1Hero.sections, prioP1, false);
+    expect(visibleP1.hiddenNonP1MediaCount).toBe(0);
+    expect(
+      visibleP1.visibleSections.flatMap((s) => s.slots.map((slot) => slot.widgetId)),
+    ).toContain("w_gallery_p1");
   });
 });
