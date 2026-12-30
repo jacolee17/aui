@@ -96,6 +96,7 @@ import {
 } from "@/lib/pipeline/priority-engine";
 import {
   computeLiveWidgetDataWithMeta,
+  detectComputeHandledKeysByWidget,
   parseStateMap,
   parseWidgetDataMap,
 } from "@/lib/runtime/compute-engine";
@@ -327,6 +328,7 @@ export function LiveUiRenderer({
   const [hoveredControlId, setHoveredControlId] = useState<string | null>(null);
   const [livePulse, setLivePulse] = useState<{
     stateKey: string;
+    stateKeys: string[];
     seq: number;
   } | null>(null);
   const pulseSeqRef = useRef(0);
@@ -404,6 +406,24 @@ export function LiveUiRenderer({
       blueprint.dataTrack.computeScript,
       state,
       baseWidgetData,
+    ],
+  );
+
+  const computeHandledKeysByWidget = useMemo(
+    () =>
+      detectComputeHandledKeysByWidget(
+        blueprint.dataTrack.computeProfile,
+        initialStateMap,
+        baseWidgetData,
+        blueprint.dataTrack.computeScript,
+        blueprint.widgetPlan.widgets,
+      ),
+    [
+      blueprint.dataTrack.computeProfile,
+      blueprint.dataTrack.computeScript,
+      initialStateMap,
+      baseWidgetData,
+      blueprint.widgetPlan.widgets,
     ],
   );
 
@@ -777,13 +797,23 @@ export function LiveUiRenderer({
     [blueprint.widgetPlan.widgets],
   );
 
-  const triggerPulseForKey = (key: string) => {
+  const triggerPulseForKeys = (keys: string[]) => {
+    const cleanKeys = keys.filter(Boolean);
+    if (cleanKeys.length === 0) return;
     pulseSeqRef.current += 1;
-    setLivePulse({ stateKey: key, seq: pulseSeqRef.current });
+    setLivePulse({
+      stateKey: cleanKeys[0],
+      stateKeys: cleanKeys,
+      seq: pulseSeqRef.current,
+    });
     if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
     pulseTimerRef.current = setTimeout(() => {
       setLivePulse(null);
     }, 760);
+  };
+
+  const triggerPulseForKey = (key: string) => {
+    triggerPulseForKeys([key]);
   };
 
   const updateState = (key: string, value: unknown) => {
@@ -791,21 +821,141 @@ export function LiveUiRenderer({
     triggerPulseForKey(key);
   };
 
+  const updateStateMany = (keys: string[], value: unknown) => {
+    const unique = Array.from(new Set(keys.filter(Boolean)));
+    if (unique.length === 0) return;
+    setState((prev) => {
+      const next = { ...prev };
+      for (const k of unique) next[k] = value;
+      return next;
+    });
+    triggerPulseForKeys(unique);
+  };
+
+  /**
+   * Resolves the canonical primary key and all synced write keys for a toggle/tab control
+   * so `widget.writesState[0]` and `payload.stateKey` NEVER drift apart across 2+ controls.
+   */
+  const resolveControlStateKeys = (
+    widget: WidgetSpec,
+    payloadKey: unknown,
+    fallbackKey: string,
+  ): { primaryKey: string; writeKeys: string[] } => {
+    const rawPayloadKey =
+      typeof payloadKey === "string" && payloadKey.trim()
+        ? payloadKey.trim()
+        : "";
+    const declaredWrite = widget.writesState[0]?.trim() || "";
+    const primaryKey =
+      rawPayloadKey &&
+      (widget.writesState.length === 0 || widget.writesState.includes(rawPayloadKey))
+        ? rawPayloadKey
+        : declaredWrite || rawPayloadKey || fallbackKey;
+    const writeKeys = Array.from(
+      new Set([primaryKey, rawPayloadKey, ...widget.writesState].filter(Boolean)),
+    );
+    return { primaryKey, writeKeys };
+  };
+
+  const controlResetValueMap = useMemo(() => {
+    const OVERVIEW_OPT_RE =
+      /^(all|全部|全部类型|全部预算|全部城市|全部日期|全部项目|全部维度|不限|默认|default|综合|综合排序|对比|横评|双城|两地|两地对比|总览|全览|compare|both|overview|all_days|all_cities|any|\*)$/i;
+    const map: Record<string, unknown> = {};
+
+    const registerReset = (
+      keys: string[],
+      options: Array<{ value: string; label: string }>,
+    ) => {
+      const overviewOpt = options.find(
+        (o) =>
+          OVERVIEW_OPT_RE.test(o.value.trim()) ||
+          OVERVIEW_OPT_RE.test(o.label.trim()),
+      );
+      for (const k of keys) {
+        const cleanKey = k.trim();
+        if (!cleanKey) continue;
+        if (overviewOpt) {
+          map[cleanKey] = overviewOpt.value;
+        } else if (Object.prototype.hasOwnProperty.call(initialStateMap, cleanKey)) {
+          map[cleanKey] = initialStateMap[cleanKey];
+        } else if (options[0]?.value !== undefined) {
+          map[cleanKey] = options[0].value;
+        }
+      }
+    };
+
+    for (const w of blueprint.widgetPlan.widgets) {
+      const payload = baseWidgetData[w.id];
+      if (!payload) continue;
+      const payloadKey =
+        typeof payload.stateKey === "string" && payload.stateKey.trim()
+          ? payload.stateKey.trim()
+          : "";
+      const keys = Array.from(
+        new Set([payloadKey, ...w.writesState].filter(Boolean)),
+      );
+      if (w.componentType === "segmented_toggle" && Array.isArray(payload.options)) {
+        registerReset(
+          keys,
+          asRecordArray(payload.options).map((o) => ({
+            value: String(o.value ?? o.id ?? ""),
+            label: String(o.label ?? o.value ?? ""),
+          })),
+        );
+      } else if (w.componentType === "tab_switcher" && Array.isArray(payload.tabs)) {
+        registerReset(
+          keys,
+          asRecordArray(payload.tabs).map((t) => ({
+            value: String(t.id ?? t.value ?? ""),
+            label: String(t.label ?? t.title ?? ""),
+          })),
+        );
+      } else if (w.componentType === "filter_bar" && Array.isArray(payload.facets)) {
+        asRecordArray(payload.facets).forEach((f, idx) => {
+          const fk = String(f.key ?? f.stateKey ?? w.writesState[idx] ?? "").trim();
+          const fKeys = Array.from(
+            new Set([fk, w.writesState[idx] ?? ""].filter(Boolean)),
+          );
+          registerReset(
+            fKeys,
+            asRecordArray(f.options).map((o) => ({
+              value: String(o.value ?? ""),
+              label: String(o.label ?? o.value ?? ""),
+            })),
+          );
+        });
+      } else if (
+        w.componentType === "date_time_picker" &&
+        Array.isArray(payload.quickPresets)
+      ) {
+        registerReset(
+          keys,
+          asRecordArray(payload.quickPresets).map((p) => ({
+            value: String(p.value ?? ""),
+            label: String(p.label ?? p.value ?? ""),
+          })),
+        );
+      }
+    }
+    return map;
+  }, [blueprint.widgetPlan.widgets, baseWidgetData, initialStateMap]);
+
   const clearFilterKeys = (keys: string[]) => {
     if (keys.length === 0) return;
     setState((prev) => {
       const next = { ...prev };
       for (const k of keys) {
-        const initVal = initialStateMap[k];
-        next[k] =
-          typeof initVal === "string" &&
-          /^(all|全部|不限|默认|default|)$/i.test(initVal.trim())
-            ? initVal
-            : "all";
+        if (Object.prototype.hasOwnProperty.call(controlResetValueMap, k)) {
+          next[k] = controlResetValueMap[k];
+        } else if (Object.prototype.hasOwnProperty.call(initialStateMap, k)) {
+          next[k] = initialStateMap[k];
+        } else {
+          next[k] = "all";
+        }
       }
       return next;
     });
-    triggerPulseForKey(keys[0]);
+    triggerPulseForKeys(keys);
   };
 
   const selectionStateKeys = useMemo(() => {
@@ -946,6 +1096,8 @@ export function LiveUiRenderer({
       rawData,
       state,
       blueprint.widgetPlan.widgets,
+      liveData,
+      computeHandledKeysByWidget[widget.id],
     );
 
     switch (widget.componentType) {
@@ -1003,45 +1155,48 @@ export function LiveUiRenderer({
               : "neutral",
         }));
         const cols =
-          device === "mobile" || isOpticalHud
+          device === "mobile" || isOpticalHud || metrics.length <= 2
             ? "grid-cols-2"
             : metrics.length <= 3
               ? "grid-cols-3"
               : "grid-cols-4";
         return (
-          <div className={`grid gap-2.5 ${cols}`}>
-            {metrics.map((m, idx) => (
-              <div
-                key={`${m.label}-${idx}`}
-                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-3 py-2.5"
-              >
-                <div className="text-[10.5px] leading-snug text-[var(--ink-muted)]">
-                  {m.label}
-                </div>
+          <div className="flex flex-col">
+            {renderReactiveMetaStrip(reactiveMeta)}
+            <div className={`grid gap-2.5 ${cols}`}>
+              {metrics.map((m, idx) => (
                 <div
-                  className={`mt-1 font-mono font-semibold tracking-tight ${
-                    isOpticalHud ? "text-[20px]" : "text-[16px]"
-                  }`}
-                  style={{
-                    color:
-                      m.tone === "accent"
-                        ? accent
-                        : m.tone === "positive"
-                          ? "var(--status-ok)"
-                          : m.tone === "warning"
-                            ? "var(--status-warn)"
-                            : "var(--ink-primary)",
-                  }}
+                  key={`${m.label}-${idx}`}
+                  className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-3 py-2.5"
                 >
-                  {m.value}
-                </div>
-                {m.delta ? (
-                  <div className="mt-0.5 text-[10.5px] text-[var(--ink-secondary)]">
-                    {m.delta}
+                  <div className="text-[10.5px] leading-snug text-[var(--ink-muted)]">
+                    {m.label}
                   </div>
-                ) : null}
-              </div>
-            ))}
+                  <div
+                    className={`mt-1 font-mono font-semibold tracking-tight ${
+                      isOpticalHud ? "text-[20px]" : "text-[16px]"
+                    }`}
+                    style={{
+                      color:
+                        m.tone === "accent"
+                          ? accent
+                          : m.tone === "positive"
+                            ? "var(--status-ok)"
+                            : m.tone === "warning"
+                              ? "var(--status-warn)"
+                              : "var(--ink-primary)",
+                    }}
+                  >
+                    {m.value}
+                  </div>
+                  {m.delta ? (
+                    <div className="mt-0.5 text-[10.5px] text-[var(--ink-secondary)]">
+                      {m.delta}
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
           </div>
         );
       }
@@ -1142,16 +1297,27 @@ export function LiveUiRenderer({
       }
 
       case "tab_switcher": {
-        const stateKey = typeof data.stateKey === "string" && data.stateKey ? data.stateKey : "activeDay";
+        const { writeKeys } = resolveControlStateKeys(
+          widget,
+          data.stateKey,
+          "activeDay",
+        );
         const tabs = asRecordArray(data.tabs).map((t, idx) => ({
           id: String(t.id ?? t.value ?? `tab_${idx}`),
           label: String(t.label ?? t.title ?? `标签 ${idx + 1}`),
         }));
-        const activeVal = String(state[stateKey] ?? tabs[0]?.id ?? "");
-        const activeIdx = Math.max(
-          0,
-          tabs.findIndex((t) => t.id === activeVal),
+        const rawActiveVal =
+          writeKeys
+            .map((k) => state[k])
+            .find((v) => v !== undefined && v !== null && String(v).trim() !== "") ??
+          tabs[0]?.id ??
+          "";
+        const activeValStr = String(rawActiveVal);
+        const matchedIdx = tabs.findIndex(
+          (t) => t.id === activeValStr || t.label === activeValStr,
         );
+        const activeIdx = matchedIdx >= 0 ? matchedIdx : 0;
+        const activeTabId = tabs[activeIdx]?.id ?? activeValStr;
         const isCompact = Boolean(options?.compactDocked);
         const useEqualGrid = tabs.length >= 2 && tabs.length <= 4 && !isCompact;
         return (
@@ -1172,7 +1338,7 @@ export function LiveUiRenderer({
                       ? tabs.length - 1
                       : (activeIdx + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
                 const nextTab = tabs[nextIdx];
-                if (nextTab) updateState(stateKey, nextTab.id);
+                if (nextTab) updateStateMany(writeKeys, nextTab.id);
               }
             }}
             className={`${
@@ -1189,11 +1355,11 @@ export function LiveUiRenderer({
             }
           >
             {tabs.map((tab, idx) => {
-              const active = activeVal === tab.id;
+              const active = activeTabId === tab.id;
               const showRightDivider =
                 !active &&
                 idx < tabs.length - 1 &&
-                tabs[idx + 1]?.id !== activeVal;
+                tabs[idx + 1]?.id !== activeTabId;
               return (
                 <div
                   key={`${tab.id}-${idx}`}
@@ -1207,7 +1373,7 @@ export function LiveUiRenderer({
                     tabIndex={active ? 0 : -1}
                     onClick={(e) => {
                       e.stopPropagation();
-                      updateState(stateKey, tab.id);
+                      updateStateMany(writeKeys, tab.id);
                     }}
                     className={`w-full truncate rounded-[7.5px] font-medium transition-all duration-150 ${
                       isCompact
@@ -1252,16 +1418,27 @@ export function LiveUiRenderer({
       }
 
       case "segmented_toggle": {
-        const stateKey = typeof data.stateKey === "string" && data.stateKey ? data.stateKey : "strategy";
+        const { primaryKey: stateKey, writeKeys } = resolveControlStateKeys(
+          widget,
+          data.stateKey,
+          "strategy",
+        );
         const optionsList = asRecordArray(data.options).map((o, idx) => ({
           value: String(o.value ?? o.id ?? `opt_${idx}`),
           label: String(o.label ?? o.value ?? `选项 ${idx + 1}`),
         }));
-        const activeVal = String(state[stateKey] ?? optionsList[0]?.value ?? "");
-        const activeIdx = Math.max(
-          0,
-          optionsList.findIndex((o) => o.value === activeVal),
+        const rawActiveVal =
+          writeKeys
+            .map((k) => state[k])
+            .find((v) => v !== undefined && v !== null && String(v).trim() !== "") ??
+          optionsList[0]?.value ??
+          "";
+        const activeValStr = String(rawActiveVal);
+        const matchedIdx = optionsList.findIndex(
+          (o) => o.value === activeValStr || o.label === activeValStr,
         );
+        const activeIdx = matchedIdx >= 0 ? matchedIdx : 0;
+        const activeOptVal = optionsList[activeIdx]?.value ?? activeValStr;
         const isCompact = Boolean(options?.compactDocked);
         const useEqualGrid = optionsList.length >= 2 && optionsList.length <= 4;
         return (
@@ -1282,7 +1459,7 @@ export function LiveUiRenderer({
                       ? optionsList.length - 1
                       : (activeIdx + (e.key === "ArrowRight" ? 1 : -1) + optionsList.length) % optionsList.length;
                 const nextOpt = optionsList[nextIdx];
-                if (nextOpt) updateState(stateKey, nextOpt.value);
+                if (nextOpt) updateStateMany(writeKeys, nextOpt.value);
               }
             }}
             className={`${
@@ -1301,11 +1478,11 @@ export function LiveUiRenderer({
             }
           >
             {optionsList.map((opt, idx) => {
-              const active = activeVal === opt.value;
+              const active = activeOptVal === opt.value;
               const showRightDivider =
                 !active &&
                 idx < optionsList.length - 1 &&
-                optionsList[idx + 1]?.value !== activeVal;
+                optionsList[idx + 1]?.value !== activeOptVal;
               return (
                 <div
                   key={`${opt.value}-${idx}`}
@@ -1319,7 +1496,7 @@ export function LiveUiRenderer({
                     tabIndex={active ? 0 : -1}
                     onClick={(e) => {
                       e.stopPropagation();
-                      updateState(stateKey, opt.value);
+                      updateStateMany(writeKeys, opt.value);
                     }}
                     className={`w-full truncate whitespace-nowrap rounded-[7.5px] font-medium transition-all duration-150 ${
                       isCompact
@@ -1364,21 +1541,50 @@ export function LiveUiRenderer({
       }
 
       case "filter_bar": {
-        const facets = asRecordArray(data.facets).map((f, idx) => ({
-          key: String(f.key ?? `facet_${idx}`),
+        const rawFacets = asRecordArray(data.facets).map((f, idx) => ({
+          key: String(
+            f.key ?? f.stateKey ?? widget.writesState[idx] ?? `facet_${idx}`,
+          ),
           label: String(f.label ?? `筛选 ${idx + 1}`),
           options: asRecordArray(f.options).map((o, oIdx) => ({
             value: String(o.value ?? `opt_${oIdx}`),
             label: String(o.label ?? o.value ?? `选项 ${oIdx + 1}`),
           })),
         }));
-        const dirtyFacetKeys = facets
-          .filter((f) => {
-            const cur = String(state[f.key] ?? f.options[0]?.value ?? "all");
-            const first = f.options[0]?.value ?? "all";
-            return cur !== first && !/^(all|全部|不限|默认)$/i.test(cur);
-          })
-          .map((f) => f.key);
+        const declaredFacetKeySet = new Set(rawFacets.map((item) => item.key));
+        const facets = rawFacets.map((f, idx) => {
+          const declaredWrite = widget.writesState[idx]?.trim() || "";
+          const writeKeys =
+            declaredWrite &&
+            (declaredWrite === f.key || !declaredFacetKeySet.has(declaredWrite))
+              ? Array.from(new Set([f.key, declaredWrite]))
+              : [f.key];
+          return { ...f, writeKeys };
+        });
+        const dirtyFacetKeys = Array.from(
+          new Set(
+            facets
+              .filter((f) => {
+                const rawVal =
+                  f.writeKeys
+                    .map((k) => state[k])
+                    .find(
+                      (v) => v !== undefined && v !== null && String(v).trim() !== "",
+                    ) ??
+                  f.options[0]?.value ??
+                  "";
+                const cur = String(rawVal);
+                const defaultVal = String(
+                  controlResetValueMap[f.key] ??
+                    initialStateMap[f.key] ??
+                    f.options[0]?.value ??
+                    "",
+                );
+                return cur !== defaultVal;
+              })
+              .flatMap((f) => f.writeKeys),
+          ),
+        );
         return (
           <div
             data-hig-scope-bar="true"
@@ -1387,7 +1593,19 @@ export function LiveUiRenderer({
           >
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               {facets.map((f, idx) => {
-                const currentVal = String(state[f.key] ?? f.options[0]?.value ?? "all");
+                const rawCurrent =
+                  f.writeKeys
+                    .map((k) => state[k])
+                    .find(
+                      (v) => v !== undefined && v !== null && String(v).trim() !== "",
+                    ) ??
+                  f.options[0]?.value ??
+                  "all";
+                const rawCurrentStr = String(rawCurrent);
+                const matchedOpt = f.options.find(
+                  (o) => o.value === rawCurrentStr || o.label === rawCurrentStr,
+                );
+                const currentVal = matchedOpt?.value ?? rawCurrentStr;
                 const useScopePills =
                   f.options.length > 0 &&
                   f.options.length <= 4 &&
@@ -1417,7 +1635,7 @@ export function LiveUiRenderer({
                               aria-checked={active}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                updateState(f.key, opt.value);
+                                updateStateMany(f.writeKeys, opt.value);
                               }}
                               className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
                                 device === "mobile" ? "min-h-[32px]" : ""
@@ -1450,7 +1668,7 @@ export function LiveUiRenderer({
                         aria-label={f.label}
                         value={currentVal}
                         onClick={(e) => e.stopPropagation()}
-                        onChange={(e) => updateState(f.key, e.target.value)}
+                        onChange={(e) => updateStateMany(f.writeKeys, e.target.value)}
                         className={`rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition focus:outline-none ${
                           isDarkSurface
                             ? "border-white/20 bg-[var(--surface-muted)] text-[var(--ink-primary)]"
@@ -1500,7 +1718,9 @@ export function LiveUiRenderer({
           1,
           ...series.flatMap((s) => [Math.max(0, s.value), Math.max(0, s.secondary ?? 0)]),
         );
-        const hasSecondary = series.some((s) => (s.secondary ?? 0) > 0);
+        const hasSecondary = series.some(
+          (s) => s.secondary !== undefined && s.secondary !== 0,
+        );
         const svgW = 420;
         const svgH = 156;
         const padL = 16;
@@ -1512,6 +1732,7 @@ export function LiveUiRenderer({
 
         return (
           <div className="flex flex-col gap-1.5">
+            {renderReactiveMetaStrip(reactiveMeta)}
             {data.subtitle ? (
               <div className="text-[11px] text-[var(--ink-muted)]">
                 {String(data.subtitle)}
@@ -1630,59 +1851,62 @@ export function LiveUiRenderer({
         });
 
         return (
-          <div className="flex flex-wrap items-center justify-center gap-5 py-1">
-            <div className="relative h-[108px] w-[108px]">
-              <svg viewBox="0 0 100 100" className="h-full w-full -rotate-90" aria-hidden="true">
-                {rawSum === 0 ? (
-                  <circle
-                    cx="50"
-                    cy="50"
-                    r={radius}
-                    fill="none"
-                    stroke="#e5e3dc"
-                    strokeWidth="12"
-                  />
-                ) : null}
-                {arcs.map(({ seg, dash, offset }, idx) => (
-                  <circle
-                    key={`${seg.label}-${idx}`}
-                    cx="50"
-                    cy="50"
-                    r={radius}
-                    fill="none"
-                    stroke={seg.color}
-                    strokeWidth="12"
-                    strokeDasharray={`${dash} ${circumference}`}
-                    strokeDashoffset={-offset}
-                  />
-                ))}
-              </svg>
-              {data.centerValue ? (
-                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                  <span className="font-mono text-[13px] font-semibold text-[var(--ink-primary)]">
-                    {String(data.centerValue)}
-                  </span>
-                  <span className="text-[9.5px] text-[var(--ink-muted)]">
-                    {String(data.centerLabel ?? "")}
-                  </span>
-                </div>
-              ) : null}
-            </div>
-            <div className="flex flex-col gap-1.5 text-[11.5px]">
-              {segments.map((seg, idx) => (
-                <div key={`${seg.label}-${idx}`} className="flex items-center justify-between gap-4">
-                  <span className="inline-flex items-center gap-1.5 text-[var(--ink-secondary)]">
-                    <span
-                      className="h-2.5 w-2.5 rounded-sm"
-                      style={{ backgroundColor: seg.color }}
+          <div className="flex flex-col">
+            {renderReactiveMetaStrip(reactiveMeta)}
+            <div className="flex flex-wrap items-center justify-center gap-5 py-1">
+              <div className="relative h-[108px] w-[108px]">
+                <svg viewBox="0 0 100 100" className="h-full w-full -rotate-90" aria-hidden="true">
+                  {rawSum === 0 ? (
+                    <circle
+                      cx="50"
+                      cy="50"
+                      r={radius}
+                      fill="none"
+                      stroke="#e5e3dc"
+                      strokeWidth="12"
                     />
-                    {seg.label}
-                  </span>
-                  <span className="font-mono text-[11px] font-medium text-[var(--ink-primary)]">
-                    {seg.value} ({rawSum > 0 ? ((seg.value / rawSum) * 100).toFixed(0) : "0"}%)
-                  </span>
-                </div>
-              ))}
+                  ) : null}
+                  {arcs.map(({ seg, dash, offset }, idx) => (
+                    <circle
+                      key={`${seg.label}-${idx}`}
+                      cx="50"
+                      cy="50"
+                      r={radius}
+                      fill="none"
+                      stroke={seg.color}
+                      strokeWidth="12"
+                      strokeDasharray={`${dash} ${circumference}`}
+                      strokeDashoffset={-offset}
+                    />
+                  ))}
+                </svg>
+                {data.centerValue ? (
+                  <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+                    <span className="font-mono text-[13px] font-semibold text-[var(--ink-primary)]">
+                      {String(data.centerValue)}
+                    </span>
+                    <span className="text-[9.5px] text-[var(--ink-muted)]">
+                      {String(data.centerLabel ?? "")}
+                    </span>
+                  </div>
+                ) : null}
+              </div>
+              <div className="flex flex-col gap-1.5 text-[11.5px]">
+                {segments.map((seg, idx) => (
+                  <div key={`${seg.label}-${idx}`} className="flex items-center justify-between gap-4">
+                    <span className="inline-flex items-center gap-1.5 text-[var(--ink-secondary)]">
+                      <span
+                        className="h-2.5 w-2.5 rounded-sm"
+                        style={{ backgroundColor: seg.color }}
+                      />
+                      {seg.label}
+                    </span>
+                    <span className="font-mono text-[11px] font-medium text-[var(--ink-primary)]">
+                      {seg.value} ({rawSum > 0 ? ((seg.value / rawSum) * 100).toFixed(0) : "0"}%)
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
         );
@@ -1722,7 +1946,10 @@ export function LiveUiRenderer({
       }
 
       case "timeline_schedule": {
-        const stateKey = typeof data.stateKey === "string" && data.stateKey ? data.stateKey : "activeDay";
+        const stateKey =
+          (typeof data.stateKey === "string" && data.stateKey.trim()) ||
+          widget.readsState[0] ||
+          "activeDay";
         const activeVal = String(state[stateKey] ?? data.activeDay ?? "");
         const daysMap =
           data.days && typeof data.days === "object" && !Array.isArray(data.days)
@@ -1736,13 +1963,14 @@ export function LiveUiRenderer({
           }
           return [];
         };
+        const resolvedItems = asRecordArray(data.items);
         const activeDayItems = daysMap && activeVal ? pickDayItems(daysMap[activeVal]) : [];
         const fallbackDayItems = daysMap ? pickDayItems(Object.values(daysMap)[0]) : [];
         const rawItems =
-          activeDayItems.length > 0
-            ? activeDayItems
-            : asRecordArray(data.items).length > 0
-              ? asRecordArray(data.items)
+          resolvedItems.length > 0 || reactiveMeta?.emptyByFilter
+            ? resolvedItems
+            : activeDayItems.length > 0
+              ? activeDayItems
               : fallbackDayItems;
         const items = rawItems.map((it, idx) => ({
           time: String(it.time ?? `#${idx + 1}`),
@@ -1753,47 +1981,68 @@ export function LiveUiRenderer({
         }));
         return (
           <div className="flex flex-col gap-2.5">
-            {items.map((item, idx) => (
-              <div key={`${item.time}-${item.title}-${idx}`} className="flex gap-3">
-                <div className="w-12 shrink-0 pt-1 font-mono text-[11px] font-semibold" style={{ color: accent }}>
-                  {item.time}
-                </div>
-                <div className="flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-3 py-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[12.5px] font-medium text-[var(--ink-primary)]">
-                      {item.title}
-                    </span>
-                    {item.duration ? (
-                      <span className="shrink-0 font-mono text-[10px] text-[var(--ink-muted)]">
-                        {item.duration}
-                      </span>
-                    ) : null}
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                    {item.location ? `${item.location} · ` : ""}
-                    {item.note ?? ""}
-                  </div>
-                </div>
+            {renderReactiveMetaStrip(reactiveMeta)}
+            {items.length === 0 && reactiveMeta?.emptyByFilter ? (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed border-[var(--border-strong)] px-3 py-2.5 text-[11.5px] text-[var(--ink-muted)]">
+                <span>当前筛选条件下暂无匹配的行程节点</span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    clearFilterKeys(reactiveMeta.filterStateKeys);
+                  }}
+                  className="shrink-0 rounded-full border border-[var(--border-strong)] px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--ink-primary)]"
+                >
+                  显示全部
+                </button>
               </div>
-            ))}
+            ) : (
+              items.map((item, idx) => (
+                <div key={`${item.time}-${item.title}-${idx}`} className="flex gap-3">
+                  <div className="w-12 shrink-0 pt-1 font-mono text-[11px] font-semibold" style={{ color: accent }}>
+                    {item.time}
+                  </div>
+                  <div className="flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-3 py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12.5px] font-medium text-[var(--ink-primary)]">
+                        {item.title}
+                      </span>
+                      {item.duration ? (
+                        <span className="shrink-0 font-mono text-[10px] text-[var(--ink-muted)]">
+                          {item.duration}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                      {item.location ? `${item.location} · ` : ""}
+                      {item.note ?? ""}
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         );
       }
 
       case "map_route_placeholder": {
-        const stateKey = typeof data.stateKey === "string" && data.stateKey ? data.stateKey : "activeDay";
+        const stateKey =
+          (typeof data.stateKey === "string" && data.stateKey.trim()) ||
+          widget.readsState[0] ||
+          "activeDay";
         const activeVal = String(state[stateKey] ?? data.activeDay ?? "");
         const routesMap =
           data.routes && typeof data.routes === "object" && !Array.isArray(data.routes)
             ? (data.routes as Record<string, unknown>)
             : undefined;
+        const resolvedStops = asArray<MapStopInput>(data.stops);
         const activeStops = routesMap && activeVal ? asArray<MapStopInput>(routesMap[activeVal]) : [];
         const fallbackStops = routesMap ? asArray<MapStopInput>(Object.values(routesMap)[0]) : [];
         const stops =
-          activeStops.length > 0
-            ? activeStops
-            : asArray<MapStopInput>(data.stops).length > 0
-              ? asArray<MapStopInput>(data.stops)
+          resolvedStops.length > 0
+            ? resolvedStops
+            : activeStops.length > 0
+              ? activeStops
               : fallbackStops;
         const waterFeatures = Array.isArray(data.waterFeatures)
           ? (data.waterFeatures as MapWaterFeatureInput[])
@@ -1803,21 +2052,24 @@ export function LiveUiRenderer({
           widget.writesState[0] ||
           undefined;
         return (
-          <InteractiveMap2D
-            centerLabel={String(data.centerLabel ?? "2D 空间动线")}
-            stops={stops}
-            waterFeatures={waterFeatures}
-            accent={accent}
-            device={device}
-            focusedStopName={focusedEntity?.name ?? null}
-            focusedStopSeq={focusedEntity?.seq ?? 0}
-            onSelectStop={(stop) => {
-              toggleFocusedEntity(stop.name, widget.id);
-              if (mapWriteKey) {
-                updateState(mapWriteKey, stop.name);
-              }
-            }}
-          />
+          <div className="flex flex-col">
+            {renderReactiveMetaStrip(reactiveMeta)}
+            <InteractiveMap2D
+              centerLabel={String(data.centerLabel ?? "2D 空间动线")}
+              stops={stops}
+              waterFeatures={waterFeatures}
+              accent={accent}
+              device={device}
+              focusedStopName={focusedEntity?.name ?? null}
+              focusedStopSeq={focusedEntity?.seq ?? 0}
+              onSelectStop={(stop) => {
+                toggleFocusedEntity(stop.name, widget.id);
+                if (mapWriteKey) {
+                  updateState(mapWriteKey, stop.name);
+                }
+              }}
+            />
+          </div>
         );
       }
 
@@ -2025,6 +2277,7 @@ export function LiveUiRenderer({
         const bullets = asArray<unknown>(data.bullets).map((b) => String(b ?? "")).filter(Boolean);
         return (
           <div className="flex flex-col gap-2">
+            {renderReactiveMetaStrip(reactiveMeta)}
             {data.heading ? (
               <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
                 {String(data.heading)}
@@ -2496,10 +2749,11 @@ export function LiveUiRenderer({
       }
 
       case "date_time_picker": {
-        const stateKey =
-          typeof data.stateKey === "string" && data.stateKey.trim()
-            ? data.stateKey.trim()
-            : "selectedDate";
+        const { primaryKey: stateKey, writeKeys } = resolveControlStateKeys(
+          widget,
+          data.stateKey,
+          "selectedDate",
+        );
         const mode =
           data.mode === "time" || data.mode === "datetime" ? data.mode : "date";
         const timeStateKey =
@@ -2514,9 +2768,13 @@ export function LiveUiRenderer({
           .map((s) => String(s ?? "").trim())
           .filter(Boolean);
 
-        const currentDateVal = String(
-          state[stateKey] ?? quickPresets[0]?.value ?? "",
-        );
+        const rawDateVal =
+          writeKeys
+            .map((k) => state[k])
+            .find((v) => v !== undefined && v !== null && String(v).trim() !== "") ??
+          quickPresets[0]?.value ??
+          "";
+        const currentDateVal = String(rawDateVal);
         const currentTimeSlot = String(
           state[timeStateKey] ?? timeSlots[0] ?? "",
         );
@@ -2539,7 +2797,9 @@ export function LiveUiRenderer({
             {quickPresets.length > 0 ? (
               <div className="flex flex-wrap gap-1.5">
                 {quickPresets.map((preset, idx) => {
-                  const active = currentDateVal === preset.value;
+                  const active =
+                    currentDateVal === preset.value ||
+                    currentDateVal === preset.label;
                   return (
                     <button
                       key={`${preset.value}-${idx}`}
@@ -2547,7 +2807,7 @@ export function LiveUiRenderer({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        updateState(stateKey, preset.value);
+                        updateStateMany(writeKeys, preset.value);
                       }}
                       className={`rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition ${
                         active
@@ -2602,7 +2862,7 @@ export function LiveUiRenderer({
                 value={isNativeIsoValid ? currentDateVal : ""}
                 onClick={(e) => e.stopPropagation()}
                 onChange={(e) => {
-                  if (e.target.value) updateState(stateKey, e.target.value);
+                  if (e.target.value) updateStateMany(writeKeys, e.target.value);
                 }}
                 style={{ colorScheme: isDarkSurface ? "dark" : "light" }}
                 className="rounded-md border border-[var(--border-strong)] bg-[var(--surface-card)] px-2.5 py-1 font-mono text-[12px] text-[var(--ink-primary)] focus:outline-none"
@@ -3533,13 +3793,25 @@ export function LiveUiRenderer({
       if (
         w.componentType === "segmented_toggle" ||
         w.componentType === "tab_switcher" ||
-        w.componentType === "filter_bar"
+        w.componentType === "filter_bar" ||
+        w.componentType === "date_time_picker"
       ) {
-        for (const k of w.writesState) keys.add(k);
+        for (const k of w.writesState) {
+          if (k.trim()) keys.add(k.trim());
+        }
+        const payload = baseWidgetData[w.id];
+        if (payload && typeof payload.stateKey === "string" && payload.stateKey.trim()) {
+          keys.add(payload.stateKey.trim());
+        }
+        if (w.componentType === "filter_bar" && payload) {
+          for (const f of asRecordArray(payload.facets)) {
+            if (typeof f.key === "string" && f.key.trim()) keys.add(f.key.trim());
+          }
+        }
       }
     }
     return keys;
-  }, [blueprint.widgetPlan.widgets]);
+  }, [blueprint.widgetPlan.widgets, baseWidgetData]);
 
   const patchedWidgetIdSet = useMemo(
     () => new Set(computeOutcome.patchedWidgets),
@@ -4702,13 +4974,24 @@ export function LiveUiRenderer({
                   const isPulsing = Boolean(
                     livePulse &&
                       widget.interactionRole === "display" &&
-                      (widget.readsState.includes(livePulse.stateKey) ||
+                      (livePulse.stateKeys.some((k) =>
+                        widget.readsState.includes(k),
+                      ) ||
                         patchedWidgetIdSet.has(widget.id) ||
-                        (controlWriteKeySet.has(livePulse.stateKey) &&
+                        (livePulse.stateKeys.some((k) =>
+                          controlWriteKeySet.has(k),
+                        ) &&
                           (widget.componentType === "comparison_table" ||
                             widget.componentType === "item_card_grid" ||
                             widget.componentType === "media_gallery" ||
-                            widget.componentType === "calendar_agenda"))),
+                            widget.componentType === "calendar_agenda" ||
+                            widget.componentType === "bar_line_chart" ||
+                            widget.componentType === "kpi_metric_row" ||
+                            widget.componentType === "donut_breakdown_chart" ||
+                            widget.componentType === "timeline_schedule" ||
+                            widget.componentType === "map_route_placeholder" ||
+                            widget.componentType === "markdown_brief" ||
+                            widget.componentType === "key_value_details"))),
                   );
                   const dockedControls = dockedControlsByTarget.get(widget.id) ?? [];
                   const singleDockedCtrl =

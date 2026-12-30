@@ -403,16 +403,59 @@ export function executeDynamicCompute(
       };
     }
 
+    const DYNAMIC_CONTENT_KEYS = [
+      "metrics",
+      "rows",
+      "items",
+      "series",
+      "segments",
+      "pairs",
+      "heading",
+      "bullets",
+      "message",
+      "stops",
+      "groups",
+      "events",
+      "rings",
+    ] as const;
+
     const merged: Record<string, Record<string, unknown>> = { ...baseData };
     const patchedWidgets: string[] = [];
 
     for (const [widgetId, patch] of Object.entries(result)) {
       if (!Object.prototype.hasOwnProperty.call(baseData, widgetId)) continue;
       if (!isPlainRecord(patch)) continue;
-      merged[widgetId] = {
+      const nextPayload: Record<string, unknown> = {
         ...baseData[widgetId],
         ...patch,
       };
+      // If computeScript explicitly produced fresh content fields without providing new static maps,
+      // strip stale `views` / `byState` (and `days`/`routes` when `items`/`stops` are patched)
+      // so reactive-bridge never overwrites dynamic multi-toggle results with stale single-key views.
+      const patchSuppliesContent = DYNAMIC_CONTENT_KEYS.some((k) =>
+        Object.prototype.hasOwnProperty.call(patch, k),
+      );
+      if (patchSuppliesContent) {
+        if (!Object.prototype.hasOwnProperty.call(patch, "views")) {
+          delete nextPayload.views;
+        }
+        if (!Object.prototype.hasOwnProperty.call(patch, "byState")) {
+          delete nextPayload.byState;
+        }
+        if (
+          Object.prototype.hasOwnProperty.call(patch, "items") &&
+          !Object.prototype.hasOwnProperty.call(patch, "days")
+        ) {
+          delete nextPayload.days;
+        }
+        if (
+          Object.prototype.hasOwnProperty.call(patch, "stops") &&
+          !Object.prototype.hasOwnProperty.call(patch, "routes")
+        ) {
+          delete nextPayload.routes;
+        }
+      }
+      merged[widgetId] = nextPayload;
       patchedWidgets.push(widgetId);
     }
 
@@ -461,11 +504,19 @@ function findInvalidComputedToken(value: unknown, path = "$"): string | null {
 export function buildStatePerturbations(
   initialState: Record<string, unknown>,
   baseWidgetData: Record<string, Record<string, unknown>>,
+  widgets?: WidgetSpec[],
 ): Array<{ key: string; nextState: Record<string, unknown> }> {
   const probes: Array<{ key: string; nextState: Record<string, unknown> }> = [];
   const seenKeys = new Set<string>();
+  const widgetById = new Map((widgets ?? []).map((w) => [w.id, w]));
 
-  for (const payload of Object.values(baseWidgetData)) {
+  for (const [widgetId, payload] of Object.entries(baseWidgetData)) {
+    const declaredWrite = widgetById.get(widgetId)?.writesState[0]?.trim() || "";
+    const resolvedStateKey =
+      typeof payload.stateKey === "string" && payload.stateKey.trim()
+        ? payload.stateKey.trim()
+        : declaredWrite;
+
     // parameter_slider
     const sliders = payload.sliders;
     if (Array.isArray(sliders)) {
@@ -483,8 +534,8 @@ export function buildStatePerturbations(
     }
 
     // segmented_toggle
-    if (typeof payload.stateKey === "string" && Array.isArray(payload.options)) {
-      const k = payload.stateKey;
+    if (resolvedStateKey && Array.isArray(payload.options)) {
+      const k = resolvedStateKey;
       if (!seenKeys.has(k)) {
         const cur = String(initialState[k] ?? "");
         const alt = payload.options.find(
@@ -498,8 +549,8 @@ export function buildStatePerturbations(
     }
 
     // tab_switcher
-    if (typeof payload.stateKey === "string" && Array.isArray(payload.tabs)) {
-      const k = payload.stateKey;
+    if (resolvedStateKey && Array.isArray(payload.tabs)) {
+      const k = resolvedStateKey;
       if (!seenKeys.has(k)) {
         const cur = String(initialState[k] ?? "");
         const alt = payload.tabs.find(
@@ -539,8 +590,8 @@ export function buildStatePerturbations(
     }
 
     // date_time_picker (quickPresets + timeSlots)
-    if (typeof payload.stateKey === "string" && Array.isArray(payload.quickPresets)) {
-      const k = payload.stateKey;
+    if (resolvedStateKey && Array.isArray(payload.quickPresets)) {
+      const k = resolvedStateKey;
       if (!seenKeys.has(k)) {
         const cur = String(initialState[k] ?? "");
         const alt = payload.quickPresets.find(
@@ -566,19 +617,28 @@ export function buildStatePerturbations(
 
     // filter_bar (facets)
     if (Array.isArray(payload.facets)) {
-      for (const f of payload.facets) {
-        if (!isPlainRecord(f) || typeof f.key !== "string" || seenKeys.has(f.key)) continue;
+      const widgetWrites = widgetById.get(widgetId)?.writesState ?? [];
+      payload.facets.forEach((f, fIdx) => {
+        if (!isPlainRecord(f)) return;
+        const facetKey =
+          typeof f.key === "string" && f.key.trim()
+            ? f.key.trim()
+            : widgetWrites[fIdx]?.trim() || "";
+        if (!facetKey || seenKeys.has(facetKey)) return;
         if (Array.isArray(f.options)) {
-          const cur = String(initialState[f.key] ?? "");
+          const cur = String(initialState[facetKey] ?? "");
           const alt = f.options.find(
             (o) => isPlainRecord(o) && typeof o.value === "string" && o.value !== cur,
           );
           if (alt && isPlainRecord(alt)) {
-            seenKeys.add(f.key);
-            probes.push({ key: f.key, nextState: { ...initialState, [f.key]: alt.value } });
+            seenKeys.add(facetKey);
+            probes.push({
+              key: facetKey,
+              nextState: { ...initialState, [facetKey]: alt.value },
+            });
           }
         }
-      }
+      });
     }
 
     // checklist_panel (items -> checked array + *_count + *_pct)
@@ -586,7 +646,7 @@ export function buildStatePerturbations(
       const ckKey =
         typeof payload.stateKey === "string" && payload.stateKey.trim()
           ? payload.stateKey.trim()
-          : null;
+          : declaredWrite || null;
       if (ckKey && !seenKeys.has(ckKey)) {
         const allIds = payload.items
           .map((it, idx) =>
@@ -649,7 +709,51 @@ export function buildStatePerturbations(
     }
   }
 
-  return probes.slice(0, 4);
+  return probes.slice(0, 8);
+}
+
+/**
+ * Probes a blueprint's `computeScript` across all interactive controls once (cached at render setup)
+ * to determine, per widget, which state keys the script ACTUALLY handles dynamically.
+ * This prevents declarative `reactive-bridge` from double-filtering a panel (e.g., slicing away
+ * the 2nd city column or sibling KPIs) on toggles already owned by `computeScript`, while still
+ * allowing `reactive-bridge` to rescue any toggle that `computeScript` forgot for a specific panel!
+ */
+export function computeWidgetHandledStateKeys(
+  script: string | undefined,
+  initialState: Record<string, unknown>,
+  baseWidgetData: Record<string, Record<string, unknown>>,
+  widgets?: WidgetSpec[],
+): Record<string, ReadonlySet<string>> {
+  const result: Record<string, Set<string>> = {};
+  if (!script || !script.trim()) return result;
+
+  const baseRun = executeDynamicCompute(script, initialState, baseWidgetData);
+  if (!baseRun.ok || baseRun.patchedWidgets.length === 0) return result;
+
+  const baseJsonByWidget = new Map<string, string>();
+  for (const wid of baseRun.patchedWidgets) {
+    baseJsonByWidget.set(wid, JSON.stringify(baseRun.data[wid]));
+  }
+
+  const probes = buildStatePerturbations(initialState, baseWidgetData, widgets);
+  for (const probe of probes) {
+    const nextRun = executeDynamicCompute(script, probe.nextState, baseWidgetData);
+    if (!nextRun.ok) continue;
+    for (const wid of baseRun.patchedWidgets) {
+      const nextJson = JSON.stringify(nextRun.data[wid]);
+      if (nextJson !== baseJsonByWidget.get(wid)) {
+        let set = result[wid];
+        if (!set) {
+          set = new Set<string>();
+          result[wid] = set;
+        }
+        set.add(probe.key);
+      }
+    }
+  }
+
+  return result;
 }
 
 /**
@@ -707,7 +811,7 @@ export function verifyDynamicComputeScript(
     baseRun.patchedWidgets.map((wid) => baseRun.data[wid]),
   );
 
-  const probes = buildStatePerturbations(initialState, baseWidgetData);
+  const probes = buildStatePerturbations(initialState, baseWidgetData, widgets);
   const testedStateKeys: string[] = [];
   let reactiveVerified = false;
 

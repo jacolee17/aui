@@ -3,7 +3,8 @@ import type {
   StateEntry,
   WidgetDataEntry,
 } from "@/lib/schemas/runtime";
-import { executeDynamicCompute } from "./dynamic-compute";
+import type { WidgetSpec } from "@/lib/schemas/widgets";
+import { buildStatePerturbations, executeDynamicCompute } from "./dynamic-compute";
 
 export function parseStateMap(entries: StateEntry[]): Record<string, unknown> {
   const map: Record<string, unknown> = {};
@@ -994,4 +995,68 @@ export function computeLiveWidgetData(
   computeScript?: string,
 ): Record<string, Record<string, unknown>> {
   return computeLiveWidgetDataWithMeta(profile, state, baseData, computeScript).data;
+}
+
+/**
+ * Probes `computeLiveWidgetDataWithMeta` once per control key perturbation (covering both
+ * `dynamic_js` computeScripts and built-in profiles) to discover, per widget, which state keys
+ * are already handled dynamically. Downstream declarative `reactive-bridge` skips those keys
+ * for that widget so it never double-filters a dynamically computed multi-entity panel, while
+ * still rescuing any toggle that the compute script omitted for a panel.
+ */
+export function detectComputeHandledKeysByWidget(
+  profile: ComputeProfile,
+  initialState: Record<string, unknown>,
+  baseData: Record<string, Record<string, unknown>>,
+  computeScript?: string,
+  widgets?: WidgetSpec[],
+): Record<string, ReadonlySet<string>> {
+  const result: Record<string, Set<string>> = {};
+  const hasScript = Boolean(computeScript && computeScript.trim().length > 0);
+  if (!hasScript && (profile === "none" || profile === "dynamic_js")) {
+    return result;
+  }
+
+  const baseOutcome = computeLiveWidgetDataWithMeta(
+    profile,
+    initialState,
+    baseData,
+    computeScript,
+  );
+  if (baseOutcome.mode === "static" || baseOutcome.error) {
+    return result;
+  }
+
+  const candidateIds =
+    baseOutcome.patchedWidgets.length > 0
+      ? baseOutcome.patchedWidgets
+      : Object.keys(baseOutcome.data);
+  const baseJsonByWidget = new Map<string, string>();
+  for (const wid of candidateIds) {
+    baseJsonByWidget.set(wid, JSON.stringify(baseOutcome.data[wid]));
+  }
+
+  const probes = buildStatePerturbations(initialState, baseData, widgets);
+  for (const probe of probes) {
+    const nextOutcome = computeLiveWidgetDataWithMeta(
+      profile,
+      probe.nextState,
+      baseData,
+      computeScript,
+    );
+    if (nextOutcome.error) continue;
+    for (const wid of candidateIds) {
+      const nextJson = JSON.stringify(nextOutcome.data[wid]);
+      if (nextJson !== baseJsonByWidget.get(wid)) {
+        let set = result[wid];
+        if (!set) {
+          set = new Set<string>();
+          result[wid] = set;
+        }
+        set.add(probe.key);
+      }
+    }
+  }
+
+  return result;
 }

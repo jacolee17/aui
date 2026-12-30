@@ -32,11 +32,27 @@ const NON_FILTER_VALUES = new Set([
   "全部",
   "全部类型",
   "全部预算",
+  "全部城市",
+  "全部日期",
+  "全部项目",
+  "全部维度",
   "不限",
   "default",
   "默认",
   "综合",
   "综合排序",
+  "对比",
+  "横评",
+  "双城",
+  "两地",
+  "两地对比",
+  "总览",
+  "全览",
+  "both",
+  "compare",
+  "overview",
+  "all_days",
+  "all_cities",
   "any",
   "*",
 ]);
@@ -138,13 +154,23 @@ export function detectPriceRangeDirective(
   }
 
   // Explicit range: "100-300元", "¥150~300", "200至500"
+  // Guard against calendar dates like "01-01", "12-30", "元旦 (01-01)", "今日 (12-30)", "2026-12-30"
+  const hasCurrencyCue = /(?:¥|￥|人均|预算|消费|价格|价位|\d\s*元(?!旦|年|宵)|元\/人|块|\/人)/i.test(clean);
+  const looksLikeDateText =
+    /(?:今日|今天|明日|明天|后日|后天|元旦|日期|周[一二三四五六日天]|星期|\d{4}[-/.]\d{1,2})/.test(
+      clean,
+    );
   const rangeMatch = clean.match(
     /(?:¥|￥|人均|预算)?\s*(\d{2,5})\s*[-~～至到]\s*(?:¥|￥)?\s*(\d{2,5})\s*(?:元|块|\/人)?/,
   );
-  if (rangeMatch) {
-    const a = Number(rangeMatch[1]);
-    const b = Number(rangeMatch[2]);
-    if (Number.isFinite(a) && Number.isFinite(b)) {
+  if (rangeMatch && (hasCurrencyCue || !looksLikeDateText)) {
+    const rawA = rangeMatch[1];
+    const rawB = rangeMatch[2];
+    const a = Number(rawA);
+    const b = Number(rawB);
+    const zeroPaddedDate = /^0\d$/.test(rawA) || /^0\d$/.test(rawB);
+    const looksLikeMonthDay = !hasCurrencyCue && (zeroPaddedDate || a < 20 || b <= a);
+    if (!looksLikeMonthDay && Number.isFinite(a) && Number.isFinite(b)) {
       return { min: Math.min(a, b), max: Math.max(a, b), label: clean };
     }
   }
@@ -516,98 +542,697 @@ export function matchesFocusedEntityInCollection(
   return matchesFocusedEntity(focusedEntity, candidates);
 }
 
+const WIDGET_PAYLOAD_FIELD_MARKERS = new Set([
+  "metrics",
+  "rows",
+  "columns",
+  "items",
+  "series",
+  "legend",
+  "segments",
+  "pairs",
+  "heading",
+  "bullets",
+  "conclusion",
+  "message",
+  "severity",
+  "stops",
+  "groups",
+  "events",
+  "rings",
+  "title",
+  "subtitle",
+]);
+
+function isPlainObjectRecord(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === "object" && !Array.isArray(val);
+}
+
+function looksLikeWidgetPayload(obj: Record<string, unknown>): boolean {
+  return Object.keys(obj).some((k) => WIDGET_PAYLOAD_FIELD_MARKERS.has(k));
+}
+
+interface ResolvedControlToken {
+  key: string;
+  rawValue: string;
+  displayLabel: string;
+  synonyms: string[];
+  isNonFilter: boolean;
+}
+
 /**
- * Resolves declarative cross-widget reactivity on display widgets:
- * 1. `views` / `byState` slice switching driven by `stateKey` or `widget.readsState[0]`.
- * 2. Numeric price/budget range filtering (e.g. "300元以下", "100-300元").
- * 3. Category / tag / text filtering driven by active tabs, filter bars, or segmented controls.
- * 4. Deterministic live sorting (rating desc, price asc/desc, distance asc) on tables, card grids & galleries.
+ * Maps `(stateKey, optionValue)` -> `optionLabel` across all interactive controls in `allWidgetData`
+ * so English slug state values (e.g. `city="kunming"`, `date="jan1"`, `sort="price_asc"`)
+ * seamlessly resolve against Chinese views keys, table columns, chart legends, and list items.
+ */
+function buildControlOptionLabelMap(
+  allWidgets: WidgetSpec[],
+  allWidgetData?: Record<string, Record<string, unknown>>,
+): Map<string, Map<string, string>> {
+  const result = new Map<string, Map<string, string>>();
+  if (!allWidgetData) return result;
+
+  const recordOption = (key: string, value: string, label: string) => {
+    const cleanKey = key.trim();
+    const cleanVal = value.trim();
+    const cleanLabel = label.trim();
+    if (!cleanKey || !cleanVal || !cleanLabel) return;
+    let map = result.get(cleanKey);
+    if (!map) {
+      map = new Map<string, string>();
+      result.set(cleanKey, map);
+    }
+    map.set(cleanVal.toLowerCase(), cleanLabel);
+  };
+
+  for (const w of allWidgets) {
+    const payload = allWidgetData[w.id];
+    if (!isPlainObjectRecord(payload)) continue;
+    const candidateKeys = new Set<string>(w.writesState);
+    if (typeof payload.stateKey === "string" && payload.stateKey.trim()) {
+      candidateKeys.add(payload.stateKey.trim());
+    }
+
+    if (w.componentType === "segmented_toggle" && Array.isArray(payload.options)) {
+      for (const k of candidateKeys) {
+        for (const opt of asRecordArray(payload.options)) {
+          const v = String(opt.value ?? opt.id ?? "").trim();
+          const l = String(opt.label ?? opt.title ?? v).trim();
+          recordOption(k, v, l);
+        }
+      }
+    } else if (w.componentType === "tab_switcher" && Array.isArray(payload.tabs)) {
+      for (const k of candidateKeys) {
+        for (const tab of asRecordArray(payload.tabs)) {
+          const v = String(tab.id ?? tab.value ?? "").trim();
+          const l = String(tab.label ?? tab.title ?? v).trim();
+          recordOption(k, v, l);
+        }
+      }
+    } else if (w.componentType === "filter_bar" && Array.isArray(payload.facets)) {
+      asRecordArray(payload.facets).forEach((facet, idx) => {
+        const keys = new Set<string>();
+        if (typeof facet.key === "string" && facet.key.trim()) {
+          keys.add(facet.key.trim());
+        }
+        if (w.writesState[idx]) keys.add(w.writesState[idx]);
+        for (const k of keys) {
+          for (const opt of asRecordArray(facet.options)) {
+            const v = String(opt.value ?? opt.id ?? "").trim();
+            const l = String(opt.label ?? opt.title ?? v).trim();
+            recordOption(k, v, l);
+          }
+        }
+      });
+    } else if (w.componentType === "date_time_picker" && Array.isArray(payload.quickPresets)) {
+      for (const k of candidateKeys) {
+        for (const preset of asRecordArray(payload.quickPresets)) {
+          const v = String(preset.value ?? "").trim();
+          const l = String(preset.label ?? v).trim();
+          recordOption(k, v, l);
+        }
+      }
+    } else if (w.componentType === "form_group" && Array.isArray(payload.fields)) {
+      for (const field of asRecordArray(payload.fields)) {
+        const fk = typeof field.key === "string" ? field.key.trim() : "";
+        if (!fk || !Array.isArray(field.options)) continue;
+        for (const opt of asRecordArray(field.options)) {
+          const v = String(opt.value ?? "").trim();
+          const l = String(opt.label ?? v).trim();
+          recordOption(fk, v, l);
+        }
+      }
+    }
+  }
+
+  return result;
+}
+
+function buildResolvedToken(
+  key: string,
+  rawValue: string,
+  labelMap: Map<string, Map<string, string>>,
+): ResolvedControlToken {
+  const cleanVal = rawValue.trim();
+  const label =
+    labelMap.get(key)?.get(cleanVal.toLowerCase()) ?? cleanVal;
+  const synSet = new Set<string>();
+  for (const s of expandFilterTokenSynonyms(cleanVal.toLowerCase())) {
+    synSet.add(s);
+  }
+  if (label.toLowerCase() !== cleanVal.toLowerCase()) {
+    for (const s of expandFilterTokenSynonyms(label.toLowerCase())) {
+      synSet.add(s);
+    }
+  }
+  const isNonFilter =
+    NON_FILTER_VALUES.has(cleanVal.toLowerCase()) ||
+    NON_FILTER_VALUES.has(label.toLowerCase());
+  return {
+    key,
+    rawValue: cleanVal,
+    displayLabel: label,
+    synonyms: Array.from(synSet),
+    isNonFilter,
+  };
+}
+
+function scoreKeyMatchAgainstToken(
+  mapKeyLower: string,
+  token: ResolvedControlToken,
+): number {
+  const rawLower = token.rawValue.toLowerCase();
+  const labelLower = token.displayLabel.toLowerCase();
+  if (mapKeyLower === rawLower || mapKeyLower === labelLower) return 100;
+  if (token.synonyms.some((syn) => mapKeyLower === syn)) return 90;
+  if (
+    (rawLower.length >= 2 && mapKeyLower.includes(rawLower)) ||
+    (labelLower.length >= 2 && mapKeyLower.includes(labelLower))
+  ) {
+    return 70;
+  }
+  if (
+    token.synonyms.some(
+      (syn) =>
+        syn.length >= 2 &&
+        (mapKeyLower.includes(syn) || (mapKeyLower.length >= 2 && syn.includes(mapKeyLower))),
+    )
+  ) {
+    return 55;
+  }
+  if (
+    mapKeyLower.length >= 2 &&
+    (rawLower.includes(mapKeyLower) || labelLower.includes(mapKeyLower))
+  ) {
+    return 45;
+  }
+  return 0;
+}
+
+/**
+ * Multi-key, composite-key, and 2-level nested resolver for `views` / `byState` / `days` / `routes`.
+ * Fixes the classic 2-toggle bug where a panel reading `[k1, k2]` had its `views` keyed by `k2`,
+ * composite `"v1_v2"`, or nested `views[v1][v2]`.
+ */
+function resolveMappedSlice(
+  mapObj: Record<string, unknown>,
+  candidateTokens: ResolvedControlToken[],
+): { matchedValue: unknown; consumedKeys: string[]; matched: boolean } {
+  const keys = Object.keys(mapObj);
+  if (keys.length === 0) {
+    return { matchedValue: undefined, consumedKeys: [], matched: false };
+  }
+
+  const nonEmptyTokens = candidateTokens.filter((t) => t.rawValue.length > 0);
+
+  // 1. Composite-key match: check if any map key matches ≥2 candidate toggles simultaneously
+  // (e.g. "kunming_jan1", "昆明_元旦", "厦门|今日", "元旦-昆明")
+  if (nonEmptyTokens.length >= 2) {
+    let bestCompositeKey: string | null = null;
+    let bestMatchedTokens: ResolvedControlToken[] = [];
+    let bestCompositeScore = 0;
+
+    for (const k of keys) {
+      const kl = k.toLowerCase();
+      const hits: ResolvedControlToken[] = [];
+      let totalScore = 0;
+      for (const tok of nonEmptyTokens) {
+        const sc = scoreKeyMatchAgainstToken(kl, tok);
+        if (sc >= 55) {
+          hits.push(tok);
+          totalScore += sc;
+        }
+      }
+      if (
+        hits.length >= 2 &&
+        (hits.length > bestMatchedTokens.length ||
+          (hits.length === bestMatchedTokens.length && totalScore > bestCompositeScore))
+      ) {
+        bestCompositeKey = k;
+        bestMatchedTokens = hits;
+        bestCompositeScore = totalScore;
+      }
+    }
+
+    if (bestCompositeKey !== null) {
+      return {
+        matchedValue: mapObj[bestCompositeKey],
+        consumedKeys: bestMatchedTokens.map((t) => t.key),
+        matched: true,
+      };
+    }
+  }
+
+  // 2. Single-key match across ALL candidate keys (not only readsState[0]!)
+  let bestKey: string | null = null;
+  let bestToken: ResolvedControlToken | null = null;
+  let bestScore = 0;
+
+  for (let tIdx = 0; tIdx < nonEmptyTokens.length; tIdx += 1) {
+    const tok = nonEmptyTokens[tIdx];
+    for (const k of keys) {
+      const sc = scoreKeyMatchAgainstToken(k.toLowerCase(), tok);
+      // Slight tie-breaker favoring earlier declared candidate keys
+      const weighted = sc > 0 ? sc * 10 - tIdx : 0;
+      if (weighted > bestScore) {
+        bestScore = weighted;
+        bestKey = k;
+        bestToken = tok;
+      }
+    }
+  }
+
+  if (bestKey !== null && bestToken !== null) {
+    const firstSlice = mapObj[bestKey];
+    const consumedKeys = [bestToken.key];
+
+    // 3. Nested 2-level views support: e.g. views["昆明"]["元旦"] -> payload
+    if (
+      isPlainObjectRecord(firstSlice) &&
+      !looksLikeWidgetPayload(firstSlice) &&
+      nonEmptyTokens.length >= 2
+    ) {
+      const remainingTokens = nonEmptyTokens.filter((t) => t.key !== bestToken!.key);
+      const nested = resolveMappedSlice(firstSlice, remainingTokens);
+      if (nested.matched && nested.matchedValue !== undefined) {
+        return {
+          matchedValue: nested.matchedValue,
+          consumedKeys: [...consumedKeys, ...nested.consumedKeys],
+          matched: true,
+        };
+      }
+      // Even if remaining token didn't match, descend into first leaf if it's a payload
+      const firstNested = Object.values(firstSlice)[0];
+      if (isPlainObjectRecord(firstNested) && looksLikeWidgetPayload(firstNested)) {
+        return { matchedValue: firstNested, consumedKeys, matched: true };
+      }
+    }
+
+    return { matchedValue: firstSlice, consumedKeys, matched: true };
+  }
+
+  return { matchedValue: Object.values(mapObj)[0], consumedKeys: [], matched: false };
+}
+
+function itemMatchesResolvedToken(
+  item: Record<string, unknown>,
+  token: ResolvedControlToken,
+): { hasMeta: boolean; matched: boolean; textMatched: boolean } {
+  const resVal = itemMatchesFilterToken(item, token.rawValue.toLowerCase());
+  if (resVal.matched) return resVal;
+  if (token.displayLabel.toLowerCase() !== token.rawValue.toLowerCase()) {
+    const resLabel = itemMatchesFilterToken(item, token.displayLabel.toLowerCase());
+    if (resLabel.matched) return resLabel;
+    return {
+      hasMeta: resVal.hasMeta || resLabel.hasMeta,
+      matched: false,
+      textMatched: resVal.textMatched || resLabel.textMatched,
+    };
+  }
+  return resVal;
+}
+
+/**
+ * Resolves declarative cross-widget reactivity on display widgets (including multi-toggle × multi-panel):
+ * 1. Multi-key / composite / nested `views` / `byState` / `days` / `routes` slice switching.
+ * 2. Entity-column slicing on `comparison_table` (`columns: ["维度", "昆明", "厦门"]`).
+ * 3. Dual-series legend slicing & x-axis filtering on `bar_line_chart`.
+ * 4. Numeric price/budget range filtering (e.g. "300元以下", "100-300元").
+ * 5. Category / tag / text filtering across tables, card grids, KPIs, galleries, timelines, maps, briefs & details.
+ * 6. Deterministic live sorting (rating desc, price asc/desc, distance asc).
  */
 export function resolveReactiveWidgetData(
   widget: WidgetSpec,
   rawData: Record<string, unknown>,
   state: Record<string, unknown>,
   allWidgets: WidgetSpec[],
+  allWidgetData?: Record<string, Record<string, unknown>>,
+  handledByComputeKeys?: ReadonlySet<string>,
 ): ReactiveResolveResult {
   let resolved: Record<string, unknown> = rawData;
+  const labelMap = buildControlOptionLabelMap(allWidgets, allWidgetData);
 
-  // 1. Declarative views / byState slice switching
+  const explicitControlWriteKeys = new Set<string>();
+  for (const w of allWidgets) {
+    if (
+      w.componentType === "tab_switcher" ||
+      w.componentType === "filter_bar" ||
+      w.componentType === "segmented_toggle" ||
+      w.componentType === "date_time_picker"
+    ) {
+      for (const wk of w.writesState) explicitControlWriteKeys.add(wk);
+      const p = allWidgetData?.[w.id];
+      if (isPlainObjectRecord(p) && typeof p.stateKey === "string" && p.stateKey.trim()) {
+        explicitControlWriteKeys.add(p.stateKey.trim());
+      }
+      if (isPlainObjectRecord(p) && Array.isArray(p.facets)) {
+        for (const f of asRecordArray(p.facets)) {
+          if (typeof f.key === "string" && f.key.trim()) {
+            explicitControlWriteKeys.add(f.key.trim());
+          }
+        }
+      }
+    }
+  }
+
+  // Build ordered candidate keys for mapped views (explicit stateKey -> all readsState -> fallback control keys)
+  const viewCandidateKeys: string[] = [];
+  const pushViewKey = (k: unknown) => {
+    if (
+      typeof k === "string" &&
+      k.trim() &&
+      !viewCandidateKeys.includes(k.trim()) &&
+      !handledByComputeKeys?.has(k.trim())
+    ) {
+      viewCandidateKeys.push(k.trim());
+    }
+  };
+  pushViewKey(rawData.stateKey);
+  for (const rk of widget.readsState) pushViewKey(rk);
+  for (const ck of explicitControlWriteKeys) pushViewKey(ck);
+
+  const viewCandidateTokens: ResolvedControlToken[] = viewCandidateKeys
+    .map((k) => {
+      const v = state[k];
+      if (typeof v === "string" || typeof v === "number") {
+        return buildResolvedToken(k, String(v), labelMap);
+      }
+      return null;
+    })
+    .filter((t): t is ResolvedControlToken => t !== null);
+
+  const consumedByViews = new Set<string>();
+
+  // 1A. Declarative views / byState slice switching (supports multi-toggle, composite & nested keys)
   const viewsMap =
-    rawData.views && typeof rawData.views === "object" && !Array.isArray(rawData.views)
-      ? (rawData.views as Record<string, unknown>)
-      : rawData.byState &&
-          typeof rawData.byState === "object" &&
-          !Array.isArray(rawData.byState)
-        ? (rawData.byState as Record<string, unknown>)
+    isPlainObjectRecord(rawData.views)
+      ? rawData.views
+      : isPlainObjectRecord(rawData.byState)
+        ? rawData.byState
         : null;
 
   if (viewsMap) {
-    const stateKey =
-      (typeof rawData.stateKey === "string" && rawData.stateKey.trim()) ||
-      widget.readsState[0] ||
-      "activeTab";
-    const activeVal = String(state[stateKey] ?? "").trim();
-    const activeLower = activeVal.toLowerCase();
-    const activeSyns = expandFilterTokenSynonyms(activeLower);
-    let slice = activeVal ? viewsMap[activeVal] : undefined;
-    if (!slice && activeVal) {
-      const matchedKey = Object.keys(viewsMap).find((k) => {
-        const kl = k.toLowerCase();
-        return (
-          kl === activeLower ||
-          kl.includes(activeLower) ||
-          activeLower.includes(kl) ||
-          activeSyns.some((syn) => kl === syn || kl.includes(syn) || (kl.length >= 2 && syn.includes(kl)))
-        );
-      });
-      if (matchedKey) slice = viewsMap[matchedKey];
-    }
-    if (!slice) slice = Object.values(viewsMap)[0];
-    if (slice && typeof slice === "object" && !Array.isArray(slice)) {
+    const { matchedValue, consumedKeys } = resolveMappedSlice(
+      viewsMap,
+      viewCandidateTokens,
+    );
+    for (const ck of consumedKeys) consumedByViews.add(ck);
+    if (isPlainObjectRecord(matchedValue)) {
       resolved = {
         ...rawData,
-        ...(slice as Record<string, unknown>),
+        ...matchedValue,
       };
     }
   }
 
-  // 2. Collect active state tokens from relevant control keys
-  const relevantKeys = new Set<string>(widget.readsState);
+  // 1B. Timeline `days` map resolution (so a 2nd toggle can also filter `items` after day selection)
   if (
-    widget.componentType === "media_gallery" ||
-    widget.componentType === "item_card_grid" ||
-    widget.componentType === "comparison_table" ||
-    widget.componentType === "calendar_agenda"
+    widget.componentType === "timeline_schedule" &&
+    isPlainObjectRecord(resolved.days)
   ) {
-    for (const w of allWidgets) {
-      if (
-        w.componentType === "tab_switcher" ||
-        w.componentType === "filter_bar" ||
-        w.componentType === "segmented_toggle"
-      ) {
-        for (const wk of w.writesState) {
-          relevantKeys.add(wk);
-        }
-      }
+    const remainingForDays = viewCandidateTokens.filter(
+      (t) => !consumedByViews.has(t.key),
+    );
+    const { matchedValue, consumedKeys } = resolveMappedSlice(
+      resolved.days,
+      remainingForDays.length > 0 ? remainingForDays : viewCandidateTokens,
+    );
+    for (const ck of consumedKeys) consumedByViews.add(ck);
+    const dayItems = Array.isArray(matchedValue)
+      ? matchedValue
+      : isPlainObjectRecord(matchedValue) && Array.isArray(matchedValue.items)
+        ? matchedValue.items
+        : null;
+    if (dayItems && dayItems.length > 0) {
+      resolved = { ...resolved, items: dayItems };
+    }
+  }
+
+  // 1C. Map `routes` map resolution (so a 2nd toggle can also filter `stops` after route/day selection)
+  if (
+    widget.componentType === "map_route_placeholder" &&
+    isPlainObjectRecord(resolved.routes)
+  ) {
+    const remainingForRoutes = viewCandidateTokens.filter(
+      (t) => !consumedByViews.has(t.key),
+    );
+    const { matchedValue, consumedKeys } = resolveMappedSlice(
+      resolved.routes,
+      remainingForRoutes.length > 0 ? remainingForRoutes : viewCandidateTokens,
+    );
+    for (const ck of consumedKeys) consumedByViews.add(ck);
+    const routeStops = Array.isArray(matchedValue)
+      ? matchedValue
+      : isPlainObjectRecord(matchedValue) && Array.isArray(matchedValue.stops)
+        ? matchedValue.stops
+        : null;
+    if (routeStops && routeStops.length > 0) {
+      resolved = { ...resolved, stops: routeStops };
+    }
+  }
+
+  // 2. Collect active state tokens from declared `readsState` keys PLUS safe fallback scan
+  // across `explicitControlWriteKeys` for display widgets (covers cases where Phase 2 forgot
+  // to declare Toggle 2 in Panel 2's `readsState`, while preventing undeclared keys from
+  // ever emptying an unrelated panel).
+  const declaredKeySet = new Set<string>(widget.readsState);
+  if (typeof rawData.stateKey === "string" && rawData.stateKey.trim()) {
+    declaredKeySet.add(rawData.stateKey.trim());
+  }
+  const relevantKeys = new Set<string>(declaredKeySet);
+  if (widget.interactionRole === "display") {
+    for (const wk of explicitControlWriteKeys) {
+      relevantKeys.add(wk);
     }
   }
 
   const SELECTION_ONLY_STATE_KEY_RE =
     /^(selected|active|focused|current)(shop|store|item|place|spot|restaurant|target|entity|media|card|row|stop)/i;
 
-  const activeEntries: Array<{ key: string; value: string }> = [];
+  const activeTokens: Array<ResolvedControlToken & { isDeclared: boolean }> = [];
   for (const key of relevantKeys) {
-    if (SELECTION_ONLY_STATE_KEY_RE.test(key)) continue;
+    if (consumedByViews.has(key)) continue;
+    // Never double-filter a widget on a state key that dynamic `computeScript` already handles for this widget
+    if (handledByComputeKeys?.has(key)) continue;
+    // Skip row/pin selection state keys UNLESS an explicit toggle/tab/filter control writes that key
+    if (SELECTION_ONLY_STATE_KEY_RE.test(key) && !explicitControlWriteKeys.has(key)) {
+      continue;
+    }
     const val = state[key];
     if (typeof val === "string") {
-      const trimmed = val.trim();
-      if (trimmed && !NON_FILTER_VALUES.has(trimmed.toLowerCase())) {
-        activeEntries.push({ key, value: trimmed });
+      const tok = buildResolvedToken(key, val, labelMap);
+      if (tok.rawValue && !tok.isNonFilter) {
+        activeTokens.push({
+          ...tok,
+          isDeclared: declaredKeySet.size === 0 || declaredKeySet.has(key),
+        });
       }
     }
   }
 
-  if (activeEntries.length === 0) {
+  if (activeTokens.length === 0) {
+    return { data: resolved, meta: null };
+  }
+
+  // Separate sort directives, price-range directives, and tag/entity filter tokens
+  let sortDirective: SortDirective | null = null;
+  const priceRangeDirectives: Array<{
+    key: string;
+    dir: PriceRangeDirective;
+    isDeclared: boolean;
+  }> = [];
+  const tagFilterTokens: Array<ResolvedControlToken & { isDeclared: boolean }> = [];
+
+  for (const tok of activeTokens) {
+    const maybeSort =
+      detectSortDirective(tok.rawValue) ??
+      (tok.displayLabel !== tok.rawValue
+        ? detectSortDirective(tok.displayLabel)
+        : null);
+    if (maybeSort) {
+      if (!sortDirective || tok.isDeclared) {
+        sortDirective = { ...maybeSort, label: tok.displayLabel };
+      }
+      continue;
+    }
+    const maybeRange =
+      detectPriceRangeDirective(tok.rawValue) ??
+      (tok.displayLabel !== tok.rawValue
+        ? detectPriceRangeDirective(tok.displayLabel)
+        : null);
+    if (maybeRange) {
+      priceRangeDirectives.push({
+        key: tok.key,
+        dir: { ...maybeRange, label: tok.displayLabel },
+        isDeclared: tok.isDeclared,
+      });
+      continue;
+    }
+    tagFilterTokens.push(tok);
+  }
+
+  const appliedFilterTokens: string[] = [];
+  const appliedFilterKeys = new Set<string>();
+  const consumedTagKeys = new Set<string>();
+  let structuralMutated = false;
+
+  // 2B. Entity-Column Slicing on `comparison_table`
+  // Supports both single-dimension columns (["维度", "昆明", "厦门"]) and multi-dimension columns
+  // (["维度", "昆明今日", "昆明元旦", "厦门今日", "厦门元旦"]) across 2+ toggles.
+  if (
+    widget.componentType === "comparison_table" &&
+    Array.isArray(resolved.columns) &&
+    resolved.columns.length >= 3 &&
+    Array.isArray(resolved.rows)
+  ) {
+    for (const tok of tagFilterTokens) {
+      const cols = Array.isArray(resolved.columns)
+        ? resolved.columns.map((c) => String(c ?? ""))
+        : [];
+      if (cols.length < 3) break;
+      const entityCols = cols.slice(1);
+      const matchedIndices: number[] = [];
+      entityCols.forEach((colLabel, idx) => {
+        if (scoreKeyMatchAgainstToken(colLabel.toLowerCase(), tok) >= 55) {
+          matchedIndices.push(idx);
+        }
+      });
+      if (matchedIndices.length >= 1 && matchedIndices.length < entityCols.length) {
+        const nextCols = [cols[0], ...matchedIndices.map((i) => entityCols[i])];
+        const origRows = asRecordArray(resolved.rows);
+        const nextRows = origRows.map((row) => {
+          const vals = Array.isArray(row.values) ? row.values : [];
+          return {
+            ...row,
+            values: matchedIndices.map((i) => vals[i] ?? ""),
+          };
+        });
+        resolved = {
+          ...resolved,
+          columns: nextCols,
+          rows: nextRows,
+          highlightCol: matchedIndices.length === 1 ? 1 : -1,
+        };
+        appliedFilterTokens.push(tok.displayLabel);
+        appliedFilterKeys.add(tok.key);
+        consumedTagKeys.add(tok.key);
+        structuralMutated = true;
+      }
+    }
+  }
+
+  // 2C. Dual-Series Legend Slicing & X-Axis Filtering on `bar_line_chart`
+  if (
+    widget.componentType === "bar_line_chart" &&
+    Array.isArray(resolved.series)
+  ) {
+    let series = asRecordArray(resolved.series);
+    const origLen = series.length;
+    const legend = Array.isArray(resolved.legend)
+      ? resolved.legend.map((l) => String(l ?? ""))
+      : [];
+    const hasSecondary = series.some(
+      (pt) => typeof pt.secondary === "number" && Number.isFinite(pt.secondary),
+    );
+    let nextLegend = legend;
+    let chartChanged = false;
+
+    for (const tok of tagFilterTokens) {
+      if (hasSecondary && nextLegend.length >= 2) {
+        const m0 = scoreKeyMatchAgainstToken(nextLegend[0].toLowerCase(), tok) >= 55;
+        const m1 = scoreKeyMatchAgainstToken(nextLegend[1].toLowerCase(), tok) >= 55;
+        if (m0 && !m1) {
+          series = series.map((pt) => {
+            const copy = { ...pt };
+            delete copy.secondary;
+            return copy;
+          });
+          nextLegend = [nextLegend[0]];
+          appliedFilterTokens.push(tok.displayLabel);
+          appliedFilterKeys.add(tok.key);
+          consumedTagKeys.add(tok.key);
+          chartChanged = true;
+          continue;
+        }
+        if (m1 && !m0) {
+          series = series.map((pt) => {
+            const copy: Record<string, unknown> = {
+              ...pt,
+              value: pt.secondary ?? pt.value,
+            };
+            delete copy.secondary;
+            return copy;
+          });
+          nextLegend = [nextLegend[1]];
+          appliedFilterTokens.push(tok.displayLabel);
+          appliedFilterKeys.add(tok.key);
+          consumedTagKeys.add(tok.key);
+          chartChanged = true;
+          continue;
+        }
+      }
+
+      // X-axis label filtering (e.g. selecting "1/1" / "元旦" narrows 3-day bars to matching date point)
+      if (series.length >= 2) {
+        const matchedPts = series.filter((pt) =>
+          tokenMatchesText(String(pt.label ?? "").toLowerCase(), tok.synonyms),
+        );
+        if (matchedPts.length >= 1 && matchedPts.length < series.length) {
+          series = matchedPts;
+          appliedFilterTokens.push(tok.displayLabel);
+          appliedFilterKeys.add(tok.key);
+          consumedTagKeys.add(tok.key);
+          chartChanged = true;
+        }
+      }
+    }
+
+    if (chartChanged) {
+      return {
+        data: { ...resolved, series, legend: nextLegend },
+        meta: {
+          totalCount: origLen,
+          visibleCount: series.length,
+          activeFilterTokens: appliedFilterTokens,
+          emptyByFilter: false,
+          filterStateKeys: Array.from(appliedFilterKeys),
+        },
+      };
+    }
+    return { data: resolved, meta: null };
+  }
+
+  // 2D. Bullet filtering on `markdown_brief` (when toggle selects one entity/facet mentioned in a strict subset of bullets)
+  if (
+    widget.componentType === "markdown_brief" &&
+    Array.isArray(resolved.bullets)
+  ) {
+    const origBullets = resolved.bullets.map((b) => String(b ?? "")).filter(Boolean);
+    if (origBullets.length >= 2) {
+      let curBullets = origBullets;
+      for (const tok of tagFilterTokens) {
+        const matched = curBullets.filter((b) =>
+          tokenMatchesText(b.toLowerCase(), tok.synonyms),
+        );
+        if (matched.length >= 1 && matched.length < curBullets.length) {
+          curBullets = matched;
+          appliedFilterTokens.push(tok.displayLabel);
+          appliedFilterKeys.add(tok.key);
+        }
+      }
+      if (curBullets.length < origBullets.length) {
+        return {
+          data: { ...resolved, bullets: curBullets },
+          meta: {
+            totalCount: origBullets.length,
+            visibleCount: curBullets.length,
+            activeFilterTokens: appliedFilterTokens,
+            emptyByFilter: false,
+            filterStateKeys: Array.from(appliedFilterKeys),
+          },
+        };
+      }
+    }
     return { data: resolved, meta: null };
   }
 
@@ -618,15 +1243,50 @@ export function resolveReactiveWidgetData(
     key_value_details: "pairs",
     comparison_table: "rows",
     calendar_agenda: "events",
+    kpi_metric_row: "metrics",
+    donut_breakdown_chart: "segments",
+    timeline_schedule: "items",
+    map_route_placeholder: "stops",
   };
-  const field = listFieldByType[widget.componentType];
+  let field = listFieldByType[widget.componentType];
+  if (
+    field &&
+    !Array.isArray(resolved[field]) &&
+    (widget.componentType === "kpi_metric_row" ||
+      widget.componentType === "disclosure_sheet") &&
+    Array.isArray(resolved.items)
+  ) {
+    field = "items";
+  }
   if (!field || !Array.isArray(resolved[field])) {
-    return { data: resolved, meta: null };
+    return {
+      data: resolved,
+      meta: structuralMutated
+        ? {
+            totalCount: 1,
+            visibleCount: 1,
+            activeFilterTokens: appliedFilterTokens,
+            emptyByFilter: false,
+            filterStateKeys: Array.from(appliedFilterKeys),
+          }
+        : null,
+    };
   }
 
   const orig = asRecordArray(resolved[field]);
   if (orig.length <= 1) {
-    return { data: resolved, meta: null };
+    return {
+      data: resolved,
+      meta: structuralMutated
+        ? {
+            totalCount: orig.length,
+            visibleCount: orig.length,
+            activeFilterTokens: appliedFilterTokens,
+            emptyByFilter: false,
+            filterStateKeys: Array.from(appliedFilterKeys),
+          }
+        : null,
+    };
   }
 
   const tableColumnIndices =
@@ -634,31 +1294,11 @@ export function resolveReactiveWidgetData(
       ? detectTableColumnIndices(resolved.columns)
       : undefined;
 
-  let sortDirective: SortDirective | null = null;
-  const priceRangeDirectives: Array<{ key: string; dir: PriceRangeDirective }> = [];
-  const tagFilterEntries: Array<{ key: string; value: string }> = [];
-
-  for (const entry of activeEntries) {
-    const maybeSort = detectSortDirective(entry.value);
-    if (maybeSort) {
-      sortDirective = maybeSort;
-      continue;
-    }
-    const maybeRange = detectPriceRangeDirective(entry.value);
-    if (maybeRange) {
-      priceRangeDirectives.push({ key: entry.key, dir: maybeRange });
-      continue;
-    }
-    tagFilterEntries.push(entry);
-  }
-
   let current = orig;
-  const appliedFilterTokens: string[] = [];
-  const appliedFilterKeys = new Set<string>();
   let emptyByFilter = false;
 
   // 3. Apply numeric price range filtering when items carry parseable prices
-  for (const { key, dir } of priceRangeDirectives) {
+  for (const { key, dir, isDeclared } of priceRangeDirectives) {
     const withPrice = current.map((item) => ({
       item,
       price: extractMetricForItem(item, "price", tableColumnIndices),
@@ -673,6 +1313,9 @@ export function resolveReactiveWidgetData(
           return true;
         })
         .map((x) => x.item);
+      // Undeclared fallback keys must NEVER wipe a sibling panel to empty
+      if (!isDeclared && matched.length === 0) continue;
+      if (!isDeclared && matched.length === current.length) continue;
       appliedFilterTokens.push(dir.label);
       appliedFilterKeys.add(key);
       current = matched;
@@ -685,33 +1328,31 @@ export function resolveReactiveWidgetData(
 
   // 4. Apply category/tag/text filtering (safe: only narrows if metadata OR text actually differentiates items)
   if (!emptyByFilter) {
-    for (const { key, value } of tagFilterEntries) {
-      const tokenLower = value.toLowerCase();
+    for (const tok of tagFilterTokens) {
+      if (consumedTagKeys.has(tok.key)) continue;
       let anyHasMeta = false;
       const metaMatched: Array<Record<string, unknown>> = [];
       const textMatched: Array<Record<string, unknown>> = [];
       for (const item of current) {
-        const res = itemMatchesFilterToken(item, tokenLower);
+        const res = itemMatchesResolvedToken(item, tok);
         if (res.hasMeta) anyHasMeta = true;
         if (res.matched) metaMatched.push(item);
         if (res.textMatched) textMatched.push(item);
       }
 
       if (anyHasMeta) {
-        if (metaMatched.length > 0 && metaMatched.length <= current.length) {
-          if (metaMatched.length < current.length) {
-            appliedFilterTokens.push(value);
-            appliedFilterKeys.add(key);
-          }
+        if (metaMatched.length > 0 && metaMatched.length < current.length) {
+          appliedFilterTokens.push(tok.displayLabel);
+          appliedFilterKeys.add(tok.key);
           current = metaMatched;
         } else if (textMatched.length > 0 && textMatched.length < current.length) {
-          appliedFilterTokens.push(value);
-          appliedFilterKeys.add(key);
+          appliedFilterTokens.push(tok.displayLabel);
+          appliedFilterKeys.add(tok.key);
           current = textMatched;
         }
       } else if (textMatched.length > 0 && textMatched.length < current.length) {
-        appliedFilterTokens.push(value);
-        appliedFilterKeys.add(key);
+        appliedFilterTokens.push(tok.displayLabel);
+        appliedFilterKeys.add(tok.key);
         current = textMatched;
       }
     }
@@ -753,6 +1394,7 @@ export function resolveReactiveWidgetData(
   }
 
   const changed =
+    structuralMutated ||
     current !== orig ||
     Boolean(appliedSortLabel) ||
     appliedFilterTokens.length > 0 ||
